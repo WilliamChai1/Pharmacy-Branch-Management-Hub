@@ -3576,7 +3576,11 @@ function createBrowserSandbox(fetchImpl) {
     const promoHtml = fs.readFileSync(path.join(ROOT, 'promo', 'index.html'), 'utf8');
     const swVerMatch = swSrc.match(/pmg-hub-cache-v(\d+)/);
     assert(swVerMatch && parseInt(swVerMatch[1], 10) >= 72, 'sw.js must be bumped to pmg-hub-cache-v72+');
-    assert(mainHtml.includes('v72') && patientHtml.includes('v72') && promoHtml.includes('v72'), 'All HTML entrypoints must show v72 version badge');
+    const verAtLeast72 = (html) => {
+      const m = html.match(/\bv(\d+)\b/);
+      return Boolean(m && parseInt(m[1], 10) >= 72);
+    };
+    assert(verAtLeast72(mainHtml) && verAtLeast72(patientHtml) && verAtLeast72(promoHtml), 'All HTML entrypoints must show v72+ version badge');
     assert(mainHtml.includes('transferConfirm') && mainHtml.includes('cnRemModeToggleWrap'), 'index.html must route ?transferConfirm= and include Pickup/CN mode toggle in cnReminderModal');
     assert(patientHtml.includes('docPreviewOpenNewTabBtn') && patientHtml.includes('docPreviewDownloadBtn'), 'patient/index.html must include Open Tab and Download buttons in lab report modal');
 
@@ -3733,6 +3737,17 @@ function createBrowserSandbox(fetchImpl) {
     assert(tbodyHtml.includes('Remind Pickup'), 'Pending Pickup return must display "Remind Pickup" button');
     assert(tbodyHtml.includes('Remind CN'), 'Awaiting CN return must display "Remind CN" button');
     assert(tbodyHtml.includes('Send Receive Link') && tbodyHtml.includes('Mark Received'), 'Stock In-Transit record must display "Send Receive Link" WhatsApp button and "Mark Received" button (no CN upload needed)');
+
+    // Check DO Form & Carton Label date labeling (v73): top creation date is "DATE CREATED", bottom driver signature holds "Date Pass to Driver:" write-in
+    sbSender.win.pmgReturns.openPrintDoModal('ret-transit-72');
+    const doPrintHtml = sbSender.doc.getElementById('printDoDocumentContainer').innerHTML;
+    assert(doPrintHtml.includes('DATE CREATED') && !doPrintHtml.includes('DATE PASS TO DRIVER'), 'In-Transit DO top table must label creation date as DATE CREATED (not DATE PASS TO DRIVER)');
+    assert(doPrintHtml.includes('Date Pass to Driver:') && doPrintHtml.includes('______ / ______ / 20____'), 'DO bottom Pick Up signature section must provide blank Date Pass to Driver write-in line');
+    assert(doPrintHtml.includes('No Credit Note Required'), 'In-Transit DO footer must indicate No Credit Note Required');
+
+    sbSender.win.pmgReturns.openPrintCartonLabelModal('ret-transit-72');
+    const cartonPrintHtml = sbSender.doc.getElementById('printCartonLabelsContainer').innerHTML;
+    assert(cartonPrintHtml.includes('DATE CREATED') && !cartonPrintHtml.includes('DATE PASS TO DRIVER'), 'In-Transit Carton Shipping Label must label creation date as DATE CREATED (not DATE PASS TO DRIVER)');
 
     // Bug 2 Verification: Opening modal for pending_pickup uses Pickup Reminder default message (NOT CN reminder!)
     sbSender.win.pmgReturns.openCnReminderModal('ret-pickup-72');

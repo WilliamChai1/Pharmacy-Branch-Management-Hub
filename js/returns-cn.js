@@ -2741,18 +2741,19 @@
             <div style="font-size: 11px; color: #444;">${escapeHtml(cleanStaffTitle(ret.verifiedBy || 'Branch Staff'))}</div>
             <div style="font-size: 10px; color: #666; margin-top: 2px;">(Branch Staff Signature & Stamp)</div>
           </div>
-          <div style="width: 250px;">
+          <div style="width: 260px;">
             <div style="border-bottom: 1px solid #000; height: 35px;"></div>
             <div style="font-weight: bold; margin-top: 4px;">Pick Up by:</div>
             <div style="font-size: 11px; color: #444;">${escapeHtml(ret.pickupBy || 'Transporter / Driver')}</div>
-            <div style="font-size: 10px; color: #666; margin-top: 2px;">(Transporter Signature / IC / Date)</div>
+            <div style="font-size: 11px; color: #000; margin-top: 4px;"><b>Date Pass to Driver:</b> ${ret.pickupDate ? escapeHtml(ret.pickupDate) : '______ / ______ / 20____'}</div>
+            <div style="font-size: 10px; color: #666; margin-top: 2px;">(Transporter Signature / Name / IC / Date Taken)</div>
           </div>
         </div>
 
         <!-- Footer Notice -->
         <div style="margin-top: 25px; font-size: 10px; color: #777; border-top: 1px solid #ddd; padding-top: 4px; display: flex; justify-content: space-between;">
           <span>PMG Pharmacy System Generated DO · Auto-Archived in Company OneDrive</span>
-          <span>Proof required for credit note claim</span>
+          <span>${detectedDoTemplate === 'INTERBRANCH' || isStockTransferOrTransit(ret) ? 'Interbranch Stock Transfer · No Credit Note Required' : 'Proof required for credit note claim'}</span>
         </div>
       </div>
     `;
@@ -2886,7 +2887,7 @@
       to: null, // dynamic
       attn: null, // dynamic
       showRemarks: false,
-      dateLabel: 'DATE PASS TO DRIVER',
+      dateLabel: 'DATE CREATED',
       badgeText: 'INTERBRANCH TRANSIT',
       caution: '🚚 INTERBRANCH STOCK IN-TRANSIT · OUTLET TO OUTLET DIRECT TRANSFER 🚚',
       // Exact HQ Color Palette (Category & TO: Light Green #92D050)
