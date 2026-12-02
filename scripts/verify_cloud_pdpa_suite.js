@@ -3345,7 +3345,11 @@ function createBrowserSandbox(fetchImpl) {
     const promoHtml = fs.readFileSync(path.join(ROOT, 'promo', 'index.html'), 'utf8');
     const swVerMatch = swSrc.match(/pmg-hub-cache-v(\d+)/);
     assert(swVerMatch && parseInt(swVerMatch[1], 10) >= 71, 'sw.js must be bumped to pmg-hub-cache-v71+');
-    assert(mainHtml.includes('v71') && patientHtml.includes('v71') && promoHtml.includes('v71'), 'All HTML entrypoints must show v71 version badge');
+    const verAtLeast71 = (html) => {
+      const m = html.match(/\bv(\d+)\b/);
+      return Boolean(m && parseInt(m[1], 10) >= 71);
+    };
+    assert(verAtLeast71(mainHtml) && verAtLeast71(patientHtml) && verAtLeast71(promoHtml), 'All HTML entrypoints must show v71+ version badge');
 
     // Shared mock Google Cloud backend simulating the real 8-column Expiry Sheet GAS (which drops actionPlan/offeredPrice!)
     // + the live Schedule/Ops Cloud Vault GAS (PMG_EXPIRY_EDITS_VAULT_KS01 + uploadApplicantDoc/getApplicantDoc)
@@ -3563,6 +3567,223 @@ function createBrowserSandbox(fetchImpl) {
     const chunkReaderLaptop = bootExpiryPc();
     const readBackVault = await chunkReaderLaptop.win.pmgExpiry.readEditsCloudVault();
     assert(readBackVault && readBackVault.edits && readBackVault.edits['KOTA SENTOSA|C_BIG219|B219']?.actionPlan === 'Clearance Promo / PWP #219', 'Chunked >38KB Expiry Edits Vault must decode accurately on another PC');
+  });
+
+  await testAsync('Patient Lab Report PDF.js Viewer (PDPA Local-Only), Returns Pickup Reminder Default Message & Stock In-Transit WhatsApp Receipt Confirmation Portal (v72)', async () => {
+    const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+    const mainHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    const patientHtml = fs.readFileSync(path.join(ROOT, 'patient', 'index.html'), 'utf8');
+    const promoHtml = fs.readFileSync(path.join(ROOT, 'promo', 'index.html'), 'utf8');
+    const swVerMatch = swSrc.match(/pmg-hub-cache-v(\d+)/);
+    assert(swVerMatch && parseInt(swVerMatch[1], 10) >= 72, 'sw.js must be bumped to pmg-hub-cache-v72+');
+    assert(mainHtml.includes('v72') && patientHtml.includes('v72') && promoHtml.includes('v72'), 'All HTML entrypoints must show v72 version badge');
+    assert(mainHtml.includes('transferConfirm') && mainHtml.includes('cnRemModeToggleWrap'), 'index.html must route ?transferConfirm= and include Pickup/CN mode toggle in cnReminderModal');
+    assert(patientHtml.includes('docPreviewOpenNewTabBtn') && patientHtml.includes('docPreviewDownloadBtn'), 'patient/index.html must include Open Tab and Download buttons in lab report modal');
+
+    // ─── PART 1: Patient Care Lab Report Viewer (Magic-Byte PDF + PDF.js multi-page render, zero cloud calls!) ───
+    let patientCloudFetchCalls = 0;
+    const sbPat = createBrowserSandbox(async () => {
+      patientCloudFetchCalls++;
+      return { ok: true, json: async () => ({}) };
+    });
+    sbPat.ctx.Blob = Blob;
+    sbPat.win.Blob = Blob;
+    sbPat.ctx.URL = {
+      createObjectURL: () => 'blob:https://pmg.local/lab-report-pdf',
+      revokeObjectURL: () => {}
+    };
+    sbPat.win.URL = sbPat.ctx.URL;
+    // Provide mock PDF.js library & canvas to verify native multi-page rendering instead of grey iframe
+    sbPat.doc.createElement = (tag) => {
+      if (tag === 'canvas') {
+        return {
+          width: 0,
+          height: 0,
+          getContext: () => ({ fillStyle: '', fillRect: () => {} }),
+          toDataURL: () => 'data:image/jpeg;base64,/9j/LAB_PAGE_RENDERED'
+        };
+      }
+      return { style: {}, classList: { add: () => {}, remove: () => {}, contains: () => false } };
+    };
+    sbPat.win.pdfjsLib = {
+      GlobalWorkerOptions: {},
+      getDocument: () => ({
+        promise: Promise.resolve({
+          numPages: 2,
+          getPage: async () => ({
+            getViewport: ({ scale }) => ({ width: 600 * scale, height: 800 * scale }),
+            render: () => ({ promise: Promise.resolve() })
+          })
+        })
+      })
+    };
+    sbPat.ctx.pdfjsLib = sbPat.win.pdfjsLib;
+
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'db.js'), 'utf8'), sbPat.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'patient.js'), 'utf8'), sbPat.ctx);
+
+    // Simulate a lab report PDF restored from OneDrive with generic application/octet-stream MIME
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x34, 0x0A]); // %PDF-1.4
+    const fakeOneDriveBlob = new Blob([pdfBytes], { type: 'application/octet-stream' });
+    sbPat.win.getDocumentById = async (id) => ({
+      id,
+      patientId: 'P-1001',
+      name: 'Pathlab_Lipid_HbA1c_2026.pdf',
+      type: 'application/octet-stream',
+      size: pdfBytes.length,
+      blob: fakeOneDriveBlob
+    });
+    sbPat.ctx.getDocumentById = sbPat.win.getDocumentById;
+
+    const normPdf = await sbPat.win.normalizePatientDocForPreview(await sbPat.win.getDocumentById('DOC-LAB-1'));
+    assert.strictEqual(normPdf.mimeType, 'application/pdf', 'Magic-byte sniffing must normalize octet-stream PDF lab reports to application/pdf');
+    assert.strictEqual(normPdf.isPdf, true, 'Normalized lab report must be detected as PDF');
+
+    await sbPat.win.previewDoc('DOC-LAB-1');
+    const pagesBox = sbPat.doc.getElementById('patientPdfPagesBox');
+    const pageBadge = sbPat.doc.getElementById('docPreviewPageBadge');
+    const openTabBtn = sbPat.doc.getElementById('docPreviewOpenNewTabBtn');
+    const modalEl = sbPat.doc.getElementById('patientDocPreviewModal');
+    assert(!modalEl.classList.contains('hidden'), 'Lab report preview modal must be visible');
+    assert(pagesBox.innerHTML.includes('LAB_PAGE_RENDERED') && pagesBox.innerHTML.includes('Page 1 of 2') && pagesBox.innerHTML.includes('Page 2 of 2'), 'PDF.js must render every lab report page as crisp images instead of showing a grey iframe');
+    assert.strictEqual(pageBadge.textContent, '2 Pages', 'Page badge must display total PDF pages');
+    assert(openTabBtn.href && openTabBtn.href.startsWith('blob:'), 'Open Tab button must link to typed PDF blob URL');
+    assert.strictEqual(patientCloudFetchCalls, 0, 'PDPA Guard: Opening a Patient Care lab report must make ZERO Google Cloud network calls');
+
+    // ─── PART 2 & 3: Returns Pickup Reminder Default Message + Stock In-Transit WhatsApp Confirmation Portal ───
+    const cloudVaults = {};
+    const createRetFetch = () => async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || 'GET').toUpperCase();
+      if (u.includes('branch=') && method === 'GET') {
+        const m = u.match(/branch=([^&]+)/);
+        const br = m ? decodeURIComponent(m[1]) : '';
+        if (cloudVaults[br]) {
+          return { ok: true, json: async () => ({ status: 'success', success: true, schedule: cloudVaults[br] }) };
+        }
+        return { ok: true, json: async () => ({ success: false }) };
+      }
+      if (method === 'POST') {
+        const body = JSON.parse(opts.body || '{}');
+        if (body.branch && body.schedule) {
+          cloudVaults[body.branch] = body.schedule;
+          return { ok: true, json: async () => ({ status: 'success', success: true }) };
+        }
+      }
+      return { ok: true, json: async () => ({ success: true }) };
+    };
+
+    const bootReturnsPc = () => {
+      const sb = createBrowserSandbox(createRetFetch());
+      sb.ctx.getActiveBranchName = () => 'Kota Sentosa';
+      sb.win.getActiveBranchName = () => 'Kota Sentosa';
+      sb.ctx.getCurrentUserDisplayName = () => 'William';
+      sb.win.getCurrentUserDisplayName = () => 'William';
+      vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'returns-cn.js'), 'utf8'), sb.ctx);
+      return sb;
+    };
+
+    const sbSender = bootReturnsPc();
+    const pendingPickupRet = {
+      id: 'ret-pickup-72',
+      doNumber: 'DO-KS-2612-001',
+      date: '02.12.2026',
+      branch: 'Kota Sentosa',
+      supplier: 'Zuellig Pharma',
+      destAttn: 'Mr Douglas',
+      destPhone: '012-8889999',
+      status: 'pending_pickup',
+      totalCartons: 2,
+      items: [{ prnNumber: 'PRN-8801', itemCode: '11001', itemDescription: 'PANADOL 500MG', quantity: 5, reason: 'Short Expiry' }],
+      updatedAt: '2026-12-02T01:00:00.000Z'
+    };
+    const awaitingCnRet = {
+      id: 'ret-cn-72',
+      doNumber: 'DO-KS-2612-002',
+      date: '01.12.2026',
+      branch: 'Kota Sentosa',
+      supplier: 'DKSH Malaysia',
+      destAttn: 'Ms Mei',
+      status: 'awaiting_cn',
+      pickupBy: 'Driver Ali',
+      pickupDate: '01.12.2026',
+      totalCartons: 1,
+      items: [{ prnNumber: 'PRN-8802', itemCode: '11002', itemDescription: 'BLACKMORES FISH OIL', quantity: 3, reason: 'Near Expiry' }],
+      updatedAt: '2026-12-02T01:00:00.000Z'
+    };
+    const transitRet = {
+      id: 'ret-transit-72',
+      doNumber: 'DO-KS-2612-003',
+      date: '02.12.2026',
+      branch: 'Kota Sentosa',
+      supplier: 'PMG Pharmacy BDC',
+      destCompany: 'PMG Pharmacy BDC',
+      destAttn: 'Pharmacist Rachel',
+      destPhone: '016-7778888',
+      status: 'pending_pickup',
+      totalCartons: 1,
+      items: [{ prnNumber: '', itemCode: '125995', itemDescription: 'BLACKMORES PREGNANCY GOLD', quantity: 4, reason: 'In-Transit' }],
+      updatedAt: '2026-12-02T01:00:00.000Z'
+    };
+
+    await sbSender.win.pmgReturns.setReturnsData([pendingPickupRet, awaitingCnRet, transitRet]);
+
+    // Check table rendering labels: Remind Pickup vs Remind CN vs Send Receive Link + Mark Received
+    const tbodyHtml = sbSender.doc.getElementById('returnsTableBody').innerHTML;
+    assert(tbodyHtml.includes('Remind Pickup'), 'Pending Pickup return must display "Remind Pickup" button');
+    assert(tbodyHtml.includes('Remind CN'), 'Awaiting CN return must display "Remind CN" button');
+    assert(tbodyHtml.includes('Send Receive Link') && tbodyHtml.includes('Mark Received'), 'Stock In-Transit record must display "Send Receive Link" WhatsApp button and "Mark Received" button (no CN upload needed)');
+
+    // Bug 2 Verification: Opening modal for pending_pickup uses Pickup Reminder default message (NOT CN reminder!)
+    sbSender.win.pmgReturns.openCnReminderModal('ret-pickup-72');
+    const pickupMsg = sbSender.doc.getElementById('cnRemMessageBox').value;
+    assert(pickupMsg.includes('packed and ready for collection') && pickupMsg.includes('arrange driver / transporter pickup'), 'Pending Pickup WhatsApp default message must remind supplier/driver to pick up');
+    assert(!pickupMsg.includes('issue the Credit Note (CN)'), 'Pending Pickup WhatsApp default message must NOT ask to issue a Credit Note');
+
+    // Switching mode to CN updates preview to CN reminder message
+    sbSender.win.pmgReturns.setReminderModalMode('cn');
+    const switchedCnMsg = sbSender.doc.getElementById('cnRemMessageBox').value;
+    assert(switchedCnMsg.includes('pending Credit Note (CN)') && switchedCnMsg.includes('issue the Credit Note (CN)'), 'CN mode must show the Credit Note reminder message');
+
+    // Opening modal for awaiting_cn defaults to CN reminder message
+    sbSender.win.pmgReturns.openCnReminderModal('ret-cn-72');
+    const awaitingCnMsg = sbSender.doc.getElementById('cnRemMessageBox').value;
+    assert(awaitingCnMsg.includes('pending Credit Note (CN)'), 'Awaiting CN return must default to CN reminder message');
+
+    // Feature 3 Verification: Stock In-Transit opens WhatsApp Receipt Confirmation Link modal addressed to attended person
+    sbSender.win.pmgReturns.openCnReminderModal('ret-transit-72', 'transfer');
+    const transitMsg = sbSender.doc.getElementById('cnRemMessageBox').value;
+    assert(transitMsg.includes('Hi Pharmacist Rachel,'), 'Stock Transfer WhatsApp message must address the attended person');
+    assert(transitMsg.includes('?transferConfirm=ret-transit-72'), 'Stock Transfer WhatsApp message must include the clickable ?transferConfirm= link');
+    assert(transitMsg.includes('no Credit Note upload required') && transitMsg.includes('Confirm Stock Received'), 'Stock Transfer WhatsApp message must clarify no CN upload is needed and instruct recipient to tap Confirm Stock Received');
+
+    // Sync transfer to cloud vault (as triggered when opening/sending modal)
+    await sbSender.win.pmgReturns.syncWithGoogleSheets(true);
+    assert(cloudVaults['PMG_RETURNS_VAULT_Kota Sentosa'], 'Stock Transfer must be synced to PMG_RETURNS_VAULT_Kota Sentosa');
+
+    // Recipient opens ?transferConfirm=ret-transit-72 on a separate device (zero staff PIN, empty localStorage)
+    const sbRecipient = bootReturnsPc();
+    await sbRecipient.win.pmgReturns.renderPublicDoProofPortal('publicJobAppContainer', 'ret-transit-72', 'Kota Sentosa', 'transfer');
+    const portalHtmlBefore = sbRecipient.doc.getElementById('publicJobAppContainer').innerHTML;
+    assert(portalHtmlBefore.includes('Confirm Stock Received') && portalHtmlBefore.includes('No Credit Note (CN) upload is required'), 'Public Stock Transfer portal must display Confirm Stock Received button without requiring CN upload');
+
+    // Recipient clicks "Confirm Stock Received"
+    const confirmed = await sbRecipient.win.pmgReturns.confirmPublicStockTransferReceived(
+      'ret-transit-72',
+      'Kota Sentosa',
+      'publicJobAppContainer',
+      { receiverName: 'Pharmacist Rachel', remarks: 'All 4 boxes arrived intact' }
+    );
+    assert.strictEqual(confirmed, true, 'Public Stock Transfer confirmation must succeed');
+    const portalHtmlAfter = sbRecipient.doc.getElementById('publicJobAppContainer').innerHTML;
+    assert(portalHtmlAfter.includes('Stock Transfer Confirmed Received') && portalHtmlAfter.includes('Pharmacist Rachel') && portalHtmlAfter.includes('All 4 boxes arrived intact'), 'Public portal must immediately show confirmed green receipt banner');
+
+    // Sending branch syncs from cloud and automatically sees Transfer Received (completed, no CN required!)
+    await sbSender.win.pmgReturns.syncWithGoogleSheets(false);
+    const updatedTransit = sbSender.win.pmgReturns.getReturnsData().find(r => r.id === 'ret-transit-72');
+    assert.strictEqual(updatedTransit.status, 'completed', 'Sending branch must auto-sync recipient confirmation and mark Stock Transfer completed');
+    assert.strictEqual(updatedTransit.transferReceivedBy, 'Pharmacist Rachel', 'Receiver name must sync back to sending branch');
+    assert.strictEqual(updatedTransit.cnNotRequired, true, 'cnNotRequired flag must be preserved');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

@@ -9061,7 +9061,7 @@ async function renderProfileEncounters(p) {
             </div>
             <div class="flex flex-wrap gap-2.5">
               ${encDocs.map(doc => {
-                const isPdf = doc.type && doc.type.includes('pdf');
+                const isPdf = (doc.type && doc.type.toLowerCase().includes('pdf')) || /\.pdf$/i.test(doc.name || '');
                 return `
                   <div class="bg-white border border-blue-200 rounded-xl p-2.5 flex items-center gap-3 shadow-xs hover:border-blue-400 transition">
                     <div class="w-8 h-8 rounded-lg ${isPdf ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'} flex items-center justify-center shrink-0">
@@ -9347,7 +9347,7 @@ async function renderProfileDocs(p) {
       </div>
       <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
         ${docs.map(doc => {
-          const isPdf = doc.type.includes('pdf');
+          const isPdf = (doc.type || '').toLowerCase().includes('pdf') || /\.pdf$/i.test(doc.name || '');
           return `
             <div class="bg-white border border-gray-200 rounded-xl p-3 shadow-sm hover:border-blue-300 transition flex flex-col justify-between">
               <div class="flex items-start gap-2.5 mb-2">
@@ -9394,12 +9394,197 @@ async function uploadPatientDocDirect(event, patientId) {
   }
 }
 
+// ─── PATIENT LAB REPORT PDF.JS RENDERER & MAGIC-BYTE NORMALIZER (LOCAL / ONEDRIVE ONLY) ─
+let _patientPdfJsLoadPromise = null;
+function loadPatientPdfJsLibrary() {
+  if (typeof window !== 'undefined' && window.pdfjsLib && typeof window.pdfjsLib.getDocument === 'function') {
+    if (window.pdfjsLib.GlobalWorkerOptions && !window.pdfjsLib.GlobalWorkerOptions.workerSrc) {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    }
+    return Promise.resolve(window.pdfjsLib);
+  }
+  if (_patientPdfJsLoadPromise) return _patientPdfJsLoadPromise;
+  if (typeof document === 'undefined') return Promise.resolve(null);
+
+  _patientPdfJsLoadPromise = new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+    script.async = true;
+    const timer = setTimeout(() => resolve(null), 10000);
+    script.onload = () => {
+      clearTimeout(timer);
+      if (window.pdfjsLib && typeof window.pdfjsLib.getDocument === 'function') {
+        if (window.pdfjsLib.GlobalWorkerOptions) {
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        }
+        resolve(window.pdfjsLib);
+      } else {
+        resolve(null);
+      }
+    };
+    script.onerror = () => {
+      clearTimeout(timer);
+      _patientPdfJsLoadPromise = null;
+      resolve(null);
+    };
+    document.head.appendChild(script);
+  });
+  return _patientPdfJsLoadPromise;
+}
+
+function sniffPatientDocMagicMime(bytes) {
+  if (!bytes || bytes.length < 4) return '';
+  // %PDF-
+  if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return 'application/pdf';
+  // JPEG FF D8 FF
+  if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) return 'image/jpeg';
+  // PNG 89 50 4E 47
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) return 'image/png';
+  // GIF8
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif';
+  // RIFF....WEBP
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp';
+  return '';
+}
+
+async function normalizePatientDocForPreview(doc) {
+  if (!doc) return null;
+  const raw = doc.blob !== undefined && doc.blob !== null ? doc.blob : doc.dataUrl;
+  if (!raw) return null;
+
+  let bytes = null;
+  let declaredMime = String(doc.type || '').trim().toLowerCase();
+
+  if (typeof raw === 'string') {
+    let b64 = raw.trim();
+    if (b64.startsWith('data:')) {
+      const commaIdx = b64.indexOf(',');
+      if (commaIdx > 0) {
+        const headerMime = b64.slice(5, commaIdx).split(';')[0].trim().toLowerCase();
+        if (headerMime && (!declaredMime || declaredMime === 'application/octet-stream')) {
+          declaredMime = headerMime;
+        }
+        b64 = b64.slice(commaIdx + 1);
+      }
+    }
+    const cleanB64 = b64.replace(/\s+/g, '');
+    if (cleanB64) {
+      const binStr = atob(cleanB64);
+      bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+    }
+  } else if (raw instanceof Uint8Array) {
+    bytes = raw;
+  } else if (raw instanceof ArrayBuffer) {
+    bytes = new Uint8Array(raw);
+  } else if (typeof raw.arrayBuffer === 'function') {
+    if (raw.type && (!declaredMime || declaredMime === 'application/octet-stream')) {
+      declaredMime = String(raw.type).trim().toLowerCase();
+    }
+    const ab = await raw.arrayBuffer();
+    bytes = new Uint8Array(ab);
+  } else if (typeof Blob !== 'undefined' && raw instanceof Blob) {
+    if (raw.type && (!declaredMime || declaredMime === 'application/octet-stream')) {
+      declaredMime = String(raw.type).trim().toLowerCase();
+    }
+    const ab = await new Response(raw).arrayBuffer();
+    bytes = new Uint8Array(ab);
+  }
+
+  if (!bytes || bytes.length === 0) return null;
+
+  const magicMime = sniffPatientDocMagicMime(bytes);
+  const lowerName = String(doc.name || '').trim().toLowerCase();
+  let mimeType = magicMime;
+  if (!mimeType && declaredMime && declaredMime !== 'application/octet-stream' && declaredMime !== 'binary/octet-stream') {
+    mimeType = declaredMime === 'image/jpg' ? 'image/jpeg' : declaredMime;
+  }
+  if (!mimeType) {
+    if (lowerName.endsWith('.pdf')) mimeType = 'application/pdf';
+    else if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) mimeType = 'image/jpeg';
+    else if (lowerName.endsWith('.png')) mimeType = 'image/png';
+    else if (lowerName.endsWith('.webp')) mimeType = 'image/webp';
+    else if (lowerName.endsWith('.gif')) mimeType = 'image/gif';
+    else mimeType = 'application/octet-stream';
+  }
+
+  const typedBlob = new Blob([bytes], { type: mimeType });
+  return {
+    blob: typedBlob,
+    bytes,
+    mimeType,
+    size: bytes.length,
+    isPdf: mimeType === 'application/pdf',
+    isImage: mimeType.startsWith('image/')
+  };
+}
+window.normalizePatientDocForPreview = normalizePatientDocForPreview;
+
+async function renderPatientPdfPagesIntoContainer(bytes, pagesBoxId, statusBoxId, fallbackWrapId, badgeId) {
+  const pagesBox = document.getElementById(pagesBoxId);
+  if (!pagesBox || !bytes || bytes.length === 0) return false;
+  try {
+    const pdfjsLib = await loadPatientPdfJsLibrary();
+    if (!pdfjsLib || typeof document === 'undefined') return false;
+
+    const pdfDoc = await pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+    const numPages = pdfDoc.numPages || 1;
+    const maxPages = Math.min(numPages, 30);
+
+    const badgeEl = badgeId ? document.getElementById(badgeId) : null;
+    if (badgeEl) {
+      badgeEl.textContent = `${numPages} Page${numPages !== 1 ? 's' : ''}`;
+      badgeEl.classList.remove('hidden');
+    }
+
+    const pageHtml = [];
+    for (let p = 1; p <= maxPages; p++) {
+      const page = await pdfDoc.getPage(p);
+      const baseVp = page.getViewport({ scale: 1 });
+      const targetScale = baseVp.width > 0 ? Math.min(2.2, Math.max(1.4, 1280 / baseVp.width)) : 1.75;
+      const vp = page.getViewport({ scale: targetScale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(vp.width);
+      canvas.height = Math.round(vp.height);
+      const ctx = canvas.getContext && canvas.getContext('2d');
+      if (!ctx) return false;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      const imgDataUrl = canvas.toDataURL('image/jpeg', 0.9);
+      pageHtml.push(`
+        <div class="bg-white rounded-xl border border-gray-300 shadow-sm overflow-hidden">
+          ${numPages > 1 ? `<div class="bg-gray-100 px-3 py-1.5 border-b border-gray-200 text-[11px] font-bold text-gray-600 flex justify-between items-center"><span>Page ${p} of ${numPages}</span><span>Lab / Clinical Report</span></div>` : ''}
+          <img src="${imgDataUrl}" alt="Lab Report Page ${p}" class="w-full h-auto block object-contain bg-white">
+        </div>
+      `);
+    }
+
+    if (numPages > maxPages) {
+      pageHtml.push(`<div class="text-center text-xs text-gray-600 bg-amber-50 border border-amber-200 rounded-xl p-3 font-semibold">Showing first ${maxPages} of ${numPages} pages. Click <strong>Open Tab</strong> or <strong>Download</strong> above to inspect all pages.</div>`);
+    }
+
+    pagesBox.innerHTML = pageHtml.join('\n');
+    pagesBox.classList.remove('hidden');
+    const statusBox = statusBoxId ? document.getElementById(statusBoxId) : null;
+    if (statusBox) statusBox.classList.add('hidden');
+    const fallbackWrap = fallbackWrapId ? document.getElementById(fallbackWrapId) : null;
+    if (fallbackWrap) fallbackWrap.classList.add('hidden');
+    return true;
+  } catch (err) {
+    console.warn('[PMG Patient] PDF.js render fallback to native viewer:', err && err.message ? err.message : err);
+    return false;
+  }
+}
+
 async function previewDoc(docId) {
   try {
     let doc = await getDocumentById(docId);
 
-    // If not found in local IndexedDB, attempt immediate OneDrive pull if connected
-    if ((!doc || !doc.blob) && window.pmgOneDriveSync && window.pmgOneDriveSync.mode !== 'DISCONNECTED') {
+    // If missing or 0-byte shell in local IndexedDB, attempt immediate OneDrive pull if connected (PDPA Local/OneDrive only)
+    const missingBlob = !doc || (!doc.blob && !doc.dataUrl) || (doc.blob && typeof doc.blob.size === 'number' && doc.blob.size === 0);
+    if (missingBlob && window.pmgOneDriveSync && window.pmgOneDriveSync.mode !== 'DISCONNECTED') {
       try {
         if (typeof showExpiryToast === 'function') {
           showExpiryToast('🔄 Pulling report from branch OneDrive...');
@@ -9411,8 +9596,9 @@ async function previewDoc(docId) {
       }
     }
 
-    if (!doc || !doc.blob) {
-      alert('Document not found in local storage.\n\nTip: If this report was uploaded on another computer (e.g. Consultation PC), please ensure your branch folder is connected via "OneDrive Live Sync" to automatically sync reports across your devices.');
+    const normalized = await normalizePatientDocForPreview(doc);
+    if (!doc || !normalized) {
+      alert('Document binary was not found in local storage.\n\nTip: If this lab report was uploaded on another computer (e.g. Consultation PC), please connect your branch folder via "OneDrive Live Sync" to automatically restore PDFs from Patient_Reports/.');
       return;
     }
 
@@ -9421,37 +9607,107 @@ async function previewDoc(docId) {
       _activeDocPreviewBlobUrl = null;
     }
 
-    _activeDocPreviewBlobUrl = URL.createObjectURL(doc.blob);
+    _activeDocPreviewBlobUrl = URL.createObjectURL(normalized.blob);
     const modal = document.getElementById('patientDocPreviewModal');
     const container = document.getElementById('docPreviewContainer');
     const titleEl = document.getElementById('docPreviewTitle');
+    const badgeEl = document.getElementById('docPreviewPageBadge');
+    const openBtn = document.getElementById('docPreviewOpenNewTabBtn');
+    const dlBtn = document.getElementById('docPreviewDownloadBtn');
+    const safeName = doc.name || (normalized.isPdf ? 'Lab_Report.pdf' : 'Lab_Report.jpg');
 
-    if (titleEl) titleEl.textContent = doc.name;
-
-    if (doc.type && doc.type.includes('pdf')) {
-      container.innerHTML = `<iframe src="${_activeDocPreviewBlobUrl}" class="w-full h-[75vh] rounded-lg border"></iframe>`;
-    } else {
-      container.innerHTML = `<img src="${_activeDocPreviewBlobUrl}" alt="Lab Report" class="max-w-full max-h-[75vh] mx-auto rounded-lg shadow">`;
+    if (titleEl) titleEl.textContent = safeName;
+    if (badgeEl) {
+      badgeEl.textContent = '';
+      badgeEl.classList.add('hidden');
+    }
+    if (openBtn) {
+      openBtn.href = _activeDocPreviewBlobUrl;
+      openBtn.classList.remove('hidden');
+    }
+    if (dlBtn) {
+      dlBtn.href = _activeDocPreviewBlobUrl;
+      dlBtn.setAttribute('download', safeName);
+      dlBtn.classList.remove('hidden');
     }
 
-    if (modal) modal.classList.remove('hidden');
+    if (normalized.isPdf) {
+      container.innerHTML = `
+        <div class="space-y-3 w-full">
+          <div id="patientPdfLoadingBanner" class="flex items-center justify-center gap-2 py-8 bg-white rounded-xl border border-gray-200 text-xs font-bold text-gray-700">
+            <i class="fa-solid fa-circle-notch fa-spin text-blue-600 text-base"></i>
+            <span>Rendering lab report PDF (${escapeHtml(safeName)})…</span>
+          </div>
+          <div id="patientPdfPagesBox" class="hidden space-y-3"></div>
+          <div id="patientPdfNativeFallback" class="hidden space-y-2">
+            <div class="bg-blue-50 border border-blue-200 rounded-xl px-3 py-2 text-[11px] text-blue-800 flex flex-wrap items-center justify-between gap-2">
+              <span><i class="fa-solid fa-circle-info mr-1"></i>If your browser blocks inline PDF preview, click <strong>Open Tab</strong> or <strong>Download</strong> above.</span>
+            </div>
+            <iframe src="${_activeDocPreviewBlobUrl}#toolbar=1" class="w-full h-[72vh] rounded-xl border border-gray-300 bg-white" title="${escapeHtml(safeName)}"></iframe>
+          </div>
+        </div>
+      `;
+      if (modal) modal.classList.remove('hidden');
+
+      const rendered = await renderPatientPdfPagesIntoContainer(
+        normalized.bytes,
+        'patientPdfPagesBox',
+        'patientPdfLoadingBanner',
+        'patientPdfNativeFallback',
+        'docPreviewPageBadge'
+      );
+      if (!rendered) {
+        const loadBanner = document.getElementById('patientPdfLoadingBanner');
+        const fallbackWrap = document.getElementById('patientPdfNativeFallback');
+        if (loadBanner) loadBanner.classList.add('hidden');
+        if (fallbackWrap) fallbackWrap.classList.remove('hidden');
+      }
+    } else if (normalized.isImage) {
+      container.innerHTML = `
+        <div class="flex flex-col items-center justify-center w-full space-y-2">
+          <img src="${_activeDocPreviewBlobUrl}" alt="${escapeHtml(safeName)}" class="max-w-full max-h-[76vh] mx-auto rounded-xl shadow bg-white border border-gray-200" onerror="this.outerHTML='<div class=\\'p-6 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 font-semibold\\'>Could not render image inline. Please click <strong>Open Tab</strong> or <strong>Download</strong> above.</div>'">
+        </div>
+      `;
+      if (modal) modal.classList.remove('hidden');
+    } else {
+      container.innerHTML = `
+        <div class="bg-white border border-amber-200 rounded-xl p-6 text-center space-y-3 max-w-lg mx-auto my-8">
+          <i class="fa-solid fa-file-circle-question text-3xl text-amber-500"></i>
+          <p class="text-sm font-bold text-gray-800">${escapeHtml(safeName)}</p>
+          <p class="text-xs text-gray-500">This file format (${escapeHtml(normalized.mimeType)}) cannot be previewed inline. Use the buttons below or in the header to open or download it.</p>
+          <div class="flex items-center justify-center gap-2 pt-2">
+            <a href="${_activeDocPreviewBlobUrl}" target="_blank" rel="noopener" class="px-3.5 py-2 bg-gray-100 hover:bg-gray-200 text-gray-800 rounded-lg text-xs font-bold">Open in New Tab</a>
+            <a href="${_activeDocPreviewBlobUrl}" download="${escapeHtml(safeName)}" class="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold">Download File</a>
+          </div>
+        </div>
+      `;
+      if (modal) modal.classList.remove('hidden');
+    }
   } catch (err) {
     alert('Could not preview document: ' + err.message);
   }
 }
+window.previewDoc = previewDoc;
 
 let _activeDocPreviewBlobUrl = null;
 
 function closeDocPreviewModal() {
   const modal = document.getElementById('patientDocPreviewModal');
   const container = document.getElementById('docPreviewContainer');
-  if (container) container.innerHTML = ''; // Unload iframe and PDF renderer
+  const badgeEl = document.getElementById('docPreviewPageBadge');
+  const openBtn = document.getElementById('docPreviewOpenNewTabBtn');
+  const dlBtn = document.getElementById('docPreviewDownloadBtn');
+  if (container) container.innerHTML = ''; // Unload PDF canvases / iframe
+  if (badgeEl) { badgeEl.textContent = ''; badgeEl.classList.add('hidden'); }
+  if (openBtn) { openBtn.href = '#'; openBtn.classList.add('hidden'); }
+  if (dlBtn) { dlBtn.href = '#'; dlBtn.classList.add('hidden'); }
   if (_activeDocPreviewBlobUrl) {
     try { URL.revokeObjectURL(_activeDocPreviewBlobUrl); } catch (_) {}
     _activeDocPreviewBlobUrl = null;
   }
   if (modal) modal.classList.add('hidden');
 }
+window.closeDocPreviewModal = closeDocPreviewModal;
 
 async function deleteDocConfirm(docId, patientId) {
   if (!confirm('Are you sure you want to delete this document from local storage?')) return;

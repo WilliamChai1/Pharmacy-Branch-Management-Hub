@@ -38,17 +38,33 @@ function openIndexedDB() {
   });
 }
 
+// ─── MIME TYPE NORMALIZATION FOR LAB REPORTS (PDF / IMAGES) ──────────────────
+function inferPatientDocMime(fileName, declaredType) {
+  const decl = String(declaredType || '').trim().toLowerCase();
+  if (decl && decl !== 'application/octet-stream' && decl !== 'binary/octet-stream') {
+    return decl === 'image/jpg' ? 'image/jpeg' : decl;
+  }
+  const lowerName = String(fileName || '').trim().toLowerCase();
+  if (lowerName.endsWith('.pdf')) return 'application/pdf';
+  if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) return 'image/jpeg';
+  if (lowerName.endsWith('.png')) return 'image/png';
+  if (lowerName.endsWith('.webp')) return 'image/webp';
+  if (lowerName.endsWith('.gif')) return 'image/gif';
+  return decl || 'application/octet-stream';
+}
+
 // ─── SAVE DOCUMENT (FILE / BLOB) ─────────────────────────────────────────────
 async function savePatientDocument(patientId, file, notes = '') {
   const db = await openIndexedDB();
   return new Promise((resolve, reject) => {
     const docId = 'DOC-' + Date.now() + '-' + Math.random().toString(36).substr(2, 5);
+    const resolvedType = inferPatientDocMime(file && file.name, file && file.type);
     const record = {
       id: docId,
       patientId: patientId,
-      name: file.name || 'Lab_Report',
-      type: file.type || 'application/octet-stream',
-      size: file.size || 0,
+      name: (file && file.name) || 'Lab_Report',
+      type: resolvedType,
+      size: (file && file.size) || 0,
       date: new Date().toISOString().split('T')[0],
       createdAt: new Date().toISOString(),
       blob: file, // Store binary Blob directly in IndexedDB!
@@ -275,11 +291,13 @@ async function putDocumentWithBlob(docMeta, fileBlob) {
     try {
       const tx = db.transaction([STORE_DOCUMENTS], 'readwrite');
       const store = tx.objectStore(STORE_DOCUMENTS);
+      const resolvedName = docMeta.name || fileBlob.name || 'Lab_Report.pdf';
+      const resolvedType = inferPatientDocMime(resolvedName, docMeta.type || fileBlob.type);
       const record = {
         id: docMeta.id,
         patientId: docMeta.patientId,
-        name: docMeta.name || fileBlob.name || 'Lab_Report.pdf',
-        type: docMeta.type || fileBlob.type || 'application/octet-stream',
+        name: resolvedName,
+        type: resolvedType,
         size: docMeta.size || fileBlob.size || 0,
         date: docMeta.date || new Date().toISOString().split('T')[0],
         createdAt: docMeta.createdAt || new Date().toISOString(),

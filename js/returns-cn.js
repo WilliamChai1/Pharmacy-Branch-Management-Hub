@@ -1224,7 +1224,7 @@
         const vRes = await fetch(`${PMG_SCHEDULE_API_URL}?branch=${encodeURIComponent(returnsVaultKey)}`);
         if (vRes.ok) {
           const vData = await vRes.json();
-          if (vData && vData.success && vData.schedule && Array.isArray(vData.schedule.branchReturns)) {
+          if (vData && (vData.success || vData.status === 'success') && vData.schedule && Array.isArray(vData.schedule.branchReturns)) {
             data = vData;
           }
         }
@@ -1235,8 +1235,10 @@
         if (res.ok) data = await res.json();
       }
 
+      const dataOk = Boolean(data && (data.success || data.status === 'success'));
+
       // Merge cloud-saved supplier WhatsApp contacts if present
-      if (data && data.success && data.schedule && data.schedule.supplierWaContacts && typeof data.schedule.supplierWaContacts === 'object') {
+      if (dataOk && data.schedule && data.schedule.supplierWaContacts && typeof data.schedule.supplierWaContacts === 'object') {
         try {
           const localContacts = loadSupplierWaContacts();
           const mergedContacts = { ...data.schedule.supplierWaContacts, ...localContacts };
@@ -1247,7 +1249,7 @@
       const deletedIds = JSON.parse(localStorage.getItem('pmg_deleted_returns') || '["ret-ks-2609-002", "ret-lnd-2609-001"]');
       let changed = false;
 
-      if (data && data.success && data.schedule && Array.isArray(data.schedule.branchReturns)) {
+      if (dataOk && data.schedule && Array.isArray(data.schedule.branchReturns)) {
         const cloudReturns = data.schedule.branchReturns.filter(r => r && r.id && !deletedIds.includes(r.id));
         const map = new Map();
         returnsData.filter(r => !deletedIds.includes(r.id)).forEach(r => map.set(r.id, r));
@@ -1257,7 +1259,8 @@
             const loc = map.get(r.id);
             const locT = loc.updatedAt || loc.createdAt || '';
             const cldT = r.updatedAt || r.createdAt || '';
-            if (cldT > locT) {
+            const cloudConfirmedTransfer = Boolean(r.transferReceivedAt && !loc.transferReceivedAt);
+            if (cldT > locT || cloudConfirmedTransfer) {
               const mergedProof = mergeSignedProofMetadata(r.signedProof, loc.signedProof);
               map.set(r.id, { ...loc, ...r, ...(mergedProof ? { signedProof: mergedProof } : {}) });
               changed = true;
@@ -1290,8 +1293,11 @@
           const locT = loc.updatedAt || loc.createdAt || '';
           const cldT = cld.updatedAt || cld.createdAt || '';
           if (locT > cldT) return true;
+          if (loc.transferReceivedAt && !cld.transferReceivedAt) return true;
           if (countCloudDocIdsOnProof(loc.signedProof) > countCloudDocIdsOnProof(cld.signedProof)) return true;
           if ((loc.cnReminderCount || 0) > (cld.cnReminderCount || 0)) return true;
+          if ((loc.pickupReminderCount || 0) > (cld.pickupReminderCount || 0)) return true;
+          if ((loc.transferConfirmCount || 0) > (cld.transferConfirmCount || 0)) return true;
           return false;
         });
 
@@ -1533,9 +1539,21 @@
         </span>`
       ).join(' ');
 
+      const isTransferOrTransit = isStockTransferOrTransit(ret);
+      const canRemindCn = isEligibleForCnReminder(ret);
+      const canSendTransferWa = isTransferOrTransit && ret.status !== 'completed';
+
       // Status Badge
       let statusBadge = '';
-      if (ret.status === 'pending_pickup') {
+      if (isTransferOrTransit && ret.status === 'completed') {
+        statusBadge = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300" title="Stock Transfer Confirmed Received (No CN Required)">
+          <i class="fa-solid fa-circle-check"></i> Transfer Received
+        </span>`;
+      } else if (isTransferOrTransit) {
+        statusBadge = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-lime-100 text-lime-900 border border-lime-400" title="Stock In-Transit — Awaiting Recipient Confirmation">
+          <i class="fa-solid fa-truck-arrow-right"></i> In-Transit
+        </span>`;
+      } else if (ret.status === 'pending_pickup') {
         statusBadge = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-yellow-100 text-yellow-800 border border-yellow-300">
           <i class="fa-solid fa-clock"></i> Pending Pickup
         </span>`;
@@ -1549,9 +1567,6 @@
         </span>`;
       }
 
-      const isTransferOrTransit = isStockTransferOrTransit(ret);
-      const canRemindCn = isEligibleForCnReminder(ret);
-
       // Signed Proof status
       let proofBadge = '';
       if (ret.signedProof && ret.signedProof.fileName) {
@@ -1560,10 +1575,10 @@
           <i class="fa-solid ${hasCloudDoc ? 'fa-cloud-arrow-down' : 'fa-file-shield'}"></i> ${hasCloudDoc ? 'Proof Link Ready' : 'Proof Attached'}
         </button>`;
       } else {
-        proofBadge = `<span class="text-[11px] text-gray-400 italic">No proof yet</span>`;
+        proofBadge = `<span class="text-[11px] text-gray-400 italic">${isTransferOrTransit ? 'Optional (Transfer)' : 'No proof yet'}</span>`;
       }
 
-      // Credit Note info
+      // Credit Note / Stock Transfer Receipt info
       let cnDisplay = '';
       if (ret.cnNumber) {
         cnDisplay = `
@@ -1571,13 +1586,31 @@
           <div class="text-[11px] text-emerald-600 font-semibold">RM ${(Number(ret.cnAmount) || 0).toFixed(2)}</div>
         `;
       } else if (isTransferOrTransit) {
-        cnDisplay = `<span class="text-[11px] text-slate-400 italic">No CN (Transfer/Transit)</span>`;
+        if (ret.status === 'completed') {
+          const recBy = ret.transferReceivedBy || ret.destAttn || 'Recipient';
+          const recDateStr = ret.transferReceivedAt ? new Date(ret.transferReceivedAt).toLocaleDateString('en-MY', { day: '2-digit', month: 'short' }) : '';
+          cnDisplay = `
+            <div class="text-xs text-emerald-700 font-bold"><i class="fa-solid fa-check-double"></i> Received by ${escapeHtml(recBy)}</div>
+            <div class="text-[10px] text-slate-500">${recDateStr ? `${escapeHtml(recDateStr)} · ` : ''}No CN needed</div>
+          `;
+        } else {
+          const waSent = Number(ret.transferConfirmCount) || 0;
+          const waDateStr = ret.lastTransferConfirmAt ? new Date(ret.lastTransferConfirmAt).toLocaleDateString('en-MY', { day: '2-digit', month: 'short' }) : '';
+          cnDisplay = `
+            <div class="text-[11px] text-teal-700 font-semibold">Awaiting receipt</div>
+            <div class="text-[10px] text-slate-400 italic">No CN (Stock Transfer)</div>
+            ${waSent > 0 ? `<div class="text-[10px] text-emerald-700 font-semibold mt-0.5"><i class="fa-brands fa-whatsapp"></i> Confirm link sent ${waSent}x${waDateStr ? ` (${escapeHtml(waDateStr)})` : ''}</div>` : ''}
+          `;
+        }
       } else {
         const remCount = Number(ret.cnReminderCount) || 0;
         const remDateStr = ret.lastCnReminderAt ? new Date(ret.lastCnReminderAt).toLocaleDateString('en-MY', { day: '2-digit', month: 'short' }) : '';
+        const pickupCount = Number(ret.pickupReminderCount) || 0;
+        const pickupDateStr = ret.lastPickupReminderAt ? new Date(ret.lastPickupReminderAt).toLocaleDateString('en-MY', { day: '2-digit', month: 'short' }) : '';
         cnDisplay = `
-          <div class="text-xs text-amber-600 font-medium italic">Pending supplier</div>
-          ${remCount > 0 ? `<div class="text-[10px] text-emerald-700 font-semibold mt-0.5"><i class="fa-brands fa-whatsapp"></i> Reminded ${remCount}x${remDateStr ? ` (${escapeHtml(remDateStr)})` : ''}</div>` : ''}
+          <div class="text-xs text-amber-600 font-medium italic">${ret.status === 'pending_pickup' ? 'Pending pickup' : 'Pending supplier'}</div>
+          ${pickupCount > 0 ? `<div class="text-[10px] text-amber-700 font-semibold mt-0.5"><i class="fa-brands fa-whatsapp"></i> Pickup reminded ${pickupCount}x${pickupDateStr ? ` (${escapeHtml(pickupDateStr)})` : ''}</div>` : ''}
+          ${remCount > 0 ? `<div class="text-[10px] text-emerald-700 font-semibold mt-0.5"><i class="fa-brands fa-whatsapp"></i> CN reminded ${remCount}x${remDateStr ? ` (${escapeHtml(remDateStr)})` : ''}</div>` : ''}
         `;
       }
 
@@ -1594,7 +1627,7 @@
       const hasAging = (ret.items || []).some(it => (it.reason || '').toLowerCase().includes('slow') || (it.reason || '').toLowerCase().includes('aging'));
       
       let typeBadge = '';
-      if (hasTransit) {
+      if (hasTransit || isTransferOrTransit) {
         typeBadge = `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-black shadow-sm" style="background-color: #92D050; color: #000; border: 1px solid #70A638;" title="Stock In-Transit (Outlet-to-Outlet Transfer)"><i class="fa-solid fa-truck-arrow-right"></i> IN-TRANSIT</span>`;
       } else if (hasRecall) {
         typeBadge = `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-black bg-red-600 text-white shadow-sm" title="Supplier / Product Recall"><i class="fa-solid fa-triangle-exclamation"></i> RECALL</span>`;
@@ -1602,10 +1635,33 @@
         typeBadge = `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-black shadow-sm" style="background-color: #FFC000; color: #000; border: 1px solid #D97706;" title="Slow Moving / Aging Stock"><i class="fa-solid fa-hourglass-half"></i> AGING &gt;1YR</span>`;
       }
 
-      const remindCnBtnHtml = canRemindCn ? `
-        <button onclick="pmgReturns.openCnReminderModal('${safeRetIdAttr}')" class="px-2.5 py-1.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-xs transition flex items-center gap-1 cursor-pointer" title="WhatsApp Supplier CN Reminder with Clickable DO &amp; PRN Proof Link">
+      let whatsappActionBtnHtml = '';
+      if (canSendTransferWa) {
+        whatsappActionBtnHtml = `
+        <button onclick="pmgReturns.openCnReminderModal('${safeRetIdAttr}', 'transfer')" class="px-2.5 py-1.5 text-xs bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-lg shadow-xs transition flex items-center gap-1 cursor-pointer" title="WhatsApp Attended Person with Clickable Link to Mark Stock Transfer as Received (No CN Required)">
+          <i class="fa-brands fa-whatsapp text-sm"></i> <span>Send Receive Link</span>
+        </button>`;
+      } else if (canRemindCn && ret.status === 'pending_pickup') {
+        whatsappActionBtnHtml = `
+        <button onclick="pmgReturns.openCnReminderModal('${safeRetIdAttr}', 'pickup')" class="px-2.5 py-1.5 text-xs bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg shadow-xs transition flex items-center gap-1 cursor-pointer" title="WhatsApp Supplier / Driver Pickup Reminder with Clickable DO &amp; PRN Return List">
+          <i class="fa-brands fa-whatsapp text-sm"></i> <span>Remind Pickup</span>
+        </button>`;
+      } else if (canRemindCn) {
+        whatsappActionBtnHtml = `
+        <button onclick="pmgReturns.openCnReminderModal('${safeRetIdAttr}', 'cn')" class="px-2.5 py-1.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-xs transition flex items-center gap-1 cursor-pointer" title="WhatsApp Supplier CN Reminder with Clickable DO &amp; PRN Proof Link">
           <i class="fa-brands fa-whatsapp text-sm"></i> <span>Remind CN</span>
-        </button>` : '';
+        </button>`;
+      }
+
+      const completeActionBtnHtml = isTransferOrTransit
+        ? (ret.status !== 'completed'
+            ? `<button onclick="pmgReturns.markStockTransferReceived('${safeRetIdAttr}')" class="px-2.5 py-1.5 text-xs bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-bold rounded-lg border border-emerald-300 transition flex items-center gap-1 cursor-pointer" title="Mark Stock Transfer as Received (No CN Upload Required)">
+                <i class="fa-solid fa-check-double"></i> <span>Mark Received</span>
+              </button>`
+            : '')
+        : `<button onclick="pmgReturns.openSettleCnModal('${safeRetIdAttr}')" class="px-2 py-1.5 text-xs bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-semibold rounded-lg border border-emerald-300 transition" title="Settle Credit Note &amp; Key Xilnex">
+                <i class="fa-solid fa-check-double"></i>
+              </button>`;
 
       return `
         <tr class="border-b border-gray-100 hover:bg-slate-50/80 transition text-sm">
@@ -1638,7 +1694,7 @@
           </td>
           <td class="py-3 px-4 text-right whitespace-nowrap">
             <div class="flex items-center justify-end gap-1.5">
-              ${remindCnBtnHtml}
+              ${whatsappActionBtnHtml}
               <button onclick="pmgReturns.openEditReturnModal('${safeRetIdAttr}')" class="px-2.5 py-1.5 text-xs bg-amber-50 text-amber-800 hover:bg-amber-100 font-bold rounded-lg border border-amber-300 transition flex items-center gap-1" title="Edit SKUs, PRN, Qty, Carton No">
                 <i class="fa-solid fa-pen-to-square"></i> <span>Edit</span>
               </button>
@@ -1651,9 +1707,7 @@
               <button onclick="pmgReturns.openUploadSignedDoModal('${safeRetIdAttr}')" class="px-2 py-1.5 text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 font-semibold rounded-lg border border-slate-300 transition" title="Upload Signed DO Proof (OneDrive + Cloud Link)">
                 <i class="fa-solid fa-cloud-arrow-up"></i>
               </button>
-              <button onclick="pmgReturns.openSettleCnModal('${safeRetIdAttr}')" class="px-2 py-1.5 text-xs bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-semibold rounded-lg border border-emerald-300 transition" title="Settle Credit Note & Key Xilnex">
-                <i class="fa-solid fa-check-double"></i>
-              </button>
+              ${completeActionBtnHtml}
               <button onclick="pmgReturns.deleteReturn('${safeRetIdAttr}')" class="px-2 py-1.5 text-xs text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition" title="Delete record">
                 <i class="fa-solid fa-trash-can"></i>
               </button>
@@ -3617,8 +3671,7 @@
     ));
   }
 
-  function buildPublicDoProofUrl(ret) {
-    if (!ret || !ret.id) return PUBLIC_HUB_FALLBACK_URL;
+  function getPublicPortalBaseUrl() {
     let baseUrl = PUBLIC_HUB_FALLBACK_URL;
     try {
       if (typeof window !== 'undefined' && window.location && /^https?:$/i.test(window.location.protocol)) {
@@ -3628,8 +3681,95 @@
         }
       }
     } catch (_) {}
+    return baseUrl;
+  }
+
+  function buildPublicDoProofUrl(ret) {
+    if (!ret || !ret.id) return PUBLIC_HUB_FALLBACK_URL;
+    const baseUrl = getPublicPortalBaseUrl();
     const branchParam = normalizeBranchForSheets(ret.branch || getActiveBranchName() || 'Kota Sentosa');
     return `${baseUrl}?doProof=${encodeURIComponent(ret.id)}&branch=${encodeURIComponent(branchParam)}`;
+  }
+
+  function buildPublicTransferConfirmUrl(ret) {
+    if (!ret || !ret.id) return PUBLIC_HUB_FALLBACK_URL;
+    const baseUrl = getPublicPortalBaseUrl();
+    const branchParam = normalizeBranchForSheets(ret.branch || getActiveBranchName() || 'Kota Sentosa');
+    return `${baseUrl}?transferConfirm=${encodeURIComponent(ret.id)}&branch=${encodeURIComponent(branchParam)}`;
+  }
+
+  function buildSupplierPickupReminderMessage(ret, overrides = {}) {
+    if (!ret) return '';
+    const branchName = ret.branch || 'Kota Sentosa';
+    const picName = String(overrides.picName || '').trim()
+      || String(ret.destAttn || '').trim()
+      || `${ret.supplier || 'Supplier'} Team`;
+    const prns = getUniquePrnNumbers(ret);
+    const prnText = prns.length > 0 ? prns.join(', ') : 'Refer DO Form';
+    const itemCount = (ret.items || []).length;
+    const cartons = ret.totalCartons || 1;
+    const proofUrl = buildPublicDoProofUrl(ret);
+    const senderName = getCurrentUserDisplayName() || 'Pharmacist';
+
+    const lines = [
+      `Hi ${picName},`,
+      '',
+      `Gentle pickup reminder from *PMG Pharmacy (${branchName})* — our return stock is packed and ready for collection:`,
+      '',
+      `• *DO No:* ${ret.doNumber || 'N/A'}`,
+      `• *PRN No:* ${prnText}`,
+      `• *Prepared Date:* ${ret.date || 'N/A'}`,
+      `• *Packages Ready:* ${itemCount} SKU(s), ${cartons} Carton(s)`,
+      '',
+      `📄 *DO & PRN Return List (Click to View):*`,
+      proofUrl,
+      '',
+      `Kindly assist to arrange driver / transporter pickup at your earliest convenience. Thank you!`,
+      `— ${senderName}, PMG Pharmacy ${branchName}`
+    ];
+
+    return lines.join('\n');
+  }
+
+  function buildStockTransferWhatsAppMessage(ret, overrides = {}) {
+    if (!ret) return '';
+    const branchName = ret.branch || 'Kota Sentosa';
+    const recipientName = String(overrides.picName || '').trim()
+      || String(ret.destAttn || '').trim()
+      || String(ret.supplier || ret.destCompany || 'Receiving Team').trim();
+    const destLabel = String(ret.destCompany || ret.supplier || 'Receiving Branch').trim();
+    const items = Array.isArray(ret.items) ? ret.items : [];
+    const itemCount = items.length;
+    const cartons = ret.totalCartons || 1;
+    const confirmUrl = buildPublicTransferConfirmUrl(ret);
+    const senderName = getCurrentUserDisplayName() || 'Pharmacist';
+    const topItems = items.slice(0, 3).map(it => `${it.itemDescription || it.itemCode || 'Item'} (x${it.quantity || 1})`).join(', ');
+    const moreSuffix = items.length > 3 ? ` +${items.length - 3} more` : '';
+
+    const lines = [
+      `Hi ${recipientName},`,
+      '',
+      `🚚 *Stock Transfer / In-Transit Notice* from *PMG Pharmacy (${branchName})*:`,
+      '',
+      `• *Transfer DO No:* ${ret.doNumber || 'N/A'}`,
+      `• *Destination:* ${destLabel}`,
+      `• *Transfer Date:* ${ret.date || 'N/A'}`,
+      `• *Packages:* ${itemCount} SKU(s), ${cartons} Carton(s)`
+    ];
+    if (topItems) {
+      lines.push(`• *Items:* ${topItems}${moreSuffix}`);
+    }
+    if (ret.pickupBy) {
+      lines.push(`• *Sent Via:* ${ret.pickupBy}${ret.pickupDate ? ` (${ret.pickupDate})` : ''}`);
+    }
+    lines.push('');
+    lines.push(`✅ *Tap here to view items & confirm Stock Received:*`);
+    lines.push(confirmUrl);
+    lines.push('');
+    lines.push(`_(Stock transfer only — no Credit Note upload required. Simply click the link above and tap *"Confirm Stock Received"* once received.)_`);
+    lines.push(`— ${senderName}, PMG Pharmacy ${branchName}`);
+
+    return lines.join('\n');
   }
 
   function buildSupplierCnReminderMessage(ret, overrides = {}) {
@@ -4445,13 +4585,156 @@
     alert(`📁 Original DO / PRN Proof (${ret.signedProof.fileName}) was saved on OneDrive (${ret.signedProof.path || 'Branch OneDrive'}), which is not currently accessible on this browser.\n\nPlease link your OneDrive folder or re-select the PDF/image once to make it viewable via Cloud Proof Link.`);
   }
 
-  // ─── MODAL 4B: WHATSAPP SUPPLIER CN REMINDER ─────────────────────────────────
+  // ─── MODAL 4B: WHATSAPP SUPPLIER PICKUP / CN REMINDER & STOCK IN-TRANSIT CONFIRMATION ───
+  let activeReminderMode = 'cn'; // 'pickup' | 'cn' | 'transfer'
+
+  function resolveReminderMode(ret, requestedMode) {
+    if (!ret) return 'cn';
+    if (isStockTransferOrTransit(ret) || requestedMode === 'transfer') {
+      return 'transfer';
+    }
+    if (requestedMode === 'pickup' || requestedMode === 'cn') {
+      return requestedMode;
+    }
+    return ret.status === 'pending_pickup' ? 'pickup' : 'cn';
+  }
+
+  function getActiveReminderLink(ret, mode) {
+    if (!ret) return PUBLIC_HUB_FALLBACK_URL;
+    return mode === 'transfer' ? buildPublicTransferConfirmUrl(ret) : buildPublicDoProofUrl(ret);
+  }
+
+  function buildActiveReminderMessage(ret, mode, overrides = {}) {
+    if (!ret) return '';
+    if (mode === 'transfer') return buildStockTransferWhatsAppMessage(ret, overrides);
+    if (mode === 'pickup') return buildSupplierPickupReminderMessage(ret, overrides);
+    return buildSupplierCnReminderMessage(ret, overrides);
+  }
+
+  function applyReminderModalChrome(ret, mode) {
+    const headerEl = document.getElementById('cnRemModalHeader');
+    const titleEl = document.getElementById('cnRemModalTitle');
+    const subEl = document.getElementById('cnRemModalSubtitle');
+    const toggleWrap = document.getElementById('cnRemModeToggleWrap');
+    const pickupBtn = document.getElementById('cnRemModePickupBtn');
+    const cnBtn = document.getElementById('cnRemModeCnBtn');
+    const doLabel = document.getElementById('cnRemDoLabel');
+    const suppHeaderLabel = document.getElementById('cnRemSupplierHeaderLabel');
+    const phoneLabel = document.getElementById('cnRemPhoneLabel');
+    const picLabel = document.getElementById('cnRemPicLabel');
+    const linkLabel = document.getElementById('cnRemProofLinkLabel');
+    const previewBtn = document.getElementById('cnRemPreviewLinkBtn');
+    const histEl = document.getElementById('cnRemHistoryBadge');
+
+    if (mode === 'transfer') {
+      if (headerEl) headerEl.className = 'bg-gradient-to-r from-teal-700 to-emerald-800 text-white px-5 py-4 flex items-center justify-between';
+      if (titleEl) titleEl.textContent = 'WhatsApp Stock In-Transit — Receipt Confirmation Link';
+      if (subEl) subEl.textContent = 'Attended person taps link to mark Stock Transfer as Received (No CN upload needed)';
+      if (toggleWrap) toggleWrap.classList.add('hidden');
+      if (doLabel) doLabel.textContent = 'Stock Transfer DO';
+      if (suppHeaderLabel) suppHeaderLabel.textContent = 'Destination / Recipient';
+      if (phoneLabel) phoneLabel.innerHTML = 'Attended Person WhatsApp Mobile <span class="text-gray-400 font-normal">(Leave blank to pick chat/group)</span>';
+      if (picLabel) picLabel.textContent = 'Attended Person / Receiving PIC';
+      if (linkLabel) linkLabel.textContent = 'Clickable Stock Received Confirmation Link';
+      if (previewBtn) previewBtn.innerHTML = '<i class="fa-solid fa-arrow-up-right-from-square mr-0.5"></i> Preview Confirmation Page';
+      if (histEl && ret) {
+        const count = Number(ret.transferConfirmCount) || 0;
+        if (count > 0) {
+          const dt = ret.lastTransferConfirmAt ? new Date(ret.lastTransferConfirmAt).toLocaleString('en-MY', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+          histEl.textContent = `Confirm link sent ${count}x${dt ? ` · Last: ${dt}` : ''}`;
+        } else {
+          histEl.textContent = 'Confirmation link not sent yet';
+        }
+      }
+    } else if (mode === 'pickup') {
+      if (headerEl) headerEl.className = 'bg-gradient-to-r from-amber-600 to-orange-700 text-white px-5 py-4 flex items-center justify-between';
+      if (titleEl) titleEl.textContent = 'WhatsApp Supplier Pickup Reminder';
+      if (subEl) subEl.textContent = 'Reminds supplier/driver to collect packed return stock (with DO & PRN list)';
+      if (toggleWrap) toggleWrap.classList.remove('hidden');
+      if (pickupBtn) pickupBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer bg-amber-600 text-white shadow-xs';
+      if (cnBtn) cnBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer text-slate-600 hover:bg-white';
+      if (doLabel) doLabel.textContent = 'Delivery Order & PRN';
+      if (suppHeaderLabel) suppHeaderLabel.textContent = 'Supplier';
+      if (phoneLabel) phoneLabel.innerHTML = 'Supplier / Driver WhatsApp Mobile <span class="text-gray-400 font-normal">(Leave blank to pick group)</span>';
+      if (picLabel) picLabel.textContent = 'Supplier PIC / Driver Name';
+      if (linkLabel) linkLabel.textContent = 'Clickable DO + PRN Return List Link';
+      if (previewBtn) previewBtn.innerHTML = '<i class="fa-solid fa-arrow-up-right-from-square mr-0.5"></i> Preview Supplier View';
+      if (histEl && ret) {
+        const count = Number(ret.pickupReminderCount) || 0;
+        if (count > 0) {
+          const dt = ret.lastPickupReminderAt ? new Date(ret.lastPickupReminderAt).toLocaleString('en-MY', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+          histEl.textContent = `Pickup reminded ${count}x${dt ? ` · Last: ${dt}` : ''}`;
+        } else {
+          histEl.textContent = 'Pickup reminder not sent yet';
+        }
+      }
+    } else {
+      if (headerEl) headerEl.className = 'bg-gradient-to-r from-emerald-700 to-teal-800 text-white px-5 py-4 flex items-center justify-between';
+      if (titleEl) titleEl.textContent = 'WhatsApp Supplier Credit Note (CN) Reminder';
+      if (subEl) subEl.textContent = 'Includes live clickable DO & PRN Document of Proof link';
+      if (toggleWrap) toggleWrap.classList.remove('hidden');
+      if (pickupBtn) pickupBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer text-slate-600 hover:bg-white';
+      if (cnBtn) cnBtn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer bg-emerald-600 text-white shadow-xs';
+      if (doLabel) doLabel.textContent = 'Delivery Order & PRN';
+      if (suppHeaderLabel) suppHeaderLabel.textContent = 'Supplier';
+      if (phoneLabel) phoneLabel.innerHTML = 'Supplier WhatsApp Mobile <span class="text-gray-400 font-normal">(Leave blank to pick group)</span>';
+      if (picLabel) picLabel.textContent = 'Supplier PIC / Rep Name';
+      if (linkLabel) linkLabel.textContent = 'Clickable DO + PRN Proof Link (Sent to Supplier)';
+      if (previewBtn) previewBtn.innerHTML = '<i class="fa-solid fa-arrow-up-right-from-square mr-0.5"></i> Preview Supplier View';
+      if (histEl && ret) {
+        const count = Number(ret.cnReminderCount) || 0;
+        if (count > 0) {
+          const dt = ret.lastCnReminderAt ? new Date(ret.lastCnReminderAt).toLocaleString('en-MY', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+          histEl.textContent = `CN reminded ${count}x${dt ? ` · Last: ${dt}` : ''}`;
+        } else {
+          histEl.textContent = 'Not reminded yet';
+        }
+      }
+    }
+  }
+
+  function setReminderModalMode(mode) {
+    if (!activeReturnForReminder) return;
+    if (isStockTransferOrTransit(activeReturnForReminder)) {
+      activeReminderMode = 'transfer';
+    } else {
+      activeReminderMode = mode === 'pickup' ? 'pickup' : 'cn';
+    }
+    applyReminderModalChrome(activeReturnForReminder, activeReminderMode);
+    renderCnRemProofStatusBanner(activeReturnForReminder);
+    const urlInput = document.getElementById('cnRemProofUrl');
+    const rawUrl = getActiveReminderLink(activeReturnForReminder, activeReminderMode);
+    const displayUrl = (typeof window !== 'undefined' && typeof window.pmgGetCachedShortUrl === 'function')
+      ? window.pmgGetCachedShortUrl(rawUrl)
+      : rawUrl;
+    if (urlInput) urlInput.value = displayUrl;
+    refreshCnReminderMessagePreview();
+  }
+
   function renderCnRemProofStatusBanner(ret, state = {}) {
     const proofBox = document.getElementById('cnRemProofStatusBox');
     if (!proofBox || !ret) return;
 
     const safeId = escapeHtml(String(ret.id || '')).replace(/'/g, '&#39;');
     const triggerQuickPick = `const qi=document.getElementById('cnRemQuickProofInput');if(qi)qi.click();else pmgReturns.openUploadSignedDoModal('${safeId}')`;
+
+    if (activeReminderMode === 'transfer') {
+      const hasDoc = Boolean(ret.signedProof && ret.signedProof.cloudDocId);
+      proofBox.className = 'rounded-xl p-3 border text-xs flex flex-wrap items-center justify-between gap-2 bg-teal-50 border-teal-200 text-teal-950';
+      proofBox.innerHTML = `
+        <div class="flex items-center gap-2 flex-1 min-w-[200px]">
+          <i class="fa-solid fa-truck-arrow-right text-teal-600 text-base"></i>
+          <div>
+            <p class="font-bold">Stock Transfer / In-Transit — No Credit Note (CN) Upload Required</p>
+            <p class="text-[11px] text-teal-800">${hasDoc ? `Optional transfer DO attached (${escapeHtml(ret.signedProof.fileName)}). ` : ''}Recipient simply clicks the WhatsApp link and taps <strong>"Confirm Stock Received"</strong> to complete this transfer.</p>
+          </div>
+        </div>
+        <button type="button" onclick="${triggerQuickPick}" class="px-2.5 py-1 bg-white hover:bg-teal-100 text-teal-800 border border-teal-300 rounded-lg text-[11px] font-bold cursor-pointer shrink-0">
+          ${hasDoc ? 'Replace DO Copy' : 'Optional: Attach DO'}
+        </button>
+      `;
+      return;
+    }
 
     if (state.syncing) {
       const msg = state.customText || `Syncing original uploaded DO / PRN document (${ret.signedProof ? ret.signedProof.fileName : 'file'}) to Cloud Proof Link…`;
@@ -4514,8 +4797,8 @@
         <div class="flex items-center gap-2 flex-1 min-w-[200px]">
           <i class="fa-solid fa-file-invoice text-amber-600 text-base"></i>
           <div>
-            <p class="font-bold">No Original DO / PRN Scan Attached Yet (Text Table Only)</p>
-            <p class="text-[11px] text-amber-800">Attach your scanned DO / PRN copy (PDF or photo) so suppliers see the actual signed document when clicking the WhatsApp link.</p>
+            <p class="font-bold">${activeReminderMode === 'pickup' ? 'DO & PRN Return List Ready for Pickup' : 'No Original DO / PRN Scan Attached Yet (Text Table Only)'}</p>
+            <p class="text-[11px] text-amber-800">${activeReminderMode === 'pickup' ? 'Supplier/driver can click the link to see all items & cartons ready for collection. You can also attach a photo/PDF of the DO if helpful.' : 'Attach your scanned DO / PRN copy (PDF or photo) so suppliers see the actual signed document when clicking the WhatsApp link.'}</p>
           </div>
         </div>
         <button type="button" onclick="${triggerQuickPick}" class="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-bold shadow-xs cursor-pointer shrink-0">
@@ -4525,27 +4808,29 @@
     }
   }
 
-  function openCnReminderModal(returnId) {
+  function openCnReminderModal(returnId, requestedMode = '') {
     const ret = returnsData.find(r => r.id === returnId);
     if (!ret) return;
 
-    if (!isEligibleForCnReminder(ret)) {
-      if (isStockTransferOrTransit(ret)) {
-        alert('Stock Transfer / Stock In-Transit records do not require supplier Credit Note reminders.');
-      } else {
-        alert('This return already has a Credit Note recorded / settled.');
-      }
+    const isTransfer = isStockTransferOrTransit(ret);
+    if (isTransfer && ret.status === 'completed') {
+      alert(`This Stock Transfer (${ret.doNumber}) has already been marked as Received${ret.transferReceivedBy ? ` by ${ret.transferReceivedBy}` : ''}.`);
+      return;
+    }
+    if (!isTransfer && !isEligibleForCnReminder(ret)) {
+      alert('This return already has a Credit Note recorded / settled.');
       return;
     }
 
     activeReturnForReminder = ret;
+    activeReminderMode = resolveReminderMode(ret, requestedMode);
     const modal = document.getElementById('cnReminderModal');
     if (!modal) return;
 
     const prns = getUniquePrnNumbers(ret);
     const savedContact = loadSupplierWaContacts()[getSupplierContactKey(ret.supplier)] || {};
 
-    // Resolve best phone (record supplierWhatsapp -> mobile destPhone -> saved supplier directory)
+    // Resolve best phone (record supplierWhatsapp -> mobile destPhone -> saved directory)
     let defaultPhone = String(ret.supplierWhatsapp || '').trim();
     if (!defaultPhone && ret.destPhone) {
       const checkDest = normalizeSupplierWaPhone(ret.destPhone);
@@ -4557,20 +4842,18 @@
 
     const defaultPic = String(ret.destAttn || '').trim() || savedContact.picName || '';
 
-    document.getElementById('cnRemDoNumber').textContent = ret.doNumber || 'N/A';
-    document.getElementById('cnRemPrnList').textContent = `PRN: ${prns.length > 0 ? prns.join(', ') : 'None assigned yet'}`;
-    document.getElementById('cnRemSupplier').textContent = ret.supplier || 'Supplier';
-
-    const histEl = document.getElementById('cnRemHistoryBadge');
-    if (histEl) {
-      const count = Number(ret.cnReminderCount) || 0;
-      if (count > 0) {
-        const dt = ret.lastCnReminderAt ? new Date(ret.lastCnReminderAt).toLocaleString('en-MY', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
-        histEl.textContent = `Previously reminded ${count}x${dt ? ` · Last: ${dt}` : ''}`;
-      } else {
-        histEl.textContent = 'Not reminded yet';
-      }
+    const doEl = document.getElementById('cnRemDoNumber');
+    const prnEl = document.getElementById('cnRemPrnList');
+    const suppEl = document.getElementById('cnRemSupplier');
+    if (doEl) doEl.textContent = ret.doNumber || 'N/A';
+    if (prnEl) {
+      prnEl.textContent = isTransfer
+        ? `Transfer: ${(ret.items || []).length} SKU(s) · ${ret.totalCartons || 1} Carton(s)`
+        : `PRN: ${prns.length > 0 ? prns.join(', ') : 'None assigned yet'}`;
     }
+    if (suppEl) suppEl.textContent = ret.supplier || ret.destCompany || 'Supplier';
+
+    applyReminderModalChrome(ret, activeReminderMode);
 
     const needsAutoCloudProofSync = Boolean(ret.signedProof && ret.signedProof.fileName && !ret.signedProof.cloudDocId);
     renderCnRemProofStatusBanner(ret, { syncing: needsAutoCloudProofSync });
@@ -4578,7 +4861,7 @@
     const phoneInput = document.getElementById('cnRemPhone');
     const picInput = document.getElementById('cnRemPicName');
     const urlInput = document.getElementById('cnRemProofUrl');
-    const rawProofUrl = buildPublicDoProofUrl(ret);
+    const rawProofUrl = getActiveReminderLink(ret, activeReminderMode);
     const displayProofUrl = (typeof window !== 'undefined' && typeof window.pmgGetCachedShortUrl === 'function')
       ? window.pmgGetCachedShortUrl(rawProofUrl)
       : rawProofUrl;
@@ -4588,6 +4871,11 @@
 
     refreshCnReminderMessagePreview();
     modal.classList.remove('hidden');
+
+    // Ensure record exists in cloud vault immediately so recipient confirmation link works right away
+    if (isTransfer) {
+      syncReturnsWithGoogleSheets(ret.branch, true).catch(() => {});
+    }
 
     // Automatically sync existing OneDrive / local DO+PRN proof into Cloud Proof Vault right when modal opens
     if (needsAutoCloudProofSync) {
@@ -4603,7 +4891,7 @@
       });
     }
 
-    // Background pre-warm short URL for the DO+PRN proof link and refresh preview once cached
+    // Background pre-warm short URL for the proof / confirmation link and refresh preview once cached
     if (typeof window !== 'undefined' && typeof window.pmgShortenUrlsBatch === 'function' && rawProofUrl) {
       window.pmgShortenUrlsBatch([rawProofUrl], { timeoutMs: 3000 }).then(map => {
         const shortUrl = map && map[rawProofUrl];
@@ -4627,7 +4915,7 @@
     const picName = document.getElementById('cnRemPicName')?.value || '';
     const msgBox = document.getElementById('cnRemMessageBox');
     if (msgBox) {
-      let previewMsg = buildSupplierCnReminderMessage(activeReturnForReminder, { picName });
+      let previewMsg = buildActiveReminderMessage(activeReturnForReminder, activeReminderMode, { picName });
       if (typeof window !== 'undefined' && typeof window.pmgApplyCachedShortUrlsToMessage === 'function') {
         previewMsg = window.pmgApplyCachedShortUrlsToMessage(previewMsg);
       }
@@ -4635,8 +4923,9 @@
     }
   }
 
-  async function recordAndSyncCnReminder(ret, phoneRaw, picName) {
+  async function recordAndSyncCnReminder(ret, phoneRaw, picName, modeOverride) {
     if (!ret) return;
+    const mode = modeOverride || activeReminderMode || resolveReminderMode(ret);
     const cleanPhoneRaw = String(phoneRaw || '').trim();
     const cleanPic = String(picName || '').trim();
     if (cleanPhoneRaw || cleanPic) {
@@ -4644,9 +4933,18 @@
     }
     if (cleanPhoneRaw) ret.supplierWhatsapp = cleanPhoneRaw;
     if (cleanPic && !ret.destAttn) ret.destAttn = cleanPic;
-    ret.cnReminderCount = (Number(ret.cnReminderCount) || 0) + 1;
-    ret.lastCnReminderAt = new Date().toISOString();
-    ret.updatedAt = new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    if (mode === 'transfer') {
+      ret.transferConfirmCount = (Number(ret.transferConfirmCount) || 0) + 1;
+      ret.lastTransferConfirmAt = nowIso;
+    } else if (mode === 'pickup') {
+      ret.pickupReminderCount = (Number(ret.pickupReminderCount) || 0) + 1;
+      ret.lastPickupReminderAt = nowIso;
+    } else {
+      ret.cnReminderCount = (Number(ret.cnReminderCount) || 0) + 1;
+      ret.lastCnReminderAt = nowIso;
+    }
+    ret.updatedAt = nowIso;
 
     // Ensure original DO/PRN binary is pushed to Cloud Proof Vault if present locally/OneDrive
     if (ret.signedProof && !ret.signedProof.cloudDocId) {
@@ -4665,15 +4963,16 @@
     if (!activeReturnForReminder) return;
     const phoneRaw = (document.getElementById('cnRemPhone')?.value || '').trim();
     const picName = (document.getElementById('cnRemPicName')?.value || '').trim();
+    const currentMode = activeReminderMode;
     const msg = (document.getElementById('cnRemMessageBox')?.value || '').trim()
-      || buildSupplierCnReminderMessage(activeReturnForReminder, { picName });
+      || buildActiveReminderMessage(activeReturnForReminder, currentMode, { picName });
     const sendBtn = document.getElementById('cnRemSendBtn');
 
     let targetCleanPhone = '';
     if (phoneRaw) {
       const parsed = normalizeSupplierWaPhone(phoneRaw);
       if (parsed.isLandline) {
-        const usePicker = confirm(`"${phoneRaw}" looks like a landline number (cannot receive WhatsApp).\n\nClick OK to open WhatsApp so you can choose a Supplier Group or contact manually, or Cancel to edit the mobile number.`);
+        const usePicker = confirm(`"${phoneRaw}" looks like a landline number (cannot receive WhatsApp).\n\nClick OK to open WhatsApp so you can choose a Group or contact manually, or Cancel to edit the mobile number.`);
         if (!usePicker) return;
       } else if (parsed.clean) {
         targetCleanPhone = parsed.clean;
@@ -4695,10 +4994,10 @@
     // Record reminder metadata & push original DO/PRN proof + return state to cloud in the background
     if (sendBtn) {
       sendBtn.disabled = true;
-      sendBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Syncing Proof Link…';
+      sendBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Syncing Cloud Link…';
     }
-    recordAndSyncCnReminder(targetReturn, phoneRaw, picName)
-      .catch(err => console.warn('[PMG Returns] Background CN reminder sync warning:', err))
+    recordAndSyncCnReminder(targetReturn, phoneRaw, picName, currentMode)
+      .catch(err => console.warn('[PMG Returns] Background reminder sync warning:', err))
       .finally(() => {
         if (sendBtn) {
           sendBtn.disabled = false;
@@ -4711,8 +5010,9 @@
     if (!activeReturnForReminder) return;
     const phoneRaw = (document.getElementById('cnRemPhone')?.value || '').trim();
     const picName = (document.getElementById('cnRemPicName')?.value || '').trim();
+    const currentMode = activeReminderMode;
     const msg = (document.getElementById('cnRemMessageBox')?.value || '').trim()
-      || buildSupplierCnReminderMessage(activeReturnForReminder, { picName });
+      || buildActiveReminderMessage(activeReturnForReminder, currentMode, { picName });
 
     let copied = false;
     try {
@@ -4732,22 +5032,25 @@
     }
 
     try {
-      await recordAndSyncCnReminder(activeReturnForReminder, phoneRaw, picName);
+      await recordAndSyncCnReminder(activeReturnForReminder, phoneRaw, picName, currentMode);
     } catch (syncErr) {
       console.warn('[PMG Returns] Reminder sync warning:', syncErr);
     }
 
     if (copied) {
-      alert('✅ CN reminder message & clickable DO/PRN proof link copied! Paste directly into your Supplier WhatsApp chat or group.');
+      const label = currentMode === 'transfer'
+        ? 'Stock Transfer receipt confirmation message & link'
+        : (currentMode === 'pickup' ? 'Pickup reminder message & DO/PRN link' : 'CN reminder message & clickable DO/PRN proof link');
+      alert(`✅ ${label} copied! Paste directly into your WhatsApp chat or group.`);
     } else {
-      alert('Proof link synced. Clipboard access was blocked by the browser — please select and copy the message directly from the preview box.');
+      alert('Link synced. Clipboard access was blocked by the browser — please select and copy the message directly from the preview box.');
     }
   }
 
   async function previewPublicDoProofInNewTab() {
     if (!activeReturnForReminder) return;
     const ret = activeReturnForReminder;
-    const proofUrl = buildPublicDoProofUrl(ret);
+    const proofUrl = getActiveReminderLink(ret, activeReminderMode);
     const branch = ret.branch;
 
     // Popup-safe synchronous tab open + await proof & metadata cloud sync so preview never hits stale cloud state
@@ -4756,8 +5059,8 @@
       try {
         previewWin = window.open('about:blank', '_blank');
         if (previewWin && previewWin.document) {
-          previewWin.document.title = 'Loading Supplier Proof View...';
-          previewWin.document.body.innerHTML = '<div style="font-family:system-ui,sans-serif;padding:40px;text-align:center;color:#0f172a;"><h3 style="margin-bottom:8px;">⏳ Syncing DO / PRN Document of Proof to Cloud…</h3><p style="font-size:13px;color:#64748b;">Opening Supplier View (PMG Pharmacy Hub)</p></div>';
+          previewWin.document.title = activeReminderMode === 'transfer' ? 'Loading Stock Transfer Confirmation...' : 'Loading Supplier Proof View...';
+          previewWin.document.body.innerHTML = `<div style="font-family:system-ui,sans-serif;padding:40px;text-align:center;color:#0f172a;"><h3 style="margin-bottom:8px;">⏳ Syncing to Cloud…</h3><p style="font-size:13px;color:#64748b;">Opening ${activeReminderMode === 'transfer' ? 'Stock Transfer Receipt Confirmation' : 'DO / PRN Proof View'} (PMG Pharmacy Hub)</p></div>`;
         }
       } catch (_) {}
     }
@@ -4781,6 +5084,37 @@
     if (typeof window !== 'undefined' && typeof window.open === 'function') {
       window.open(proofUrl, '_blank', 'noopener');
     }
+  }
+
+  async function markStockTransferReceived(returnId, receiverOverride = '', notesOverride = '') {
+    const ret = returnsData.find(r => r.id === returnId);
+    if (!ret) return false;
+    let receiverName = String(receiverOverride || '').trim();
+    if (!receiverName && typeof prompt === 'function') {
+      const entered = prompt(
+        `Mark Stock Transfer ${ret.doNumber} (${ret.supplier || ret.destCompany || 'Receiving Branch'}) as RECEIVED?\n\nNo Credit Note (CN) upload is required.\nEnter Received By (Attended Person / Staff Name):`,
+        ret.destAttn || getCurrentUserDisplayName() || 'Receiving Branch'
+      );
+      if (entered === null) return false;
+      receiverName = String(entered).trim() || ret.destAttn || 'Receiving Branch';
+    }
+    const nowIso = new Date().toISOString();
+    ret.status = 'completed';
+    ret.cnNotRequired = true;
+    ret.transferReceivedBy = receiverName || ret.destAttn || 'Receiving Branch';
+    ret.transferReceivedAt = nowIso;
+    if (notesOverride) ret.transferReceivedNotes = String(notesOverride).trim();
+    ret.updatedAt = nowIso;
+
+    await saveSingleReturnToDb(ret);
+    try { localStorage.setItem('pmg_returns_records_v1', JSON.stringify(returnsData)); } catch (_) {}
+    renderReturnsUI();
+    await syncReturnsWithGoogleSheets(ret.branch, true);
+    await syncReturnsWithOneDrive(ret.branch);
+    if (typeof showPmgToast === 'function') {
+      showPmgToast(`✅ Stock Transfer ${ret.doNumber} marked Received by ${ret.transferReceivedBy}!`, 'success');
+    }
+    return true;
   }
 
   // ─── PUBLIC SUPPLIER DO & PRN DOCUMENT OF PROOF PORTAL (?doProof=...) ────────
@@ -4962,14 +5296,15 @@
     return resolvedDocs;
   }
 
-  async function renderPublicDoProofPortal(containerId, returnId, branchHint) {
+  async function renderPublicDoProofPortal(containerId, returnId, branchHint, portalMode = '') {
     const container = document.getElementById(containerId);
     if (!container) return;
 
+    const isTransferIntent = portalMode === 'transfer';
     container.innerHTML = `
       <div class="bg-white rounded-2xl shadow-lg border border-slate-200 p-10 text-center">
         <i class="fa-solid fa-circle-notch fa-spin text-3xl text-emerald-600 mb-3"></i>
-        <p class="text-sm font-bold text-slate-800">Loading Official PMG Delivery Order &amp; PRN Proof…</p>
+        <p class="text-sm font-bold text-slate-800">${isTransferIntent ? 'Loading Stock Transfer Receipt Confirmation…' : 'Loading Official PMG Delivery Order &amp; PRN Proof…'}</p>
         <p class="text-xs text-slate-500 mt-1">Reference: ${escapeHtml(returnId)}</p>
       </div>
     `;
@@ -4979,28 +5314,100 @@
       container.innerHTML = `
         <div class="bg-white rounded-2xl shadow-lg border border-rose-200 p-8 text-center">
           <i class="fa-solid fa-file-circle-xmark text-4xl text-rose-500 mb-3"></i>
-          <h2 class="text-lg font-black text-slate-900">Document of Proof Not Found</h2>
+          <h2 class="text-lg font-black text-slate-900">${isTransferIntent ? 'Stock Transfer Record Not Found' : 'Document of Proof Not Found'}</h2>
           <p class="text-xs text-slate-600 mt-2">Reference <span class="font-mono font-bold">${escapeHtml(returnId)}</span> could not be loaded from PMG cloud records. Please contact PMG Pharmacy branch to resend the latest link.</p>
         </div>
       `;
       return;
     }
 
+    const isTransferPortal = isTransferIntent || isStockTransferOrTransit(ret);
     const prns = getUniquePrnNumbers(ret);
     const items = Array.isArray(ret.items) ? ret.items : [];
     const branchInfo = getBranchDetails(ret.branch || 'Kota Sentosa');
-    const statusLabel = ret.cnNumber
-      ? `CN Settled (${ret.cnNumber})`
-      : (ret.status === 'awaiting_cn' ? 'Collected · Awaiting Credit Note (CN)' : 'Return Logged · Pending Credit Note (CN)');
+    const safeRetIdAttr = escapeHtml(String(ret.id || returnId || '')).replace(/'/g, '&#39;');
+    const safeBranchAttr = escapeHtml(String(ret.branch || branchHint || 'Kota Sentosa')).replace(/'/g, '&#39;');
+    const safeContainerAttr = escapeHtml(String(containerId || '')).replace(/'/g, '&#39;');
+
+    let statusLabel = '';
+    if (isTransferPortal) {
+      statusLabel = ret.status === 'completed'
+        ? `Received${ret.transferReceivedBy ? ` by ${ret.transferReceivedBy}` : ''}`
+        : 'Stock In-Transit · Awaiting Receipt Confirmation';
+    } else {
+      statusLabel = ret.cnNumber
+        ? `CN Settled (${ret.cnNumber})`
+        : (ret.status === 'awaiting_cn' ? 'Collected · Awaiting Credit Note (CN)' : 'Packed · Pending Pickup / Collection');
+    }
     const expectsProofFetch = Boolean((ret.signedProof && (ret.signedProof.cloudDocId || ret.signedProof.fileName)) || PMG_SCHEDULE_API_URL);
+
+    // Interactive Stock Transfer Receipt Confirmation Card (no CN upload required)
+    let transferConfirmCardHtml = '';
+    if (isTransferPortal) {
+      if (ret.status === 'completed') {
+        const recTimeStr = ret.transferReceivedAt
+          ? new Date(ret.transferReceivedAt).toLocaleString('en-MY', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+          : '';
+        transferConfirmCardHtml = `
+          <div id="publicTransferConfirmBox" class="border-2 border-emerald-400 bg-emerald-50 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+            <div class="flex items-start gap-3">
+              <div class="w-11 h-11 rounded-xl bg-emerald-600 text-white flex items-center justify-center text-xl shrink-0 shadow-sm">
+                <i class="fa-solid fa-circle-check"></i>
+              </div>
+              <div>
+                <div class="text-sm font-black text-emerald-950">Stock Transfer Confirmed Received</div>
+                <p class="text-xs text-emerald-800 mt-0.5">
+                  Confirmed by <strong>${escapeHtml(ret.transferReceivedBy || ret.destAttn || 'Recipient')}</strong>${recTimeStr ? ` on <strong>${escapeHtml(recTimeStr)}</strong>` : ''}.
+                </p>
+                ${ret.transferReceivedNotes ? `<p class="text-xs text-emerald-900 mt-1 bg-white/80 px-2.5 py-1 rounded-lg border border-emerald-200 inline-block">Remarks: ${escapeHtml(ret.transferReceivedNotes)}</p>` : ''}
+                <p class="text-[11px] text-emerald-700 mt-1">Stock Transfer completed — no Credit Note (CN) upload required.</p>
+              </div>
+            </div>
+            <span class="px-3 py-1.5 rounded-full bg-emerald-600 text-white text-xs font-black uppercase tracking-wide shadow-xs">
+              <i class="fa-solid fa-check-double mr-1"></i> Received
+            </span>
+          </div>
+        `;
+      } else {
+        transferConfirmCardHtml = `
+          <div id="publicTransferConfirmBox" class="border-2 border-teal-400 bg-gradient-to-br from-teal-50 to-emerald-50/70 rounded-2xl p-5 space-y-3.5 shadow-sm print:hidden">
+            <div class="flex items-start gap-3">
+              <div class="w-10 h-10 rounded-xl bg-teal-600 text-white flex items-center justify-center text-lg shrink-0 shadow-xs">
+                <i class="fa-solid fa-truck-arrow-right"></i>
+              </div>
+              <div>
+                <h2 class="text-sm sm:text-base font-black text-teal-950">Confirm Stock Transfer Received</h2>
+                <p class="text-xs text-teal-800 mt-0.5">Please verify the items below and click <strong>Confirm Stock Received</strong> once the transfer arrives. No Credit Note (CN) upload is required.</p>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label for="publicTransferReceiverName" class="block text-[11px] font-bold text-teal-900 mb-1">Received By (Your Name) *</label>
+                <input type="text" id="publicTransferReceiverName" value="${escapeHtml(ret.destAttn || '')}" placeholder="e.g. Pharmacist / Receiving Staff Name" class="w-full border border-teal-300 bg-white rounded-xl px-3 py-2 text-xs font-semibold text-slate-900 focus:ring-2 focus:ring-teal-500 outline-none">
+              </div>
+              <div>
+                <label for="publicTransferReceiverNotes" class="block text-[11px] font-bold text-teal-900 mb-1">Remarks <span class="font-normal text-teal-700">(Optional)</span></label>
+                <input type="text" id="publicTransferReceiverNotes" placeholder="e.g. All cartons received in good condition" class="w-full border border-teal-300 bg-white rounded-xl px-3 py-2 text-xs text-slate-900 focus:ring-2 focus:ring-teal-500 outline-none">
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span class="text-[11px] text-teal-800 font-medium"><i class="fa-solid fa-cloud-arrow-up mr-1"></i>Updates PMG Pharmacy (${escapeHtml(ret.branch || 'Kota Sentosa')}) tracker immediately</span>
+              <button type="button" id="publicTransferConfirmBtn" onclick="pmgReturns.confirmPublicStockTransferReceived('${safeRetIdAttr}', '${safeBranchAttr}', '${safeContainerAttr}')" class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-black shadow-md transition flex items-center gap-2 cursor-pointer">
+                <i class="fa-solid fa-circle-check"></i> Confirm Stock Received
+              </button>
+            </div>
+          </div>
+        `;
+      }
+    }
 
     container.innerHTML = `
       <div class="bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
         <!-- Official Header -->
-        <div class="bg-gradient-to-r from-slate-900 via-blue-950 to-emerald-900 text-white px-6 py-5 flex flex-wrap items-center justify-between gap-4">
+        <div class="bg-gradient-to-r ${isTransferPortal ? 'from-teal-900 via-emerald-900 to-slate-900' : 'from-slate-900 via-blue-950 to-emerald-900'} text-white px-6 py-5 flex flex-wrap items-center justify-between gap-4">
           <div>
             <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold uppercase tracking-wider mb-1.5">
-              <i class="fa-solid fa-shield-check"></i> Official Return Document of Proof
+              <i class="fa-solid ${isTransferPortal ? 'fa-truck-arrow-right' : 'fa-shield-check'}"></i> ${isTransferPortal ? 'Stock In-Transit Transfer · Receipt Confirmation' : 'Official Return Document of Proof'}
             </div>
             <h1 class="text-lg sm:text-xl font-black tracking-tight">${escapeHtml(ret.companyName || branchInfo.companyName)}</h1>
             <p class="text-[11px] text-slate-300 mt-0.5 max-w-2xl">${escapeHtml(ret.companyAddress || branchInfo.address)}</p>
@@ -5012,29 +5419,32 @@
           </div>
         </div>
 
-        <!-- DO & PRN Metadata Grid + Original Uploaded Proof Copy + Itemized Breakdown -->
+        <!-- Confirmation Card (if Transfer) + DO & PRN Metadata Grid + Original Proof Copy + Itemized Breakdown -->
         <div class="p-6 space-y-5">
+          ${transferConfirmCardHtml}
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div class="bg-blue-50/70 border border-blue-200 rounded-xl p-3">
-              <div class="text-[10px] font-bold text-blue-600 uppercase">Delivery Order (DO) No.</div>
+              <div class="text-[10px] font-bold text-blue-600 uppercase">${isTransferPortal ? 'Transfer DO No.' : 'Delivery Order (DO) No.'}</div>
               <div class="font-mono text-base font-black text-blue-950 mt-0.5">${escapeHtml(ret.doNumber || 'N/A')}</div>
               <div class="text-[11px] text-blue-800 mt-0.5">Date: ${escapeHtml(ret.date || 'N/A')}</div>
             </div>
             <div class="bg-amber-50/80 border border-amber-300 rounded-xl p-3">
-              <div class="text-[10px] font-bold text-amber-700 uppercase">PRN Reference Slip(s)</div>
+              <div class="text-[10px] font-bold text-amber-700 uppercase">${isTransferPortal ? 'Transfer Type' : 'PRN Reference Slip(s)'}</div>
               <div class="mt-1 flex flex-wrap gap-1">
-                ${prns.length > 0
-                  ? prns.map(p => `<span class="px-2 py-0.5 rounded bg-amber-200/80 text-amber-950 font-mono text-xs font-black border border-amber-400">${escapeHtml(p)}</span>`).join('')
-                  : '<span class="text-xs text-amber-800 font-semibold">See itemized list</span>'}
+                ${isTransferPortal
+                  ? '<span class="px-2 py-0.5 rounded bg-lime-200 text-lime-950 text-xs font-black border border-lime-400">STOCK IN-TRANSIT (NO CN)</span>'
+                  : (prns.length > 0
+                      ? prns.map(p => `<span class="px-2 py-0.5 rounded bg-amber-200/80 text-amber-950 font-mono text-xs font-black border border-amber-400">${escapeHtml(p)}</span>`).join('')
+                      : '<span class="text-xs text-amber-800 font-semibold">See itemized list</span>')}
               </div>
             </div>
             <div class="bg-slate-50 border border-slate-200 rounded-xl p-3">
-              <div class="text-[10px] font-bold text-slate-500 uppercase">Supplier / Recipient</div>
-              <div class="text-xs font-black text-slate-900 mt-0.5">${escapeHtml(ret.supplier || 'N/A')}</div>
+              <div class="text-[10px] font-bold text-slate-500 uppercase">${isTransferPortal ? 'Destination / Attended By' : 'Supplier / Recipient'}</div>
+              <div class="text-xs font-black text-slate-900 mt-0.5">${escapeHtml(ret.supplier || ret.destCompany || 'N/A')}</div>
               ${ret.destAttn ? `<div class="text-[11px] text-slate-600 mt-0.5">Attn: ${escapeHtml(ret.destAttn)}</div>` : ''}
             </div>
             <div class="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3">
-              <div class="text-[10px] font-bold text-emerald-700 uppercase">CN &amp; Collection Status</div>
+              <div class="text-[10px] font-bold text-emerald-700 uppercase">${isTransferPortal ? 'Transfer Receipt Status' : 'CN &amp; Collection Status'}</div>
               <div class="text-xs font-black text-emerald-900 mt-0.5">${escapeHtml(statusLabel)}</div>
               <div class="text-[11px] text-emerald-800 mt-0.5">${ret.pickupBy ? `Driver: ${escapeHtml(ret.pickupBy)}${ret.pickupDate ? ` (${escapeHtml(ret.pickupDate)})` : ''}` : `Cartons: ${ret.totalCartons || 1} · ${items.length} SKU(s)`}</div>
             </div>
@@ -5051,7 +5461,7 @@
               <div class="flex items-center gap-2.5 text-xs text-slate-600">
                 <i class="fa-solid fa-file-signature text-blue-600 text-base"></i>
                 <div>
-                  <p class="font-bold text-slate-800">Verified PMG Branch Return Record</p>
+                  <p class="font-bold text-slate-800">${isTransferPortal ? 'Verified PMG Stock Transfer Record' : 'Verified PMG Branch Return Record'}</p>
                   <p class="text-[11px] text-slate-500">Prepared / Verified By: <strong>${escapeHtml(ret.verifiedBy || 'PMG Pharmacist')}</strong>${ret.pickupBy ? ` · Driver: <strong>${escapeHtml(ret.pickupBy)}</strong> (${escapeHtml(ret.pickupDate || '')})` : ''}</p>
                 </div>
               </div>
@@ -5230,10 +5640,143 @@
     }
   }
 
+  // ─── PUBLIC STOCK TRANSFER RECEIPT CONFIRMATION HANDLER (NO STAFF PIN / NO CN) ─
+  async function confirmPublicStockTransferReceived(returnId, branchHint, containerId = 'publicJobAppContainer', overrides = {}) {
+    const cleanId = String(returnId || '').trim();
+    if (!cleanId) return false;
+
+    const nameInput = document.getElementById('publicTransferReceiverName');
+    const notesInput = document.getElementById('publicTransferReceiverNotes');
+    const btn = document.getElementById('publicTransferConfirmBtn');
+
+    const receiverName = String(
+      overrides.receiverName !== undefined ? overrides.receiverName : (nameInput ? nameInput.value : '')
+    ).trim();
+    const remarks = String(
+      overrides.remarks !== undefined ? overrides.remarks : (notesInput ? notesInput.value : '')
+    ).trim();
+
+    if (!receiverName) {
+      alert('Please enter your name (Received By) before confirming Stock Received.');
+      if (nameInput && typeof nameInput.focus === 'function') nameInput.focus();
+      return false;
+    }
+
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Confirming Receipt…';
+    }
+
+    const branchName = normalizeBranchForSheets(branchHint || 'Kota Sentosa');
+    const vaultKey = `PMG_RETURNS_VAULT_${branchName}`;
+    const nowIso = new Date().toISOString();
+
+    try {
+      // 1. Read latest cloud vault for this branch
+      let vaultSched = null;
+      let list = [];
+      if (PMG_SCHEDULE_API_URL) {
+        try {
+          const res = await fetch(`${PMG_SCHEDULE_API_URL}?branch=${encodeURIComponent(vaultKey)}`);
+          if (res && res.ok) {
+            const data = await res.json();
+            if (data && data.schedule && Array.isArray(data.schedule.branchReturns)) {
+              vaultSched = data.schedule;
+              list = data.schedule.branchReturns.slice();
+            }
+          }
+        } catch (_) {}
+      }
+
+      // 2. Locate target transfer record (cloud vault -> localStorage -> in-memory)
+      let targetIdx = list.findIndex(r => r && (r.id === cleanId || r.doNumber === cleanId));
+      let targetRec = targetIdx >= 0 ? { ...list[targetIdx] } : null;
+
+      if (!targetRec) {
+        const fallbackRec = await fetchReturnRecordForProofPortal(cleanId, branchName);
+        if (!fallbackRec) {
+          throw new Error('Stock transfer record could not be found in cloud vault.');
+        }
+        targetRec = { ...fallbackRec };
+      }
+
+      // 3. Mark Stock Transfer as Received / Completed (no CN upload required)
+      targetRec.status = 'completed';
+      targetRec.cnNotRequired = true;
+      targetRec.transferReceivedBy = receiverName;
+      targetRec.transferReceivedAt = nowIso;
+      if (remarks) targetRec.transferReceivedNotes = remarks;
+      targetRec.updatedAt = nowIso;
+
+      if (targetIdx >= 0) {
+        list[targetIdx] = targetRec;
+      } else {
+        list.unshift(targetRec);
+      }
+
+      // 4. Persist immediately to PMG_RETURNS_VAULT_<branch> so sending branch syncs Received status automatically
+      if (PMG_SCHEDULE_API_URL) {
+        const updatedVault = {
+          ...(vaultSched && typeof vaultSched === 'object' ? vaultSched : {}),
+          branchCode: branchName,
+          branchReturns: list,
+          lastUpdated: nowIso
+        };
+        const postRes = await fetch(PMG_SCHEDULE_API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain' },
+          body: JSON.stringify({
+            branch: vaultKey,
+            schedule: updatedVault,
+            updatedBy: `${receiverName} (Transfer Receipt Portal)`
+          }),
+          redirect: 'follow'
+        });
+        if (!postRes || !postRes.ok) {
+          throw new Error('Could not save confirmation to PMG cloud vault.');
+        }
+      }
+
+      // 5. Mirror into localStorage & in-memory returnsData when opened on same browser
+      try {
+        const localRaw = JSON.parse(localStorage.getItem('pmg_returns_records_v1') || '[]');
+        if (Array.isArray(localRaw)) {
+          const li = localRaw.findIndex(r => r && (r.id === targetRec.id || r.doNumber === targetRec.doNumber));
+          if (li >= 0) localRaw[li] = { ...localRaw[li], ...targetRec };
+          else localRaw.unshift(targetRec);
+          localStorage.setItem('pmg_returns_records_v1', JSON.stringify(localRaw));
+        }
+      } catch (_) {}
+
+      const memIdx = (returnsData || []).findIndex(r => r && (r.id === targetRec.id || r.doNumber === targetRec.doNumber));
+      if (memIdx >= 0) {
+        returnsData[memIdx] = { ...returnsData[memIdx], ...targetRec };
+      }
+
+      // 6. Re-render portal to show confirmed green receipt banner immediately
+      if (containerId && document.getElementById(containerId)) {
+        await renderPublicDoProofPortal(containerId, targetRec.id, branchName, 'transfer');
+      }
+      return true;
+    } catch (err) {
+      console.warn('[PMG Returns] Public transfer receipt confirmation failed:', err);
+      alert(`⚠️ Could not confirm receipt right now: ${err && err.message ? err.message : 'Network error'}. Please try again.`);
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fa-solid fa-circle-check"></i> Confirm Stock Received';
+      }
+      return false;
+    }
+  }
+
   // ─── MODAL 4: SETTLE CREDIT NOTE & KEY XILNEX SYSTEM ─────────────────────────
   function openSettleCnModal(returnId) {
     const ret = returnsData.find(r => r.id === returnId);
     if (!ret) return;
+    if (isStockTransferOrTransit(ret)) {
+      markStockTransferReceived(returnId);
+      return;
+    }
     activeReturnForCn = ret;
 
     const modal = document.getElementById('settleCnModal');
@@ -5429,7 +5972,11 @@
     isEligibleForCnReminder: isEligibleForCnReminder,
     normalizeSupplierWaPhone: normalizeSupplierWaPhone,
     buildPublicDoProofUrl: buildPublicDoProofUrl,
+    buildPublicTransferConfirmUrl: buildPublicTransferConfirmUrl,
+    buildSupplierPickupReminderMessage: buildSupplierPickupReminderMessage,
+    buildStockTransferWhatsAppMessage: buildStockTransferWhatsAppMessage,
     buildSupplierCnReminderMessage: buildSupplierCnReminderMessage,
+    setReminderModalMode: setReminderModalMode,
     openCnReminderModal: openCnReminderModal,
     closeCnReminderModal: closeCnReminderModal,
     refreshCnReminderMessagePreview: refreshCnReminderMessagePreview,
@@ -5437,6 +5984,8 @@
     copyCnReminderMessage: copyCnReminderMessage,
     previewPublicDoProofInNewTab: previewPublicDoProofInNewTab,
     renderPublicDoProofPortal: renderPublicDoProofPortal,
+    confirmPublicStockTransferReceived: confirmPublicStockTransferReceived,
+    markStockTransferReceived: markStockTransferReceived,
     openSettleCnModal: openSettleCnModal,
     closeSettleCnModal: closeSettleCnModal,
     submitSettleCn: submitSettleCn,
@@ -5459,10 +6008,10 @@
   window.removeDraftItemRow = removeDraftItemRow;
   window.downloadHqExcelTemplate = downloadHqExcelTemplate;
 
-  // Auto-init on page load if container exists (skip during external ?doProof= view)
+  // Auto-init on page load if container exists (skip during external ?doProof= / ?transferConfirm= views)
   document.addEventListener('DOMContentLoaded', () => {
     const sp = new URLSearchParams(window.location.search || '');
-    if (sp.get('doProof') || sp.get('cnProof')) return;
+    if (sp.get('doProof') || sp.get('cnProof') || sp.get('transferConfirm') || sp.get('stockTransfer')) return;
     if (document.getElementById('content-returns')) {
       initReturnsModule();
     }
