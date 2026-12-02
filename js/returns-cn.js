@@ -1515,18 +1515,21 @@
       return true;
     });
 
+    const isLegacyTbody = (tbody.tagName || '').toUpperCase() === 'TBODY';
+
     if (filtered.length === 0) {
-      tbody.innerHTML = `
-        <tr>
-          <td colspan="7" class="text-center py-10 text-gray-400">
-            <div class="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-2 text-gray-400">
-              <i class="fa-solid fa-box-open text-xl"></i>
-            </div>
-            <p class="text-sm font-semibold">No stock return or credit note records found.</p>
-            <p class="text-xs text-gray-400 mt-1">Click <b>+ New Return / Compound DO</b> to create your first delivery order.</p>
-          </td>
-        </tr>
+      const emptyInnerHtml = `
+        <div class="text-center py-10 px-4 text-gray-400">
+          <div class="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-2 text-gray-400">
+            <i class="fa-solid fa-box-open text-xl"></i>
+          </div>
+          <p class="text-sm font-semibold">No stock return or credit note records found.</p>
+          <p class="text-xs text-gray-400 mt-1">Click <b>+ New Return / Compound DO</b> to create your first delivery order.</p>
+        </div>
       `;
+      tbody.innerHTML = isLegacyTbody
+        ? `<tr><td colspan="7" class="p-0">${emptyInnerHtml}</td></tr>`
+        : emptyInnerHtml;
       return;
     }
 
@@ -1546,32 +1549,33 @@
       // Status Badge
       let statusBadge = '';
       if (isTransferOrTransit && ret.status === 'completed') {
-        statusBadge = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300" title="Stock Transfer Confirmed Received (No CN Required)">
+        statusBadge = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 whitespace-nowrap" title="Stock Transfer Confirmed Received (No CN Required)">
           <i class="fa-solid fa-circle-check"></i> Transfer Received
         </span>`;
       } else if (isTransferOrTransit) {
-        statusBadge = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-lime-100 text-lime-900 border border-lime-400" title="Stock In-Transit — Awaiting Recipient Confirmation">
+        statusBadge = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-lime-100 text-lime-900 border border-lime-400 whitespace-nowrap" title="Stock In-Transit — Awaiting Recipient Confirmation">
           <i class="fa-solid fa-truck-arrow-right"></i> In-Transit
         </span>`;
       } else if (ret.status === 'pending_pickup') {
-        statusBadge = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-yellow-100 text-yellow-800 border border-yellow-300">
+        statusBadge = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-yellow-100 text-yellow-800 border border-yellow-300 whitespace-nowrap">
           <i class="fa-solid fa-clock"></i> Pending Pickup
         </span>`;
       } else if (ret.status === 'awaiting_cn') {
-        statusBadge = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-800 border border-blue-300">
+        statusBadge = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-800 border border-blue-300 whitespace-nowrap">
           <i class="fa-solid fa-truck-fast"></i> Awaiting CN
         </span>`;
       } else if (ret.status === 'completed') {
-        statusBadge = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+        statusBadge = `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 whitespace-nowrap">
           <i class="fa-solid fa-circle-check"></i> Keyed in Xilnex
         </span>`;
       }
 
       // Signed Proof status
+      const hasSignedProof = Boolean(ret.signedProof && ret.signedProof.fileName);
       let proofBadge = '';
-      if (ret.signedProof && ret.signedProof.fileName) {
+      if (hasSignedProof) {
         const hasCloudDoc = Boolean(ret.signedProof.cloudDocId);
-        proofBadge = `<button onclick="pmgReturns.viewSignedProof('${ret.id}')" title="View DO + PRN proof: ${escapeHtml(ret.signedProof.fileName)}" class="text-xs text-emerald-700 hover:text-emerald-900 font-semibold inline-flex items-center gap-1 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 cursor-pointer">
+        proofBadge = `<button type="button" onclick="pmgReturns.viewSignedProof('${ret.id}')" title="View DO + PRN proof: ${escapeHtml(ret.signedProof.fileName)}" class="text-[11px] text-emerald-700 hover:text-emerald-900 font-semibold inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 px-2 py-0.5 rounded border border-emerald-200 cursor-pointer transition">
           <i class="fa-solid ${hasCloudDoc ? 'fa-cloud-arrow-down' : 'fa-file-shield'}"></i> ${hasCloudDoc ? 'Proof Link Ready' : 'Proof Attached'}
         </button>`;
       } else {
@@ -1597,7 +1601,7 @@
           const waSent = Number(ret.transferConfirmCount) || 0;
           const waDateStr = ret.lastTransferConfirmAt ? new Date(ret.lastTransferConfirmAt).toLocaleDateString('en-MY', { day: '2-digit', month: 'short' }) : '';
           cnDisplay = `
-            <div class="text-[11px] text-teal-700 font-semibold">Awaiting receipt</div>
+            <div class="text-xs text-teal-700 font-semibold">Awaiting receipt</div>
             <div class="text-[10px] text-slate-400 italic">No CN (Stock Transfer)</div>
             ${waSent > 0 ? `<div class="text-[10px] text-emerald-700 font-semibold mt-0.5"><i class="fa-brands fa-whatsapp"></i> Confirm link sent ${waSent}x${waDateStr ? ` (${escapeHtml(waDateStr)})` : ''}</div>` : ''}
           `;
@@ -1621,6 +1625,13 @@
       const itemPreview = itemCount > 1 ? `${safeFirstItem} <b class="text-blue-600">+${itemCount - 1} more</b>` : safeFirstItem;
       const safeRetIdAttr = escapeHtml(String(ret.id || '')).replace(/'/g, '&#39;');
 
+      // Destination subtitle for interbranch transfers when distinct from supplier label
+      const destSubLabel = (isTransferOrTransit && (ret.destCompany || ret.destAttn))
+        ? `<div class="text-[11px] text-teal-800 font-semibold mt-0.5">
+            <i class="fa-solid fa-arrow-right text-[10px] mr-0.5"></i> ${escapeHtml(ret.destCompany || ret.supplier || '')}${ret.destAttn ? ` · Attn: ${escapeHtml(ret.destAttn)}` : ''}
+          </div>`
+        : '';
+
       // Check reasons for color-compliant badges
       const hasTransit = (ret.items || []).some(it => (it.reason || '').toLowerCase().includes('transit'));
       const hasRecall = (ret.items || []).some(it => (it.reason || '').toLowerCase().includes('recall'));
@@ -1628,93 +1639,124 @@
       
       let typeBadge = '';
       if (hasTransit || isTransferOrTransit) {
-        typeBadge = `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-black shadow-sm" style="background-color: #92D050; color: #000; border: 1px solid #70A638;" title="Stock In-Transit (Outlet-to-Outlet Transfer)"><i class="fa-solid fa-truck-arrow-right"></i> IN-TRANSIT</span>`;
+        typeBadge = `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-black shadow-sm whitespace-nowrap" style="background-color: #92D050; color: #000; border: 1px solid #70A638;" title="Stock In-Transit (Outlet-to-Outlet Transfer)"><i class="fa-solid fa-truck-arrow-right"></i> IN-TRANSIT</span>`;
       } else if (hasRecall) {
-        typeBadge = `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-black bg-red-600 text-white shadow-sm" title="Supplier / Product Recall"><i class="fa-solid fa-triangle-exclamation"></i> RECALL</span>`;
+        typeBadge = `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-black bg-red-600 text-white shadow-sm whitespace-nowrap" title="Supplier / Product Recall"><i class="fa-solid fa-triangle-exclamation"></i> RECALL</span>`;
       } else if (hasAging) {
-        typeBadge = `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-black shadow-sm" style="background-color: #FFC000; color: #000; border: 1px solid #D97706;" title="Slow Moving / Aging Stock"><i class="fa-solid fa-hourglass-half"></i> AGING &gt;1YR</span>`;
+        typeBadge = `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-black shadow-sm whitespace-nowrap" style="background-color: #FFC000; color: #000; border: 1px solid #D97706;" title="Slow Moving / Aging Stock"><i class="fa-solid fa-hourglass-half"></i> AGING &gt;1YR</span>`;
       }
 
       let whatsappActionBtnHtml = '';
       if (canSendTransferWa) {
         whatsappActionBtnHtml = `
-        <button onclick="pmgReturns.openCnReminderModal('${safeRetIdAttr}', 'transfer')" class="px-2.5 py-1.5 text-xs bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-lg shadow-xs transition flex items-center gap-1 cursor-pointer" title="WhatsApp Attended Person with Clickable Link to Mark Stock Transfer as Received (No CN Required)">
+        <button type="button" onclick="pmgReturns.openCnReminderModal('${safeRetIdAttr}', 'transfer')" class="min-h-[36px] px-3 py-1.5 text-xs bg-teal-600 hover:bg-teal-700 active:scale-[0.98] text-white font-bold rounded-lg shadow-xs transition inline-flex items-center gap-1.5 cursor-pointer" title="WhatsApp Attended Person with Clickable Link to Mark Stock Transfer as Received (No CN Required)">
           <i class="fa-brands fa-whatsapp text-sm"></i> <span>Send Receive Link</span>
         </button>`;
       } else if (canRemindCn && ret.status === 'pending_pickup') {
         whatsappActionBtnHtml = `
-        <button onclick="pmgReturns.openCnReminderModal('${safeRetIdAttr}', 'pickup')" class="px-2.5 py-1.5 text-xs bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg shadow-xs transition flex items-center gap-1 cursor-pointer" title="WhatsApp Supplier / Driver Pickup Reminder with Clickable DO &amp; PRN Return List">
+        <button type="button" onclick="pmgReturns.openCnReminderModal('${safeRetIdAttr}', 'pickup')" class="min-h-[36px] px-3 py-1.5 text-xs bg-amber-600 hover:bg-amber-700 active:scale-[0.98] text-white font-bold rounded-lg shadow-xs transition inline-flex items-center gap-1.5 cursor-pointer" title="WhatsApp Supplier / Driver Pickup Reminder with Clickable DO &amp; PRN Return List">
           <i class="fa-brands fa-whatsapp text-sm"></i> <span>Remind Pickup</span>
         </button>`;
       } else if (canRemindCn) {
         whatsappActionBtnHtml = `
-        <button onclick="pmgReturns.openCnReminderModal('${safeRetIdAttr}', 'cn')" class="px-2.5 py-1.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-xs transition flex items-center gap-1 cursor-pointer" title="WhatsApp Supplier CN Reminder with Clickable DO &amp; PRN Proof Link">
+        <button type="button" onclick="pmgReturns.openCnReminderModal('${safeRetIdAttr}', 'cn')" class="min-h-[36px] px-3 py-1.5 text-xs bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white font-bold rounded-lg shadow-xs transition inline-flex items-center gap-1.5 cursor-pointer" title="WhatsApp Supplier CN Reminder with Clickable DO &amp; PRN Proof Link">
           <i class="fa-brands fa-whatsapp text-sm"></i> <span>Remind CN</span>
         </button>`;
       }
 
       const completeActionBtnHtml = isTransferOrTransit
         ? (ret.status !== 'completed'
-            ? `<button onclick="pmgReturns.markStockTransferReceived('${safeRetIdAttr}')" class="px-2.5 py-1.5 text-xs bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-bold rounded-lg border border-emerald-300 transition flex items-center gap-1 cursor-pointer" title="Mark Stock Transfer as Received (No CN Upload Required)">
+            ? `<button type="button" onclick="pmgReturns.markStockTransferReceived('${safeRetIdAttr}')" class="min-h-[36px] px-3 py-1.5 text-xs bg-emerald-50 text-emerald-800 hover:bg-emerald-100 active:scale-[0.98] font-bold rounded-lg border border-emerald-300 transition inline-flex items-center gap-1.5 cursor-pointer" title="Mark Stock Transfer as Received (No CN Upload Required)">
                 <i class="fa-solid fa-check-double"></i> <span>Mark Received</span>
               </button>`
             : '')
-        : `<button onclick="pmgReturns.openSettleCnModal('${safeRetIdAttr}')" class="px-2 py-1.5 text-xs bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-semibold rounded-lg border border-emerald-300 transition" title="Settle Credit Note &amp; Key Xilnex">
-                <i class="fa-solid fa-check-double"></i>
+        : `<button type="button" onclick="pmgReturns.openSettleCnModal('${safeRetIdAttr}')" class="min-h-[36px] px-3 py-1.5 text-xs bg-emerald-50 text-emerald-800 hover:bg-emerald-100 active:scale-[0.98] font-bold rounded-lg border border-emerald-300 transition inline-flex items-center gap-1.5 cursor-pointer" title="Settle Credit Note &amp; Key Xilnex">
+                <i class="fa-solid fa-check-double"></i> <span>${ret.cnNumber ? 'Edit CN' : 'Key CN'}</span>
               </button>`;
 
-      return `
-        <tr class="border-b border-gray-100 hover:bg-slate-50/80 transition text-sm">
-          <td class="py-3 px-4">
-            <div class="font-bold text-blue-900 font-mono flex items-center gap-1.5 flex-wrap">
-              <i class="fa-solid fa-file-invoice text-blue-600 text-xs"></i>
-              <span>${escapeHtml(ret.doNumber)}</span>
-              ${typeBadge}
+      const rowAccentClass = isTransferOrTransit
+        ? 'border-l-4 border-l-lime-500'
+        : (ret.status === 'completed'
+            ? 'border-l-4 border-l-emerald-500'
+            : (ret.status === 'awaiting_cn' ? 'border-l-4 border-l-blue-500' : 'border-l-4 border-l-amber-400'));
+
+      const cardHtml = `
+        <div class="p-4 ${rowAccentClass} hover:bg-slate-50/80 transition text-sm">
+          <!-- Top Info Grid -->
+          <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+            <!-- DO Number, Type & Branch -->
+            <div class="md:col-span-3 min-w-0">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="font-bold text-blue-900 font-mono text-sm whitespace-nowrap inline-flex items-center gap-1.5">
+                  <i class="fa-solid fa-file-invoice text-blue-600 text-xs"></i>
+                  ${escapeHtml(ret.doNumber)}
+                </span>
+                ${typeBadge}
+              </div>
+              <div class="text-xs text-gray-500 mt-1 flex items-center gap-1 flex-wrap">
+                <span class="whitespace-nowrap">${escapeHtml(ret.date)}</span>
+                <span>·</span>
+                <span class="font-medium text-gray-700">${escapeHtml(ret.branch)}</span>
+              </div>
             </div>
-            <div class="text-xs text-gray-500 mt-0.5">${escapeHtml(ret.date)} · <span class="font-medium text-gray-700">${escapeHtml(ret.branch)}</span></div>
-          </td>
-          <td class="py-3 px-4">
-            <div class="font-bold text-gray-800 text-xs">${escapeHtml(ret.supplier || 'General Supplier')}</div>
-            <div class="mt-1 flex flex-wrap gap-1">${prnBadges || '<span class="text-gray-400 text-xs">-</span>'}</div>
-          </td>
-          <td class="py-3 px-4">
-            <div class="text-xs text-gray-800 max-w-xs truncate" title="${safeFirstItem}">${itemPreview}</div>
-            <div class="text-[11px] text-gray-500 mt-0.5 font-medium">
-              <i class="fa-solid fa-box text-amber-600"></i> ${ret.totalCartons} Carton(s) (${itemCount} SKU${itemCount > 1 ? 's' : ''})
+
+            <!-- Supplier, PRN Slips & Return SKUs -->
+            <div class="md:col-span-5 min-w-0">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="font-bold text-gray-900 text-xs sm:text-[13px] leading-snug">${escapeHtml(ret.supplier || 'General Supplier')}</span>
+                ${prnBadges}
+              </div>
+              ${destSubLabel}
+              <div class="text-xs text-gray-700 mt-1 leading-snug break-words" title="${safeFirstItem}">${itemPreview}</div>
+              <div class="text-[11px] text-gray-500 mt-1 font-medium inline-flex items-center gap-1.5">
+                <i class="fa-solid fa-box text-amber-600"></i>
+                <span>${ret.totalCartons} Carton(s) (${itemCount} SKU${itemCount > 1 ? 's' : ''})</span>
+              </div>
             </div>
-          </td>
-          <td class="py-3 px-4 text-center">
-            ${statusBadge}
-          </td>
-          <td class="py-3 px-4">
-            ${proofBadge}
-          </td>
-          <td class="py-3 px-4">
-            ${cnDisplay}
-          </td>
-          <td class="py-3 px-4 text-right whitespace-nowrap">
-            <div class="flex items-center justify-end gap-1.5">
+
+            <!-- Status & Signed DO Proof -->
+            <div class="md:col-span-2 flex flex-row md:flex-col items-center md:items-start gap-2 md:gap-1.5 flex-wrap">
+              <div>${statusBadge}</div>
+              <div>${proofBadge}</div>
+            </div>
+
+            <!-- Credit Note / Transfer Tracking -->
+            <div class="md:col-span-2 min-w-0">
+              ${cnDisplay}
+            </div>
+          </div>
+
+          <!-- Dedicated Full-Width Touch-Friendly Action Bar (Zero Horizontal Clipping) -->
+          <div class="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               ${whatsappActionBtnHtml}
-              <button onclick="pmgReturns.openEditReturnModal('${safeRetIdAttr}')" class="px-2.5 py-1.5 text-xs bg-amber-50 text-amber-800 hover:bg-amber-100 font-bold rounded-lg border border-amber-300 transition flex items-center gap-1" title="Edit SKUs, PRN, Qty, Carton No">
-                <i class="fa-solid fa-pen-to-square"></i> <span>Edit</span>
-              </button>
-              <button onclick="pmgReturns.openPrintDoModal('${safeRetIdAttr}')" class="px-2.5 py-1.5 text-xs bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold rounded-lg border border-blue-200 transition flex items-center gap-1" title="View & Print PMG Delivery Order">
+              <button type="button" onclick="pmgReturns.openPrintDoModal('${safeRetIdAttr}')" class="min-h-[36px] px-3 py-1.5 text-xs bg-blue-50 text-blue-700 hover:bg-blue-100 active:scale-[0.98] font-bold rounded-lg border border-blue-200 transition inline-flex items-center gap-1.5 cursor-pointer" title="View &amp; Print PMG Delivery Order">
                 <i class="fa-solid fa-print"></i> <span>DO Form</span>
               </button>
-              <button onclick="pmgReturns.openPrintCartonLabelModal('${safeRetIdAttr}')" class="px-2.5 py-1.5 text-xs bg-amber-50 text-amber-800 hover:bg-amber-100 font-bold rounded-lg border border-amber-300 transition flex items-center gap-1" title="Print Big Box / Carton Shipping Labels for Transporter">
+              <button type="button" onclick="pmgReturns.openPrintCartonLabelModal('${safeRetIdAttr}')" class="min-h-[36px] px-3 py-1.5 text-xs bg-amber-50 text-amber-800 hover:bg-amber-100 active:scale-[0.98] font-bold rounded-lg border border-amber-300 transition inline-flex items-center gap-1.5 cursor-pointer" title="Print Big Box / Carton Shipping Labels for Transporter">
                 <i class="fa-solid fa-tags"></i> <span>Box Labels</span>
               </button>
-              <button onclick="pmgReturns.openUploadSignedDoModal('${safeRetIdAttr}')" class="px-2 py-1.5 text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 font-semibold rounded-lg border border-slate-300 transition" title="Upload Signed DO Proof (OneDrive + Cloud Link)">
-                <i class="fa-solid fa-cloud-arrow-up"></i>
-              </button>
-              ${completeActionBtnHtml}
-              <button onclick="pmgReturns.deleteReturn('${safeRetIdAttr}')" class="px-2 py-1.5 text-xs text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition" title="Delete record">
-                <i class="fa-solid fa-trash-can"></i>
+              <button type="button" onclick="pmgReturns.openEditReturnModal('${safeRetIdAttr}')" class="min-h-[36px] px-3 py-1.5 text-xs bg-white text-slate-700 hover:bg-slate-100 active:scale-[0.98] font-bold rounded-lg border border-slate-300 transition inline-flex items-center gap-1.5 cursor-pointer" title="Edit SKUs, PRN, Qty, Carton No">
+                <i class="fa-solid fa-pen-to-square text-amber-600"></i> <span>Edit</span>
               </button>
             </div>
-          </td>
-        </tr>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" onclick="pmgReturns.openUploadSignedDoModal('${safeRetIdAttr}')" class="min-h-[36px] px-3 py-1.5 text-xs bg-slate-100 text-slate-800 hover:bg-slate-200 active:scale-[0.98] font-bold rounded-lg border border-slate-300 transition inline-flex items-center gap-1.5 cursor-pointer" title="Upload Signed DO Proof (OneDrive + Cloud Link)">
+                <i class="fa-solid fa-cloud-arrow-up text-slate-600"></i> <span>${hasSignedProof ? 'Update DO' : 'Upload DO'}</span>
+              </button>
+              ${completeActionBtnHtml}
+              <button type="button" onclick="pmgReturns.deleteReturn('${safeRetIdAttr}')" class="min-h-[36px] px-2.5 py-1.5 text-xs bg-rose-50/70 text-rose-600 hover:bg-rose-100 hover:text-rose-700 active:scale-[0.98] font-semibold rounded-lg border border-rose-200 transition inline-flex items-center gap-1 cursor-pointer" title="Delete record">
+                <i class="fa-solid fa-trash-can"></i> <span class="hidden sm:inline">Delete</span>
+              </button>
+            </div>
+          </div>
+        </div>
       `;
+
+      return isLegacyTbody
+        ? `<tr><td colspan="7" class="p-0">${cardHtml}</td></tr>`
+        : cardHtml;
     }).join('');
   }
 

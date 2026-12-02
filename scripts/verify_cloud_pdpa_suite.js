@@ -3732,11 +3732,14 @@ function createBrowserSandbox(fetchImpl) {
 
     await sbSender.win.pmgReturns.setReturnsData([pendingPickupRet, awaitingCnRet, transitRet]);
 
-    // Check table rendering labels: Remind Pickup vs Remind CN vs Send Receive Link + Mark Received
+    // Check table rendering labels: Remind Pickup vs Remind CN vs Send Receive Link + Mark Received + Touch-Friendly Action Bar (v74)
     const tbodyHtml = sbSender.doc.getElementById('returnsTableBody').innerHTML;
     assert(tbodyHtml.includes('Remind Pickup'), 'Pending Pickup return must display "Remind Pickup" button');
     assert(tbodyHtml.includes('Remind CN'), 'Awaiting CN return must display "Remind CN" button');
     assert(tbodyHtml.includes('Send Receive Link') && tbodyHtml.includes('Mark Received'), 'Stock In-Transit record must display "Send Receive Link" WhatsApp button and "Mark Received" button (no CN upload needed)');
+    assert(tbodyHtml.includes('Upload DO') && tbodyHtml.includes('Key CN') && tbodyHtml.includes('DO Form') && tbodyHtml.includes('Box Labels'), 'Returns & CN v74 card action bar must clearly label Upload DO, Key CN, DO Form, and Box Labels without clipping');
+    const mainIndexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    assert(mainIndexHtml.includes('<div id="returnsTableBody"'), 'index.html must use zero-overflow card-list container #returnsTableBody instead of horizontally clipped 7-column table');
 
     // Check DO Form & Carton Label date labeling (v73): top creation date is "DATE CREATED", bottom driver signature holds "Date Pass to Driver:" write-in
     sbSender.win.pmgReturns.openPrintDoModal('ret-transit-72');

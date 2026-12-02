@@ -133,7 +133,7 @@
       <div>
         <h1 class="text-base font-bold tracking-wide leading-tight flex items-center flex-wrap gap-1.5">
           <span>PMG Branch Operations &amp; Management Hub</span>
-          <span id="pmgAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50" title="Active PMG Hub build version">v73</span>
+          <span id="pmgAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50" title="Active PMG Hub build version">v74</span>
         </h1>
         <p class="text-blue-300 text-xs leading-tight hidden sm:block">Retail Pharmacy Operations Platform</p>
       </div>
@@ -1913,7 +1913,7 @@
           <div>
             <h3 class="text-base font-bold flex items-center gap-2">
               <span>Universal OneDrive Live Sync Engine</span>
-              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v73</span>
+              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v74</span>
             </h3>
             <p class="text-xs text-blue-200">Synchronizes Patient Care, Recruitment, Credit Notes, Pricing &amp; Expiries</p>
           </div>
@@ -3183,25 +3183,16 @@
       </div>
     </div>
 
-    <!-- Returns Table Card -->
+    <!-- Returns & Stock Transfers Card List (Zero-Horizontal-Scroll, Touch-Friendly Action Bar) -->
     <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden mb-6">
-      <div class="overflow-x-auto">
-        <table class="w-full text-left border-collapse">
-          <thead>
-            <tr class="bg-slate-50 border-b border-gray-200 text-[11px] font-bold text-gray-500 uppercase tracking-wider">
-              <th class="py-3 px-4">DO Number & Branch</th>
-              <th class="py-3 px-4">Supplier & PRN Slips</th>
-              <th class="py-3 px-4">Return SKUs & Cartons</th>
-              <th class="py-3 px-4 text-center">Status</th>
-              <th class="py-3 px-4">Signed DO Proof</th>
-              <th class="py-3 px-4">Credit Note Info</th>
-              <th class="py-3 px-4 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody id="returnsTableBody" class="divide-y divide-gray-100">
-            <!-- Populated dynamically by pmgReturns.render() -->
-          </tbody>
-        </table>
+      <div class="hidden md:grid md:grid-cols-12 gap-3 px-4 py-2.5 bg-slate-50 border-b border-gray-200 text-[11px] font-bold text-gray-500 uppercase tracking-wider">
+        <div class="col-span-3">DO Number &amp; Date</div>
+        <div class="col-span-5">Supplier, PRN &amp; Return SKUs</div>
+        <div class="col-span-2">Status &amp; DO Proof</div>
+        <div class="col-span-2">CN / Transfer Info</div>
+      </div>
+      <div id="returnsTableBody" class="divide-y divide-slate-200/80">
+        <!-- Populated dynamically by pmgReturns.render() -->
       </div>
     </div>
 
@@ -5044,7 +5035,7 @@ ItemCode,Description,Brand,Category,Cost,SellingPrice,Supplier
 <script src="js/seed_expiry_data.js?v=20261029_actionplans_v8"></script>
 <script src="js/hq_return_policy.js?v=20261024_v7"></script>
 <script src="js/expiry.js?v=20261125_expiry_cloud_sync_v1"></script>
-<script src="js/returns-cn.js?v=20261202_do_date_created_v1"></script>
+<script src="js/returns-cn.js?v=20261202_returns_card_ui_v74"></script>
 <script src="js/pricing-intelligence.js?v=20261121_full_audit_v4"></script>
 <script src="js/recruitment.js?v=20261121_full_audit_v4"></script>
 <script src="js/admin-assets.js?v=20261024_v7"></script>
