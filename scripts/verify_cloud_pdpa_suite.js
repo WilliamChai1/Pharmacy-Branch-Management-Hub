@@ -3870,6 +3870,7 @@ function createBrowserSandbox(fetchImpl) {
     assert(auditSrc.includes('ZERO EATING IN FRONT OF CUSTOMERS') && auditSrc.includes('FRONT-DOOR BULK DISPLAY') && auditSrc.includes('PRE-COUNTER PWP'), 'audit.js must enforce Director Post-Annual Meeting store compliance rules');
     const guideSrc = fs.readFileSync(path.join(ROOT, 'docs', 'FY27_POST_ANNUAL_MEETING_ECOSYSTEM_GUIDE.md'), 'utf8');
     assert(guideSrc.includes('pmgareasales') && guideSrc.includes('pmg-pa-training') && guideSrc.includes('personalAlMonthlyInput'), 'Cross-project guide must contain ready-to-paste prompts for pmgareasales (with AL auto-adjustment) and pmg-pa-training');
+    assert(guideSrc.includes('DO NOT delete, overwrite, or replace any existing training modules') && !guideSrc.includes('Reconstruct the Curriculum'), 'pmg-pa-training prompt must strictly retain all existing training modules additively without wiping prior modules');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

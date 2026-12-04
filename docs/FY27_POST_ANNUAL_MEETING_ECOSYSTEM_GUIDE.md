@@ -27,7 +27,10 @@ Open your **`pmgareasales`** project in Antigravity and paste the prompt below d
 
 ```markdown
 /plan
-Following our Post-Annual Meeting directives from the Directors and our Kota Sentosa (KS01) November 2026 MBR findings (85.0% PMS score; Total Sales RM 362k, HB RM 159.9k vs RM 182.2k Tier-3, Basket Size RM 42.85 vs new FY27 target RM 50–60, Medicare App <2% vs ≥10%, Audit Fair 75–79.9%), please plan and implement a S.M.A.R.T. (Specific, Measurable, Accountable, Reliable, Time-bound) upgrade across `pmgareasales`:
+Following our Post-Annual Meeting directives from the Directors and our Kota Sentosa (KS01) November 2026 MBR findings (85.0% PMS score; Total Sales RM 362k, HB RM 159.9k vs RM 182.2k Tier-3, Basket Size RM 42.85 vs new FY27 target RM 50–60, Medicare App <2% vs ≥10%, Audit Fair 75–79.9%), please plan and implement a strictly additive S.M.A.R.T. (Specific, Measurable, Accountable, Reliable, Time-bound) upgrade across `pmgareasales`:
+
+> ⚠️ **CRITICAL NON-DESTRUCTIVE GUARDRAIL (MUST FOLLOW):**
+> **DO NOT delete, overwrite, or replace any existing training modules**, clinical topics (`data/clinical_upsell_modules.js`, `data/dpos_catalog.js`, `data/dpos_localized_quizzes.js`, `data/dpos_week1.js`, `data/house_brands.js`), user accounts, `DailySales` records, or historical quiz/role-play completion scores. Extend existing arrays, rubrics, and UI views strictly additively!
 
 ### 1. Auto-Adjust Teammate Targets Using Existing AL Inputs (`app.js` & `backend/Code.gs`)
 - Inspect `calculatePersonalWorkingDays()`, `renderPersonalDailyTargetCalculator()`, and `onPersonalAlInputChange()` in `app.js` (around lines 5217–5438) where teammates already key in `#personalAlMonthlyInput` (`monthlyAl`) and `#personalAlRemainingInput` (`upcomingAl`).
@@ -44,8 +47,8 @@ Following our Post-Annual Meeting directives from the Directors and our Kota Sen
   - **Public Medicare App (`≥10%` of Transactions)**: Remind cashiers to invite every **`> RM 50` receipt customer** to install the Medicare App for voucher redemption **strictly when no customer is waiting in queue**.
   - **PeKa B40 Clinic Referral (`1/day` = `RM 5` incentive via PMG Hub)** & **5★ Google Review / Morning Glucose Check (`≥9%` tx)**.
 
-### 3. Upgrade DPOS Trilingual Voice Role-Play & Quizzes (`dpos.js`, `data/clinical_upsell_modules.js`, `.agents/agents/dpos-clinical-simulator.md`, `.agents/agents/frontline-upsell-coach.md`)
-Update the 100-point AI Role-Play evaluator prompt, customer objection logic, and weekly clinical modules to explicitly train and score all 5 Director Frontline Mandates (in BM, Mandarin, and English):
+### 3. Additively Extend DPOS Trilingual Voice Role-Play & Quizzes (`dpos.js`, `data/clinical_upsell_modules.js`, `.agents/agents/dpos-clinical-simulator.md`, `.agents/agents/frontline-upsell-coach.md`)
+While keeping 100% of existing clinical topics and localized quizzes intact, extend the 100-point AI Role-Play evaluator prompt and customer objection logic to train and score all 5 Director Frontline Mandates (in BM, Mandarin, and English):
 1. **Warm Small Talk + Genuine Empathy + Family-Circle Questioning (20 pts)**: Never ask cold symptom checklists only. Must express empathy first + ask if household members have similar symptoms (e.g., *"Aiyo, ada demam tinggi, mesti rasa susah. Saya bagi cara dan ubat yang cepat turunkan demam ya. Adakah ahli keluarga lain pun ada simptom yang sama?"*).
 2. **Clinic-Standard 360° Treatment Plan (25 pts)**: Never answer from one angle only. Provide complete clinic-grade care (e.g., Fever = Medication + Fever Patch + Thermometer Check + Immune Supplement; Chronic/Commercial Milk buyer → soft education toward HB clinical nutrition like Nutri Alpha / Flexsure Gold).
 3. **Official DPOS `2 HB + 1 HM` Formula (20 pts)**: Diagnose + Prescribe Medication, OTC, or Supplement including **2 House Brand (HB) + 1 High Margin (HM)** items to achieve the `RM 50–60` basket naturally.
@@ -69,55 +72,60 @@ Validate all modified JS files with `node --check` and bump `sw.js` `CACHE_NAME`
 
 ---
 
-## 3. Ready-to-Paste Prompt #2 — `pmg-pa-training` Project (`WilliamChai1/pmg-pa-training`)
+## 3. Ready-to-Paste Prompt #2 — `pmg-pa-training` Project (`WilliamChai1/pmg-pa-training`) — 100% Non-Destructive & Additive
 
 Open your **`pmg-pa-training`** project in Antigravity and paste the prompt below directly:
 
 ```markdown
 /plan
-Following our Post-Annual Meeting message from the Directors and our Kota Sentosa (KS01) November 2026 MBR review, please reconstruct and upgrade `pmg-pa-training` into a S.M.A.R.T. (Specific, Measurable, Accountable, Reliable, Time-bound) Frontline PA Mastery Academy (bilingual Bahasa Melayu + English, prioritizing clear Bahasa Melayu for frontline PAs) so every teammate achieves the `≥80%` Training KPI, lifts Basket Size from `RM 42.85` to `RM 50–60`, and raises every PA above `40–45%` House Brand share:
+Following our Post-Annual Meeting message from the Directors and our Kota Sentosa (KS01) November 2026 MBR review, please plan and implement a **strictly additive** S.M.A.R.T. (Specific, Measurable, Accountable, Reliable, Time-bound) Frontline PA Mastery expansion inside `pmg-pa-training` (bilingual Bahasa Melayu + English, prioritizing clear Bahasa Melayu for frontline PAs) so every teammate achieves the `≥80%` Training KPI, lifts Basket Size from `RM 42.85` to `RM 50–60`, and raises every PA above `40–45%` House Brand share:
 
-### 1. Reconstruct the Curriculum into 8 S.M.A.R.T. Micro-Modules (BM + EN)
-Build/update structured interactive lessons, real Sarawak/Malaysian pharmacy dialogues, and 80%-pass certification quizzes covering all 8 Director Mandates:
+> ⚠️ **CRITICAL NON-DESTRUCTIVE GUARDRAIL — RETAIN 100% OF CURRENT MODULES (MUST FOLLOW):**
+> 1. **First, inspect the entire existing codebase** (all current training modules, clinical/product topics, quiz question banks, UI tabs/navigation, user accounts, and `localStorage` / cloud progress keys).
+> 2. **DO NOT delete, overwrite, or replace any existing training modules**, lessons, quizzes, module IDs, UI features, or historical staff completion/quiz scores! Every single existing training module currently in the app is mandatory and MUST remain 100% intact and accessible.
+> 3. Implement all new Post-Annual Meeting content **strictly additively** as a **new dedicated Track / Category Tab** (e.g., **"🎯 FY2027 Hala Tuju & S.M.A.R.T. SOP"** alongside the existing Core Training Modules tab/list), using new non-colliding IDs (`fy27_smart_01` through `fy27_smart_08`) so zero existing progress or data is ever lost or reset.
 
-- **Modul 1 — Mengapa Saiz Bakul Mesti Capai RM 50–60 Pada Tahun 2027 (Mindset & Ekonomi)**:
+### 1. Add New Additive Track: "FY2027 Hala Tuju & S.M.A.R.T. SOP" (8 Micro-Modules in BM + EN, Alongside Existing Modules)
+Keep all existing training modules untouched, and add this new 8-module track with interactive Sarawak/Malaysian pharmacy dialogues and `≥80%`-pass quizzes covering all 8 Director Mandates:
+
+- **Modul Baru 1 (`fy27_smart_01`) — Mengapa Saiz Bakul Mesti Capai RM 50–60 Pada Tahun 2027 (Mindset & Ekonomi)**:
   - Explain the 2027 economic headwinds (China pausing Malaysian palm oil imports until July 2027, market & palm oil price drop, customer spending caution, plus government minimum wage increase pressuring small/retail companies).
   - Connect why lifting Basket Size (`TS`) to **RM 50–60** while protecting transaction count is essential for company survival, job security, annual salary increments, and higher monthly commissions.
 
-- **Modul 2 — Profesionalisme Kedai, Inisiatif & Seni *Small Talk***:
+- **Modul Baru 2 (`fy27_smart_02`) — Profesionalisme Kedai, Inisiatif & Seni *Small Talk***:
   - **Peraturan Tegas**: Dilarang makan di ruang kedai kecuali waktu rehat di bilik belakang — **jangan sesekali makan di hadapan pelanggan**.
   - Step out from behind the counter proactively within 3 seconds to welcome customers.
   - **Utamakan Transaksi & Kepercayaan**: New customers may lack confidence at first — use a warm, soft tone and natural *small talk* so they feel cared for and return repeatedly.
 
-- **Modul 3 — Teknik Menyoal Dengan Empati & Saringan Seisi Keluarga**:
+- **Modul Baru 3 (`fy27_smart_03`) — Teknik Menyoal Dengan Empati & Saringan Seisi Keluarga**:
   - Contrast robotic symptom-only questioning vs warm clinical empathy + family check:
     - *Script wajib*: *"Aiyo, ada demam tinggi, mesti rasa susah / sakit badan. Saya bagi cara dan ubat yang cepat turunkan demam ya. Adakah ahli keluarga lain di rumah pun ada simptom yang sama?"*
   - Interactive drill across 6 common walk-in cases (Fever, Cough & Flu, Gastric/GERD, Joint Pain, Eczema/Itch, Chronic Fatigue).
 
-- **Modul 4 — Pelan Rawatan Setaraf Klinik (360°) & Formula Rasmi DPOS (`2 HB + 1 HM`)**:
+- **Modul Baru 4 (`fy27_smart_04`) — Pelan Rawatan Setaraf Klinik (360°) & Formula Rasmi DPOS (`2 HB + 1 HM`)**:
   - Never answer from one angle only. Train complete clinic-standard care plans:
     - *Fever 360°*: Fever Medication + Cooling Fever Patch + Thermometer Check/Kit + Vitamin C / Immune Supplement.
     - *Commercial Milk Switch*: Respectfully educate commercial adult/pediatric milk buyers on higher-value HB clinical nutrition (e.g., Nutribridge Flexsure Gold / Nutri Alpha).
   - Enforce the official **DPOS** structure: **D**iagnose → **P**rescribe Medication, **O**TC or **S**upplement (**including 2 House Brand [HB] + 1 High Margin [HM] products**).
 
-- **Modul 5 — Terangkan Sebelum Preskripsi, Tukar Jenama Secara Lembut & Terima Penolakan Dengan Hormat**:
+- **Modul Baru 5 (`fy27_smart_05`) — Terangkan Sebelum Preskripsi, Tukar Jenama Secara Lembut & Terima Penolakan Dengan Hormat**:
   - **Step 1 (Pre-Consent)**: Always explain *what* medication/item you are giving and *what it does* BEFORE packing/prescribing; proceed when the customer shows no rejection.
   - **Step 2 (Soft HM/HB Switch)**: Ask softly and respectfully if they would like to switch to a High Margin / House Brand option — **zero hard-pushing**.
   - **Step 3 (Graceful Rejection)**: If a customer declines an item, briefly mention its health benefit, smile respectfully, and say: *"Tak apa tuan/puan, tiada masalah — kalau perlukan nanti, jemput datang semula bila-bila masa ya!"*
 
-- **Modul 6 — Strategi Bijak PWP & Susunan Sebelum Kaunter**:
+- **Modul Baru 6 (`fy27_smart_06`) — Strategi Bijak PWP & Susunan Sebelum Kaunter**:
   - **Cross-Category Intelligence**: If a customer is already buying several supplements, do **NOT** push another PWP supplement — recommend a practical **home-use PWP item (such as shampoo / body wash / oral care)**!
   - **Equivalent Alert**: If a customer picks a non-house-brand item and a similar item is currently on PWP promo, politely inform them so they save money.
   - **Visual Merchandising**: Keep PWP items & PWP price list **before the checkout counter**; arrange slow-moving stock **in bulk right at the front entrance** where customers see it immediately when the door opens.
 
-- **Modul 7 — Sasaran Harian Kaunter: Aplikasi Medicare (`>RM 50`), Google Review 5★, Glukosa & PeKa B40 (`RM 5`)**:
+- **Modul Baru 7 (`fy27_smart_07`) — Sasaran Harian Kaunter: Aplikasi Medicare (`>RM 50`), Google Review 5★, Glukosa & PeKa B40 (`RM 5`)**:
   - **>RM 50 Medicare App Rule**: Every customer spending **`> RM 50`** must be invited to install the **PMG Public Medicare App** to claim/use their voucher — **ONLY when no other customer is waiting in queue** (Target: `≥10%` of transactions).
   - **PeKa B40 Daily Target**: Spot 1 eligible B40 customer/day (`≥40` years old / B40 criteria) and refer to clinic via **PMG Hub** (`RM 5` cash incentive per successful clinic referral!).
   - **5★ Google Review** & **Morning Free Glucose Check (`≥9%` tx)**.
 
-- **Modul 8 — Latihan Pemulihan Khas (*Buddy Coaching* & Simulasi Bakul RM 50–60)**:
+- **Modul Baru 8 (`fy27_smart_08`) — Latihan Pemulihan Khas (*Buddy Coaching* & Simulasi Bakul RM 50–60)**:
   - Dedicated fast-checkout recovery drills for PAs with high transaction volume but `<40% HB` or `<RM 40` Basket (modeled on pairing with top 49% HB / RM 49+ Basket seniors for 15-min weekly DPOS roleplay).
 
-### 2. S.M.A.R.T. Progress Dashboard & Branch KPI Export
-- Track each teammate's completion %, quiz score (`≥80%` pass badge), and weakest scenario pillar, with a 1-click **Branch Training Readiness Summary** (`≥80%` overall pass rate) that the PIC can enter/sync into PMG Hub KPI #16 (Training `5.0%`).
+### 2. Additive S.M.A.R.T. Progress View & Branch KPI Readiness Summary
+- Preserve all existing module completion & quiz score records untouched, and display progress across **both** the **Existing Core Training Modules** and the **New FY2027 S.M.A.R.T. Track**, with a 1-click **Branch Training Readiness Summary** (`≥80%` overall pass rate) that the PIC can enter into PMG Hub KPI #16 (Training `5.0%`).
 ```
