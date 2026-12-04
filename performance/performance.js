@@ -6713,7 +6713,7 @@ function renderTab8Fy2027Autopilot() {
           </div>
           <div class="bg-white/10 rounded-xl p-3.5 border border-white/10">
             <div class="text-[11px] text-amber-200 font-semibold">Auto-Tracked Bonus Score</div>
-            <div class="text-2xl font-black mt-1">+${sc.bonusScore.toFixed(1)}% <span class="text-xs font-semibold text-white/60">/ +10%</span></div>
+            <div class="text-2xl font-black mt-1">+${sc.bonusScore.toFixed(1)}% <span class="text-xs font-semibold text-white/60">/ +${(sc.bonusWeightTracked || 15).toFixed(0)}%</span></div>
           </div>
           <div class="bg-white/10 rounded-xl p-3.5 border border-white/10">
             <div class="text-[11px] text-sky-200 font-semibold">East MY High Margin (HM+EHM)</div>
@@ -6721,19 +6721,19 @@ function renderTab8Fy2027Autopilot() {
             <div class="text-[11px] ${sc.hmPlusEhmYoYPct >= 10 ? 'text-emerald-300' : 'text-amber-200'} font-bold">${sc.hmPlusEhmYoYPct !== null ? (sc.hmPlusEhmYoYPct >= 0 ? '+' : '') + sc.hmPlusEhmYoYPct.toFixed(2) + '% YoY' : 'N/A'}</div>
           </div>
           <div class="bg-white/10 rounded-xl p-3.5 border border-white/10">
-            <div class="text-[11px] text-emerald-200 font-semibold">Remaining Month Pacing</div>
-            <div class="text-2xl font-black mt-1">${sc.remainingDays} <span class="text-sm font-bold text-white/70">days left</span></div>
-            <div class="text-[11px] text-white/70">Total Capped: ${sc.totalCappedScore.toFixed(1)}% / 100%</div>
+            <div class="text-[11px] text-emerald-200 font-semibold">PeKa B40 / Clinic Ref (RM 5/ref)</div>
+            <div class="text-2xl font-black mt-1">${sc.pekaB40Summary ? sc.pekaB40Summary.count : 0} <span class="text-xs font-bold text-emerald-300">RM ${sc.pekaB40Summary ? sc.pekaB40Summary.commissionRm.toFixed(0) : '0'}</span></div>
+            <div class="text-[11px] text-white/70">Total Capped: ${sc.totalCappedScore.toFixed(1)}% / 100% · ${sc.remainingDays}d left</div>
           </div>
         </div>
       </div>
 
-      <!-- Editable Area Manager Baseline & Campaign SKU Auto-Matcher -->
+      <!-- Editable Area Manager Baseline & Post-Annual Meeting S.M.A.R.T. Trackers -->
       <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div>
-            <h3 class="text-sm font-extrabold text-slate-900">⚙️ Area Manager Baselines &amp; Auto-Matcher Settings</h3>
-            <p class="text-xs text-slate-500">Update only when Area Manager sends monthly KPI figures — saved &amp; synced across PCs (non-PII vault).</p>
+            <h3 class="text-sm font-extrabold text-slate-900">⚙️ S.M.A.R.T. Baselines, PeKa B40 &amp; Campaign Auto-Matcher</h3>
+            <p class="text-xs text-slate-500">Synced across PCs (non-PII vault). Individual AL-adjusted shift targets live in <strong>pmgareasales</strong>.</p>
           </div>
           <button onclick="saveFy2027PerfSettings()" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer">
             ☁️ Save &amp; Recalculate
@@ -6745,7 +6745,7 @@ function renderTab8Fy2027Autopilot() {
             <input id="fy27UniqueBase" type="number" min="0" value="${vault.fy2026UniqueCustomerBase || ''}" placeholder="e.g. 12500 (from AM)" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold">
           </div>
           <div>
-            <label class="block font-bold text-slate-700 mb-1">Medicare App New Member Tx</label>
+            <label class="block font-bold text-slate-700 mb-1">Medicare App New Member Tx (&gt;RM 50)</label>
             <input id="fy27AppNewTx" type="number" min="0" value="${vault.medicareAppNewTx ?? ''}" placeholder="From AM report" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold">
           </div>
           <div>
@@ -6755,6 +6755,22 @@ function renderTab8Fy2027Autopilot() {
           <div>
             <label class="block font-bold text-slate-700 mb-1">Google Avg Rating (Target ≥4.90★)</label>
             <input id="fy27GoogleRating" type="number" step="0.01" min="1" max="5" value="${vault.googleReviewRating ?? ''}" placeholder="e.g. 4.65" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold">
+          </div>
+          <div>
+            <label class="block font-bold text-emerald-800 mb-1">PeKa B40 / Clinic Referrals (1/day · RM 5)</label>
+            <input id="fy27PekaB40Count" type="number" min="0" value="${vault.pekaB40ReferralsCount ?? vault.iphReferralsCount ?? ''}" placeholder="Goal: 30/mo (≥5 Bonus)" class="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-emerald-50/40 text-xs font-bold text-emerald-950">
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Outreach Checkpoints (Target ≥3/mo)</label>
+            <input id="fy27OutreachCount" type="number" min="0" value="${vault.outreachEventsCount ?? ''}" placeholder="e.g. 3" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold">
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Online Content Posts (Target ≥4/mo)</label>
+            <input id="fy27OnlineContentCount" type="number" min="0" value="${vault.onlineContentCount ?? ''}" placeholder="e.g. 4" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold">
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Staff Training &amp; DPOS Pass % (≥80%)</label>
+            <input id="fy27TrainingPct" type="number" step="0.1" min="0" max="100" value="${vault.trainingPassPct ?? ''}" placeholder="e.g. 85" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold">
           </div>
         </div>
         <div class="mt-3 grid grid-cols-1 lg:grid-cols-3 gap-3 items-start">
@@ -6775,8 +6791,8 @@ function renderTab8Fy2027Autopilot() {
       <!-- Auto-Scored FY2027 KPI Table -->
       <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div class="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-          <h3 class="text-sm font-extrabold text-slate-900">📊 Live Auto-Computed FY2027 KPI Gaps &amp; Daily Pacing</h3>
-          <span class="text-[11px] font-semibold text-slate-500">Zero manual tracking — auto-derived from Xilnex CSVs &amp; Hub modules</span>
+          <h3 class="text-sm font-extrabold text-slate-900">📊 Live Auto-Computed FY2027 KPI Gaps &amp; Daily Pacing (100% Core + 15% Bonus)</h3>
+          <span class="text-[11px] font-semibold text-slate-500">S.M.A.R.T. Target: Basket RM 50–60 · DPOS 2 HB + 1 HM · 1 PeKa B40/day</span>
         </div>
         <div class="overflow-x-auto">
           <table class="w-full text-left border-collapse">
@@ -6801,18 +6817,28 @@ function renderTab8Fy2027Autopilot() {
 async function saveFy2027PerfSettings() {
   const engine = typeof window !== 'undefined' ? window.PmgFy2027Kpi : null;
   if (!engine) return;
-  const rawBase = document.getElementById('fy27UniqueBase')?.value;
-  const rawAppTx = document.getElementById('fy27AppNewTx')?.value;
-  const rawGCount = document.getElementById('fy27GoogleCount')?.value;
-  const rawGRating = document.getElementById('fy27GoogleRating')?.value;
+  const rawBase = document.getElementById('fy27UniqueBase')?.value ?? '';
+  const rawAppTx = document.getElementById('fy27AppNewTx')?.value ?? '';
+  const rawGCount = document.getElementById('fy27GoogleCount')?.value ?? '';
+  const rawGRating = document.getElementById('fy27GoogleRating')?.value ?? '';
+  const rawPeka = document.getElementById('fy27PekaB40Count')?.value ?? '';
+  const rawOutreach = document.getElementById('fy27OutreachCount')?.value ?? '';
+  const rawContent = document.getElementById('fy27OnlineContentCount')?.value ?? '';
+  const rawTraining = document.getElementById('fy27TrainingPct')?.value ?? '';
   const rawSkus = document.getElementById('fy27CampaignSkus')?.value || '';
   const skuList = rawSkus.split(/[\n,;\s]+/).map(s => s.trim()).filter(Boolean);
 
+  const pekaVal = rawPeka !== '' ? Number(rawPeka) : null;
   const patch = {
     fy2026UniqueCustomerBase: rawBase !== '' ? Number(rawBase) : null,
     medicareAppNewTx: rawAppTx !== '' ? Number(rawAppTx) : null,
     googleReviewCount: rawGCount !== '' ? Number(rawGCount) : null,
     googleReviewRating: rawGRating !== '' ? Number(rawGRating) : null,
+    pekaB40ReferralsCount: pekaVal,
+    iphReferralsCount: pekaVal,
+    outreachEventsCount: rawOutreach !== '' ? Number(rawOutreach) : null,
+    onlineContentCount: rawContent !== '' ? Number(rawContent) : null,
+    trainingPassPct: rawTraining !== '' ? Number(rawTraining) : null,
     campaignSkuCodes: skuList
   };
   await engine.syncFy2027KpiVault('push', patch, typeof PMG_SCHEDULE_API_URL !== 'undefined' ? PMG_SCHEDULE_API_URL : null);

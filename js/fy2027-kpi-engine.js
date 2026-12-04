@@ -27,6 +27,21 @@
     fy2026UniqueCustomerBase: null
   });
 
+  const FY2027_POST_MEETING_TARGETS = Object.freeze({
+    targetBasketTsMin: 50,
+    targetBasketTsMax: 60,
+    dailyPekaB40Target: 1,
+    monthlyPekaB40Target: 30,
+    pekaB40IncentiveRm: 5,
+    iphReferralsExcellentTarget: 5,
+    medicareAppReceiptThresholdRm: 50,
+    medicareAppTxTargetPct: 10,
+    outreachExcellentPerMonth: 3,
+    onlineContentExcellentPerMonth: 4,
+    trainingExcellentPct: 80,
+    dposFormula: '2 HB + 1 HM'
+  });
+
   const TIERS = {
     EXCELLENT:    { label: 'Excellent',    multiplier: 1.0, badge: 'bg-emerald-100 text-emerald-800 border-emerald-300' },
     GOOD:         { label: 'Good',         multiplier: 0.8, badge: 'bg-teal-100 text-teal-800 border-teal-300' },
@@ -376,7 +391,7 @@
         : (txGap > 0 ? `Need +${txGap.toLocaleString()} receipts (+${Math.ceil(txGap / remainingDays)}/day) — use Patient Recall & Free Glucose invites` : '✅ Excellent (≥1.4%) achieved'),
       'Auto: Xilnex Customers Served');
 
-    // A5. SSSG — Basket Size / ATV (5%)
+    // A5. SSSG — Basket Size / ATV (5%) + Director FY27 RM 50–60 Survival Benchmark
     const atvValForTier = (o.basketTsPrev > 0) ? o.basketTsDiffPct : null;
     const atvTier = scoreAscending(atvValForTier, [
       { min: 5.00, tier: TIERS.EXCELLENT },
@@ -386,11 +401,16 @@
       { min: 0.00, tier: TIERS.POOR }
     ]);
     const targetAtv = o.basketTsPrev > 0 ? round2(o.basketTsPrev * 1.05) : null;
-    pushKpi('A5', 'A. Sales Growth', 'SSSG — Basket Size / ATV', 5.0, false,
+    const fy27AtvGap = o.basketTsLatest > 0 && o.basketTsLatest < FY2027_POST_MEETING_TARGETS.targetBasketTsMin
+      ? ` | FY27 Goal: RM ${FY2027_POST_MEETING_TARGETS.targetBasketTsMin}–${FY2027_POST_MEETING_TARGETS.targetBasketTsMax} (DPOS ${FY2027_POST_MEETING_TARGETS.dposFormula})`
+      : '';
+    pushKpi('A5', 'A. Sales Growth', 'SSSG — Basket Size / ATV (FY27 Goal RM 50–60)', 5.0, false,
       o.basketTsPrev > 0 ? `${o.basketTsDiffPct >= 0 ? '+' : ''}${round2(o.basketTsDiffPct)}% (RM ${round2(o.basketTsLatest)})` : 'N/A',
       atvTier,
       targetAtv === null ? 'Upload Daily Sales & Customers Served CSVs to auto-calculate ATV'
-        : (o.basketTsLatest < targetAtv ? `Need RM ${round2(targetAtv - o.basketTsLatest)} higher ATV (Target: RM ${targetAtv}) via add-on bundles` : '✅ Excellent (≥5.0%) achieved'),
+        : (o.basketTsLatest < targetAtv
+            ? `Need RM ${round2(targetAtv - o.basketTsLatest)} higher ATV (Target: RM ${targetAtv}) via DPOS ${FY2027_POST_MEETING_TARGETS.dposFormula}${fy27AtvGap}`
+            : `✅ Excellent (≥5.0%) achieved${fy27AtvGap}`),
       'Auto: Xilnex ATV');
 
     // B6. Overall GP% Improvement (10%) + Auto-Excellent Override >= 30.00%
@@ -427,8 +447,25 @@
       campTier,
       campaignPct === null
         ? 'Paste HQ monthly campaign SKU list in Promo Hub to auto-calculate'
-        : (campaignPct < 25 ? `Need +${round2(25 - campaignPct)}pp campaign share (push top promo SKUs at counter & WhatsApp)` : '✅ Excellent (≥25%) achieved'),
+        : (campaignPct < 25 ? `Need +${round2(25 - campaignPct)}pp share — place PWP before counter & pitch Home-Use/Shampoo PWP to supplement buyers` : '✅ Excellent (≥25%) achieved'),
       'Auto: Campaign SKUs × Item Sales');
+
+    // C8. Community Outreach (≥3 / month) (5.0%)
+    const outreachCount = vault.outreachEventsCount !== undefined && vault.outreachEventsCount !== null && vault.outreachEventsCount !== ''
+      ? Number(vault.outreachEventsCount)
+      : null;
+    const outreachTier = scoreAscending(outreachCount, [
+      { min: 3, tier: TIERS.EXCELLENT },
+      { min: 2, tier: TIERS.GOOD },
+      { min: 1, tier: TIERS.AVERAGE }
+    ]);
+    pushKpi('C8', 'C. Marketing, CX & Digital', 'Community Outreach Checkpoints (≥3 / Month)', 5.0, false,
+      outreachCount !== null ? `${outreachCount} / mo` : 'Log Outreach',
+      outreachTier,
+      outreachCount === null
+        ? 'Target ≥3 morning kopitiam / neighborhood checkpoints per month'
+        : (outreachCount < 3 ? `Need +${3 - outreachCount} outreach checkpoint(s) this month (pair with PeKa B40 & glucose checks)` : '✅ Excellent (≥3 / month) achieved'),
+      'S.M.A.R.T. Vault: Outreach');
 
     // C9. Medicare Apps Onboarding (2.5%)
     const appTier = scoreAscending(medicareAppPct, [
@@ -442,9 +479,27 @@
       medicareAppPct !== null ? `${round2(medicareAppPct)}%` : (uniqueBase > 0 ? `Base: ${uniqueBase.toLocaleString()}` : 'Await AM Base'),
       appTier,
       uniqueBase > 0
-        ? `Target: ${Math.ceil(uniqueBase * 0.10).toLocaleString()} app member tx — iOS & Android links auto-injected in WhatsApp`
-        : 'Enter FY2026 unique customer base when AM sends monthly KPI report',
-      'Auto-Driven: WhatsApp App Links');
+        ? `Target: ${Math.ceil(uniqueBase * 0.10).toLocaleString()} app tx — invite >RM ${FY2027_POST_MEETING_TARGETS.medicareAppReceiptThresholdRm} receipts to claim voucher (when no queue)`
+        : `Invite every >RM ${FY2027_POST_MEETING_TARGETS.medicareAppReceiptThresholdRm} customer to install App for voucher (when no customer waiting); enter AM base when ready`,
+      'Auto-Driven: >RM 50 Counter + WhatsApp');
+
+    // C10. Online Social Content (≥4 / month) (2.5%)
+    const onlineContentCount = vault.onlineContentCount !== undefined && vault.onlineContentCount !== null && vault.onlineContentCount !== ''
+      ? Number(vault.onlineContentCount)
+      : null;
+    const contentTier = scoreAscending(onlineContentCount, [
+      { min: 4, tier: TIERS.EXCELLENT },
+      { min: 3, tier: TIERS.GOOD },
+      { min: 2, tier: TIERS.AVERAGE },
+      { min: 1, tier: TIERS.FAIR }
+    ]);
+    pushKpi('C10', 'C. Marketing, CX & Digital', 'Online Content Creation (≥4 Posts / Month)', 2.5, false,
+      onlineContentCount !== null ? `${onlineContentCount} / mo` : 'Log Posts',
+      contentTier,
+      onlineContentCount === null
+        ? 'Generate ≥4 reels/posts monthly via Promo Hub Video Studio'
+        : (onlineContentCount < 4 ? `Need +${4 - onlineContentCount} post(s) this month for Excellent (≥4/mo)` : '✅ Excellent (≥4 / month) achieved'),
+      'S.M.A.R.T. Vault: Promo Video Studio');
 
     // C11. Google Review (min 250 reviews) (2.5%)
     const revTier = evaluateGoogleReviewTier(vault.googleReviewCount, vault.googleReviewRating);
@@ -483,7 +538,7 @@
       scTier,
       stockCycleMonths
         ? (stockCycleMonths > 2.00
-          ? `Over target by +${(stockCycleMonths - 2.00).toFixed(2)} mo — enable 2.0-Mo PO Cap in Smart Inventory`
+          ? `Over target by +${(stockCycleMonths - 2.00).toFixed(2)} mo — bulk-display slow movers at front door & enable 2.0-Mo PO Cap`
           : (stockCycleMonths < 1.50 ? `Under 1.50 mo risk — replenish fast-movers` : '✅ Optimal 1.50–2.00 mo band'))
         : 'Upload Stock Closing CSV',
       'Auto: Xilnex Stock Closing');
@@ -514,9 +569,54 @@
       complianceAuditPct !== null ? `${round2(complianceAuditPct)}%` : 'Run Audit Risk Scan',
       audTier,
       complianceAuditPct !== null && complianceAuditPct < 90
-        ? `Need +${round2(90 - complianceAuditPct)}% (≥180/200) — check <80% Bonus-Killer flags in Audit Hub`
-        : 'Auto-scored from 5S Video + Inventory Accuracy + Expiry Readiness',
+        ? `Need +${round2(90 - complianceAuditPct)}% (≥180/200) — check <80% flags, mini-vacuum dust & zero eating on floor`
+        : 'Auto-scored from 5S Video + Inventory Accuracy + Expiry Readiness (no eating in front of customers)',
       'Auto: 200-Pt Audit Risk Detector');
+
+    // F16. Staff Training & DPOS Certification (≥80.0%) (5.0%)
+    const trainingPassPct = vault.trainingPassPct !== undefined && vault.trainingPassPct !== null && vault.trainingPassPct !== ''
+      ? Number(vault.trainingPassPct)
+      : null;
+    const trainTier = scoreAscending(trainingPassPct, [
+      { min: 80.0, tier: TIERS.EXCELLENT },
+      { min: 70.0, tier: TIERS.GOOD },
+      { min: 60.0, tier: TIERS.AVERAGE },
+      { min: 50.0, tier: TIERS.FAIR },
+      { min: 40.0, tier: TIERS.POOR }
+    ]);
+    pushKpi('F16', 'F. People & Capability', 'Staff Training & DPOS Pass Rate (≥80.0%)', 5.0, false,
+      trainingPassPct !== null ? `${round2(trainingPassPct)}%` : 'Sync PA Training',
+      trainTier,
+      trainingPassPct === null
+        ? 'Complete monthly HQ & pmg-pa-training DPOS quizzes (≥80% pass target)'
+        : (trainingPassPct < 80 ? `Need +${round2(80 - trainingPassPct)}% pass rate in pmg-pa-training & DPOS Academy` : '✅ Excellent (≥80%) achieved'),
+      'S.M.A.R.T. Vault: PA Training');
+
+    // G17. BONUS — IPH & PeKa B40 Clinic Referrals (≥5 / month; Target 1/day PeKa B40 = RM 5/ref) (+5.0%)
+    const hasPekaInput = vault.pekaB40ReferralsCount !== undefined && vault.pekaB40ReferralsCount !== null && vault.pekaB40ReferralsCount !== '';
+    const hasIphInput = vault.iphReferralsCount !== undefined && vault.iphReferralsCount !== null && vault.iphReferralsCount !== '';
+    const pekaCount = hasPekaInput ? Math.max(0, Number(vault.pekaB40ReferralsCount) || 0) : 0;
+    const iphCount = hasIphInput ? Math.max(0, Number(vault.iphReferralsCount) || 0) : null;
+    const totalClinicRefs = (hasPekaInput || hasIphInput)
+      ? Math.max(pekaCount, iphCount || 0)
+      : null;
+    const pekaB40CommissionRm = round2((totalClinicRefs || 0) * FY2027_POST_MEETING_TARGETS.pekaB40IncentiveRm);
+    const iphTier = scoreAscending(totalClinicRefs, [
+      { min: 5, tier: TIERS.EXCELLENT },
+      { min: 4, tier: TIERS.GOOD },
+      { min: 3, tier: TIERS.AVERAGE },
+      { min: 2, tier: TIERS.FAIR },
+      { min: 1, tier: TIERS.POOR }
+    ]);
+    pushKpi('G17', 'G. Bonus KPI', 'BONUS: IPH & PeKa B40 Clinic Referrals (≥5/mo · Goal 1/day)', 5.0, true,
+      totalClinicRefs !== null ? `${totalClinicRefs} refs (RM ${pekaB40CommissionRm} reward)` : 'Log in Patient Care',
+      iphTier,
+      totalClinicRefs === null
+        ? 'Target 1 PeKa B40 customer/day via Patient Care (RM 5 reward per successful clinic referral)'
+        : (totalClinicRefs < 5
+            ? `Need +${5 - totalClinicRefs} clinic referral(s) for +5% Bonus | Daily Goal: 1 PeKa B40/day (RM 5/ref = RM ${pekaB40CommissionRm} earned)`
+            : `✅ +5% Bonus secured! Keep pushing 1 PeKa B40/day (${totalClinicRefs}/30 · RM ${pekaB40CommissionRm} incentive earned)`),
+      'Auto: Patient Care PeKa B40 (PDPA-Safe)');
 
     // G18. BONUS — Diabetes Care Free Glucose Screening (≥9.00% of tx) (+5%)
     const gluTier = scoreAscending(freeGlucosePct, [
@@ -553,6 +653,7 @@
     const coreScore = round2(coreKpis.reduce((s, k) => s + k.weightedScore, 0));
     const coreWeightTracked = round2(coreKpis.reduce((s, k) => s + k.weight, 0));
     const bonusScore = round2(bonusKpis.reduce((s, k) => s + k.weightedScore, 0));
+    const bonusWeightTracked = round2(bonusKpis.reduce((s, k) => s + k.weight, 0));
     const totalCappedScore = round2(Math.min(100, coreScore + bonusScore));
 
     return {
@@ -560,6 +661,7 @@
       coreScore,
       coreWeightTracked,
       bonusScore,
+      bonusWeightTracked,
       totalCappedScore,
       gpAutoOverride,
       hmPlusEhmLatest,
@@ -567,13 +669,21 @@
       hmPlusEhmYoYPct,
       campaignMatch,
       freeGlucoseAuto,
+      pekaB40Summary: {
+        count: totalClinicRefs || 0,
+        pekaCount,
+        commissionRm: pekaB40CommissionRm,
+        dailyTarget: FY2027_POST_MEETING_TARGETS.dailyPekaB40Target,
+        monthlyTarget: FY2027_POST_MEETING_TARGETS.monthlyPekaB40Target,
+        incentivePerReferralRm: FY2027_POST_MEETING_TARGETS.pekaB40IncentiveRm
+      },
       cutOff,
       remainingDays
     };
   }
 
   /**
-   * Generates a crisp, 1-click Morning Branch Huddle WhatsApp message for the KS01 team.
+   * Generates a crisp, 1-click S.M.A.R.T. Morning Branch Huddle WhatsApp message for the KS01 team.
    */
   function buildDailyTeamHuddleWhatsApp(scorecard, metrics, customDateLabel) {
     const sc = scorecard || evaluateFy2027AutoKpis(metrics || {});
@@ -584,22 +694,28 @@
     const a1 = sc.kpis.find(k => k.id === 'A1');
     const a2 = sc.kpis.find(k => k.id === 'A2');
     const a3 = sc.kpis.find(k => k.id === 'A3');
+    const a5 = sc.kpis.find(k => k.id === 'A5');
     const b6 = sc.kpis.find(k => k.id === 'B6');
+    const peka = sc.pekaB40Summary || { count: 0, commissionRm: 0 };
 
     const lines = [
-      `🌅 *PMG KOTA SENTOSA (KS01) — MORNING KPI HUDDLE*`,
+      `🌅 *PMG KOTA SENTOSA (KS01) — S.M.A.R.T. MORNING KPI HUDDLE*`,
       `📅 ${dateStr} | ⏳ ${sc.remainingDays} days left this month`,
       ``,
       `🎯 *TODAY'S FY2027 PRIORITY TARGETS:*`,
       `• *Home Brand (15% wt):* ${a1 ? a1.actualDisplay : 'N/A'} → ${a1 ? a1.gapText : ''}`,
       `• *Total Sales (10% wt):* ${a2 ? a2.actualDisplay : 'N/A'} → ${a2 ? a2.gapText : ''}`,
       `• *High Margin HM+EHM (5% wt):* ${a3 ? a3.actualDisplay : 'N/A'} → ${a3 ? a3.gapText : ''}`,
+      `• *Basket Size (Goal RM 50–60):* ${a5 ? a5.actualDisplay : (o.basketTsLatest ? 'RM ' + round2(o.basketTsLatest) : 'Target RM 50–60')}`,
       `• *GP% (10% wt):* ${b6 ? b6.actualDisplay : 'N/A'} → ${b6 ? b6.gapText : ''}`,
+      `• *PeKa B40 / Clinic Ref (Goal 1/day = RM 5):* ${peka.count} MTD (RM ${peka.commissionRm} earned)`,
       ``,
-      `💡 *COUNTER FOCUS (HIGHEST SCORE IMPACT):*`,
-      `1. Recommend Home Brand / HM+EHM upgrades on every consultation`,
-      `2. Offer *FREE Blood Glucose Check* to walk-in & chronic customers (auto RM0 in POS)`,
-      `3. Ask happy customers for a quick 5★ Google Review + Public Medicare App sign-up`,
+      `💡 *S.M.A.R.T. FRONTLINE & COUNTER RULES TODAY:*`,
+      `1. *Empathy + Clinic 360° DPOS (2 HB + 1 HM):* Show warmth, ask if family members share symptoms, explain purpose BEFORE prescribing & softly offer HM/HB switch (never hard-push; if declined, smile & welcome back anytime)`,
+      `2. *Smart PWP (Before Counter):* If customer already bought supplements, suggest Home-Use PWP (e.g. shampoo) instead; highlight PWP equivalents`,
+      `3. *>RM 50 Receipt Rule:* Invite customer to install *Public Medicare App* for voucher (*only when no queue waiting*) + quick *5★ Google Review*`,
+      `4. *1 PeKa B40 Referral Today (RM 5 reward)* + *FREE Morning Blood Glucose Check* (auto RM0 in POS)`,
+      `5. *Store Standards:* Strictly NO eating in front of customers; keep slow-moving stock bulk-displayed at front entrance`,
       `⏰ *14th Cut-Off Countdown:* ${sc.cutOff.daysRemaining} days left (250-SKU Cycle Count & Expiry Form)`
     ];
 
@@ -610,7 +726,7 @@
       });
     }
 
-    lines.push('', `Let's hit Excellent together, Team KS01! 💪`);
+    lines.push('', `Check *pmgareasales* for your AL-adjusted shift target — let's hit RM 50–60 Basket & Excellent together, Team KS01! 💪`);
     return lines.join('\n');
   }
 
@@ -627,7 +743,8 @@
 
   function saveFy2027VaultLocal(patch) {
     const current = loadFy2027VaultLocal();
-    const merged = { ...current, ...(patch || {}), updatedAt: new Date().toISOString() };
+    const safePatch = sanitizeFy2027VaultForCloud(patch || {});
+    const merged = { ...current, ...safePatch, updatedAt: new Date().toISOString() };
     if (typeof localStorage !== 'undefined') {
       try {
         localStorage.setItem(FY2027_LOCAL_STORAGE_KEY, JSON.stringify(merged));
@@ -638,14 +755,72 @@
 
   function sanitizeFy2027VaultForCloud(data) {
     if (!data || typeof data !== 'object') return {};
+    let clean = { ...data };
     if (typeof window !== 'undefined' && typeof window.sanitizePayloadForGoogleCloud === 'function') {
-      return window.sanitizePayloadForGoogleCloud(data);
+      clean = window.sanitizePayloadForGoogleCloud(clean);
     }
-    const clean = { ...data };
-    ['ic', 'nric', 'patientIc', 'patientName', 'clinicalNotes', 'encounters', 'medications', 'vitals', 'poct', 'allergies', 'chronicConditions'].forEach(k => {
+    [
+      'ic', 'nric', 'patientIc', 'patientName', 'phone', 'patientPhone',
+      'clinicalNotes', 'encounters', 'medications', 'vitals', 'poct',
+      'allergies', 'chronicConditions', 'referral', 'soapNotes', 'chiefComplaint'
+    ].forEach(k => {
       delete clean[k];
     });
     return clean;
+  }
+
+  /**
+   * PDPA-Safe Operational Counter: Records an anonymous PeKa B40 / IPH clinic referral
+   * in PMG_FY2027_KPI_VAULT_KS01 without ever storing patient name, NRIC, phone, or clinical notes.
+   */
+  async function recordAnonymousClinicReferral(options = {}) {
+    const monthKey = options.monthKey || getCurrentMonthKey();
+    const current = loadFy2027VaultLocal();
+    const isSameMonth = current.referralMonthKey === monthKey;
+
+    const prevPeka = isSameMonth ? Math.max(0, Number(current.pekaB40ReferralsCount) || 0) : 0;
+    const prevIph = isSameMonth ? Math.max(0, Number(current.iphReferralsCount) || 0) : 0;
+    const prevStaffMap = (isSameMonth && current.pekaB40ByStaff && typeof current.pekaB40ByStaff === 'object')
+      ? { ...current.pekaB40ByStaff }
+      : {};
+    const prevEncIds = (isSameMonth && Array.isArray(current.countedReferralEncIds))
+      ? [...current.countedReferralEncIds]
+      : [];
+
+    const encId = options.encounterRefId ? String(options.encounterRefId).trim() : '';
+    if (encId && prevEncIds.includes(encId)) {
+      return { counted: false, duplicate: true, vault: current };
+    }
+
+    const staffKey = String(options.staffName || 'Pharmacist').trim().slice(0, 40) || 'Pharmacist';
+    const isPeka = options.isPekaB40 !== false;
+    const nextPeka = isPeka ? prevPeka + 1 : prevPeka;
+    const nextIph = prevIph + 1;
+    if (isPeka) {
+      prevStaffMap[staffKey] = (Number(prevStaffMap[staffKey]) || 0) + 1;
+    }
+    if (encId) {
+      prevEncIds.push(encId);
+      if (prevEncIds.length > 200) prevEncIds.shift();
+    }
+
+    const patch = {
+      referralMonthKey: monthKey,
+      pekaB40ReferralsCount: nextPeka,
+      iphReferralsCount: nextIph,
+      pekaB40ByStaff: prevStaffMap,
+      countedReferralEncIds: prevEncIds
+    };
+
+    const updated = await syncFy2027KpiVault('push', patch, options.apiUrlOverride || null);
+    return {
+      counted: true,
+      duplicate: false,
+      pekaB40ReferralsCount: nextPeka,
+      iphReferralsCount: nextIph,
+      commissionRm: round2(nextPeka * FY2027_POST_MEETING_TARGETS.pekaB40IncentiveRm),
+      vault: updated
+    };
   }
 
   async function syncFy2027KpiVault(mode = 'pull', patch = null, apiUrlOverride = null) {
@@ -690,6 +865,7 @@
     FY2027_VAULT_KEY,
     FY2027_LOCAL_STORAGE_KEY,
     FY2027_BRANCH_DEFAULTS,
+    FY2027_POST_MEETING_TARGETS,
     TIERS,
     getCurrentMonthKey,
     getDaysUntilMonthlyCutOff,
@@ -703,6 +879,8 @@
     buildDailyTeamHuddleWhatsApp,
     loadFy2027VaultLocal,
     saveFy2027VaultLocal,
+    sanitizeFy2027VaultForCloud,
+    recordAnonymousClinicReferral,
     syncFy2027KpiVault
   };
 });

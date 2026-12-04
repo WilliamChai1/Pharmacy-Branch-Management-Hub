@@ -83,7 +83,7 @@
               ⚡ Standalone Workstation
             </span>
             <span id="pmgAppVersionBadge" class="text-[10px] font-mono bg-emerald-100 text-emerald-800 font-extrabold px-2 py-0.5 rounded-full border border-emerald-300 ml-1" title="Active PMG Patient Care build version">
-              v74
+              v75
             </span>
           </div>
         </div>
@@ -1737,6 +1737,17 @@ Date visit: 06.01.2026
               <label class="block font-semibold text-gray-700 mb-1 text-xs sm:text-sm">🚨 Referral / Follow-up Timeline</label>
               <input type="text" id="encReferral" placeholder="e.g. Review in 1 month for BP & Lipid POCT. Refer GP if BP > 140/90 persistently."
                 class="w-full border border-gray-300 rounded-lg px-3.5 py-2.5 text-sm sm:text-base focus:ring-2 focus:ring-emerald-500 outline-none">
+              <div class="mt-2 bg-emerald-50/80 border border-emerald-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <label class="inline-flex items-start sm:items-center gap-2 cursor-pointer text-xs sm:text-sm font-bold text-emerald-900">
+                  <input type="checkbox" id="encPekaB40Check" onchange="if(typeof onTogglePekaB40Referral==='function') onTogglePekaB40Referral(this.checked)" class="mt-0.5 sm:mt-0 w-4 h-4 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500">
+                  <span>🏥 PeKa B40 / PMG Clinic (IPH) Referral <span class="inline-block px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-black ml-1">Goal 1/Day · RM 5 Reward</span></span>
+                </label>
+                <div class="flex items-center gap-1.5 text-xs">
+                  <span class="text-emerald-800 font-semibold whitespace-nowrap">Referred by:</span>
+                  <input type="text" id="encPekaB40Staff" placeholder="Staff / Pharmacist" class="border border-emerald-300 rounded-lg px-2.5 py-1 text-xs font-semibold bg-white text-slate-800 w-36 outline-none focus:ring-2 focus:ring-emerald-500">
+                </div>
+              </div>
+              <p class="text-[11px] text-slate-500 mt-1">🔒 PDPA-Safe: Clinical details stay strictly local/OneDrive; only the anonymous referral count syncs to KPI #17.</p>
             </div>
 
             <!-- Next TCA & Medication Refill Date Reminders (Supports Multiple Dates) -->
@@ -3024,7 +3035,7 @@ Date visit: 06.01.2026
           <div>
             <h3 class="text-base font-bold flex items-center gap-2">
               <span>Universal OneDrive Live Sync Engine</span>
-              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v74</span>
+              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v75</span>
             </h3>
             <p class="text-xs text-blue-200">Synchronizes Patient Care, Consultations, Bookings &amp; POCT</p>
           </div>
@@ -3574,8 +3585,8 @@ Date visit: 06.01.2026
   <script src="../js/auth.js?v=20261110_clean_wa_v1"></script>
   <script src="../js/db.js?v=20261202_lab_viewer_v1"></script>
   <script src="../js/onedrive-sync.js?v=20261125_expiry_oom_fix_v1"></script>
-  <script src="../js/fy2027-kpi-engine.js?v=20261121_full_audit_v4"></script>
-  <script src="../js/patient.js?v=20261202_lab_viewer_v1"></script>
+  <script src="../js/fy2027-kpi-engine.js?v=20261204_post_meeting_v75"></script>
+  <script src="../js/patient.js?v=20261204_post_meeting_v75"></script>
 
   <script>
     // Compatibility alias for New Patient modal

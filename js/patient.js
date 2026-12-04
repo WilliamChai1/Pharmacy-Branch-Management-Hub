@@ -5995,6 +5995,10 @@ function showNewEncounterModal(patientId) {
   document.getElementById('encPlanSupps').value = '';
   document.getElementById('encPlanCounselling').value = '';
   document.getElementById('encReferral').value = '';
+  const pekaCheckEl = document.getElementById('encPekaB40Check');
+  if (pekaCheckEl) pekaCheckEl.checked = false;
+  const pekaStaffEl = document.getElementById('encPekaB40Staff');
+  if (pekaStaffEl) pekaStaffEl.value = document.getElementById('encRecordedBy')?.value || '';
 
   // Next TCA (Date Reminder)
   document.getElementById('encTcaDate').value = '';
@@ -6323,6 +6327,10 @@ function editEncounterRecord(patientId, encounterId) {
   document.getElementById('encPlanSupps').value = enc.planSupplements || '';
   document.getElementById('encPlanCounselling').value = enc.planCounselling || '';
   document.getElementById('encReferral').value = enc.referral || '';
+  const pekaEditCheckEl = document.getElementById('encPekaB40Check');
+  if (pekaEditCheckEl) pekaEditCheckEl.checked = Boolean(enc.pekaB40Referral);
+  const pekaEditStaffEl = document.getElementById('encPekaB40Staff');
+  if (pekaEditStaffEl) pekaEditStaffEl.value = enc.pekaB40Staff || enc.recordedBy || '';
 
   // Preserve Other / Custom Tests Notes when editing an existing consultation
   const otherTestsEl = document.getElementById('encOtherTestsNotes');
@@ -7452,6 +7460,8 @@ async function saveNewEncounter() {
   const planSuppsVal = document.getElementById('encPlanSupps').value.trim();
   const planCounsellingVal = document.getElementById('encPlanCounselling').value.trim();
   const referralVal = document.getElementById('encReferral').value.trim();
+  const pekaB40Checked = Boolean(document.getElementById('encPekaB40Check')?.checked);
+  const pekaB40StaffVal = (document.getElementById('encPekaB40Staff')?.value || recorder || 'Pharmacist').trim();
 
   const hsiSexVal = document.getElementById('encHsiSex')?.value;
   if ((hsiSexVal === 'Female' || hsiSexVal === 'Male') && (!p.gender || p.gender === 'Unknown' || p.gender === 'Other')) {
@@ -7491,6 +7501,8 @@ async function saveNewEncounter() {
       targetEnc.planSupplements = planSuppsVal;
       targetEnc.planCounselling = planCounsellingVal;
       targetEnc.referral = referralVal;
+      targetEnc.pekaB40Referral = pekaB40Checked;
+      targetEnc.pekaB40Staff = pekaB40Checked ? pekaB40StaffVal : '';
       targetEnc.cvdRisk = recalculateCvdRisk();
 
       // Persist updated clinical parameters to patient profile
@@ -7551,6 +7563,13 @@ async function saveNewEncounter() {
       p.updatedAt = new Date().toISOString();
       removeDeletedPatientRecord(p.id, p.ic, p.phone, p.name);
       savePatientsData({ immediateOneDrive: true });
+      if (pekaB40Checked && window.PmgFy2027Kpi && typeof window.PmgFy2027Kpi.recordAnonymousClinicReferral === 'function') {
+        window.PmgFy2027Kpi.recordAnonymousClinicReferral({
+          staffName: pekaB40StaffVal,
+          encounterRefId: targetEnc.id,
+          monthKey: (encDateVal && encDateVal.length >= 7) ? encDateVal.slice(0, 7) : undefined
+        });
+      }
       const pidToReturn = returnToProfilePatientId || (viewingPatientId === p.id || viewingPatientId === pId ? p.id : null);
       returnToProfilePatientId = null;
       editingEncounterId = null;
@@ -7591,6 +7610,8 @@ async function saveNewEncounter() {
     planSupplements: planSuppsVal,
     planCounselling: planCounsellingVal,
     referral: referralVal,
+    pekaB40Referral: pekaB40Checked,
+    pekaB40Staff: pekaB40Checked ? pekaB40StaffVal : '',
     attachedDocs: attachedDocIds,
     cvdRisk: recalculateCvdRisk(),
     hsiScore: persistedHsiScore,
@@ -7653,6 +7674,13 @@ async function saveNewEncounter() {
   p.updatedAt = new Date().toISOString();
   removeDeletedPatientRecord(p.id, p.ic, p.phone, p.name);
   savePatientsData({ immediateOneDrive: true });
+  if (pekaB40Checked && window.PmgFy2027Kpi && typeof window.PmgFy2027Kpi.recordAnonymousClinicReferral === 'function') {
+    window.PmgFy2027Kpi.recordAnonymousClinicReferral({
+      staffName: pekaB40StaffVal,
+      encounterRefId: newEnc.id,
+      monthKey: (encDateVal && encDateVal.length >= 7) ? encDateVal.slice(0, 7) : undefined
+    });
+  }
   closeEncounterModal();
   renderPatientModule();
 
@@ -17389,3 +17417,16 @@ window.markRefillPickedUp = markRefillPickedUp;
 window.updateRefillOrderStatus = updateRefillOrderStatus;
 window.notifyPatientRefillReadyWa = notifyPatientRefillReadyWa;
 
+function onTogglePekaB40Referral(checked) {
+  if (!checked) return;
+  const refInput = document.getElementById('encReferral');
+  if (refInput && !refInput.value.trim()) {
+    refInput.value = 'PeKa B40 / PMG Clinic (IPH) Health Screening & Doctor Referral';
+  }
+  const staffInput = document.getElementById('encPekaB40Staff');
+  const recInput = document.getElementById('encRecordedBy');
+  if (staffInput && !staffInput.value.trim() && recInput && recInput.value.trim()) {
+    staffInput.value = recInput.value.trim();
+  }
+}
+window.onTogglePekaB40Referral = onTogglePekaB40Referral;

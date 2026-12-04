@@ -416,9 +416,17 @@ OFFICIAL PMG HQ AUDIT MARKING SCHEME & CATEGORIES (TOTAL: 200 POINTS):
    - 7.5 Cashier Operation & Membership Policy (4 pts)
    - 7.6 Stock Management Procedures & Daily SOP (4 pts)
 
-8. Team Member's Attire (4 Points) [Passing threshold: 80% = 3.2 pts]
+8. Team Member's Attire & Floor Discipline (4 Points) [Passing threshold: 80% = 3.2 pts]
    - 8.1 Pharmacists/Nutritionist/Dietitian (2 pts): White Coat + Lanyard (1 pt), Professional Formal Attire + Closed-Toe Footwear (1 pt)
    - 8.2 BM/ABM/Health Advisor/PA (2 pts): Uniform + Lanyard (1 pt), Formal Long Pants / Over-Knee Skirt + Closed-Toe Footwear (1 pt)
+
+═══════════════════════════════════════════════════════════════════════════
+DIRECTOR POST-ANNUAL MEETING MANDATORY STORE STANDARDS (FY2027):
+═══════════════════════════════════════════════════════════════════════════
+- ZERO EATING IN FRONT OF CUSTOMERS: Strictly NO eating or snacking on the sales floor or behind counters (eating allowed ONLY during rest time in the back pantry). Flag immediately if food/snacks appear at counters!
+- FRONT-DOOR BULK DISPLAY FOR SLOW-MOVING STOCK: Slow-moving / aged SKUs must be arranged neatly in bulk right at the front entrance where customers see them immediately as the door opens.
+- PRE-COUNTER PWP SETUP: PWP items and the PWP promo list must be displayed BEFORE the checkout counter so queuing customers browse before paying.
+- COUNTER DIGITAL QR STANDEES: Public Medicare App QR (>RM 50 voucher prompt when no queue) & 5-Star Google Review QR clearly displayed at cashier counters & consultation room; use mini-vacuum daily to keep gondola products dust-free.
 
 ═══════════════════════════════════════════════════════════════════════════
 STRICT PMG HQ BONUS & PASSING CRITERIA:
@@ -1318,13 +1326,13 @@ function escHtml(str) {
 // ─── FY2027 AUTO-SCORED 200-PT BRANCH COMPLIANCE AUDIT RISK DETECTOR ─────────
 const PMG_HQ_AUDIT_RUBRIC_200 = [
   { id: 'stock_mgmt', name: '1. Stock Management', maxPts: 72, passPts: 57.6, note: '60 pts Stock Accuracy + Expiry/Cycle/Aging/Cold Chain' },
-  { id: 'cust_svc',   name: '2. Customer Service', maxPts: 6,  passPts: 4.8,  note: '3s Greeting + Special Order Book' },
-  { id: 'display',    name: '3. Display & Price Tags', maxPts: 48, passPts: 38.4, note: '30 pts Price Tag Match + Licenses + Marketing POSM' },
+  { id: 'cust_svc',   name: '2. Customer Service', maxPts: 6,  passPts: 4.8,  note: 'Proactive 3s Greeting + Special Order Book' },
+  { id: 'display',    name: '3. Display & Price Tags', maxPts: 48, passPts: 38.4, note: '30 pts Price Tag Match + Pre-Counter PWP + Front-Door Bulk Slow Movers + App/5★ QR' },
   { id: 'recording',  name: '4. Recording (Poisons & Temp)', maxPts: 18, passPts: 14.4, note: 'Poison C, Codeine/Pseudoephedrine, Rx & Fridge Temp' },
-  { id: 'cleanliness',name: '5. Cleanliness', maxPts: 22, passPts: 17.6, note: 'Counters, Shelves, Gondola Dust, Fridge (No Personal Food)' },
-  { id: 'tidiness',   name: '6. Tidiness & 5S', maxPts: 14, passPts: 11.2, note: '1m Clear Walkways, No Floor Cartons, Front-Facing FIFO' },
-  { id: 'operation',  name: '7. Operation & SOP', maxPts: 16, passPts: 12.8, note: 'Petty Cash, Invoices <2d, FIFO, Cashier & Membership' },
-  { id: 'attire',     name: '8. Team Attire', maxPts: 4,  passPts: 3.2,  note: 'White Coat / Uniform + Lanyard + Closed-Toe Footwear' }
+  { id: 'cleanliness',name: '5. Cleanliness', maxPts: 22, passPts: 17.6, note: 'Mini-Vacuum Gondola Dust + NO Eating in Front of Customers + No Food in Med Fridge' },
+  { id: 'tidiness',   name: '6. Tidiness & 5S', maxPts: 14, passPts: 11.2, note: '1m Clear Walkways, No Floor Cartons, Front-Facing FIFO & Bulk Slow-Mover Entrance' },
+  { id: 'operation',  name: '7. Operation & SOP', maxPts: 16, passPts: 12.8, note: 'Petty Cash, Invoices <2d, FIFO, >RM 50 Medicare App Voucher (No Queue)' },
+  { id: 'attire',     name: '8. Team Attire & Discipline', maxPts: 4,  passPts: 3.2,  note: 'White Coat / Uniform + Lanyard + Closed-Toe Footwear + Zero Floor Eating' }
 ];
 
 function computeAutoAuditRiskScore(signals = {}) {

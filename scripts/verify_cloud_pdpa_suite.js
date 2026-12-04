@@ -3804,6 +3804,74 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(updatedTransit.cnNotRequired, true, 'cnNotRequired flag must be preserved');
   });
 
+  await testAsync('Post-Annual Meeting S.M.A.R.T. FY2027 KPI Reconstruction (v75): 100% Core + 15% Bonus, RM 50-60 Basket, PDPA-Safe PeKa B40 RM 5 Counter & Director Audit Rules', async () => {
+    const kpi = require(path.join(ROOT, 'js', 'fy2027-kpi-engine.js'));
+    assert.strictEqual(kpi.FY2027_POST_MEETING_TARGETS.targetBasketTsMin, 50, 'FY27 survival Basket Size min must be RM 50');
+    assert.strictEqual(kpi.FY2027_POST_MEETING_TARGETS.targetBasketTsMax, 60, 'FY27 survival Basket Size max must be RM 60');
+    assert.strictEqual(kpi.FY2027_POST_MEETING_TARGETS.pekaB40IncentiveRm, 5, 'PeKa B40 clinic referral incentive must be RM 5');
+    assert.strictEqual(kpi.FY2027_POST_MEETING_TARGETS.dposFormula, '2 HB + 1 HM', 'Official DPOS formula must be 2 HB + 1 HM');
+
+    // Verify full 100% Core + 15% Bonus weight coverage matching KS01 MBR PDF
+    const sc = kpi.evaluateFy2027AutoKpis(
+      { outlet: { basketTsLatest: 42.85, basketTsPrev: 41.04, basketTsDiffPct: 4.41 } },
+      { outreachEventsCount: 1, onlineContentCount: 4, trainingPassPct: 85, pekaB40ReferralsCount: 6 }
+    );
+    assert.strictEqual(sc.coreWeightTracked, 100, 'Core KPI weight tracked must equal 100.0%');
+    assert.strictEqual(sc.bonusWeightTracked, 15, 'Bonus KPI weight tracked must equal +15.0%');
+    assert.strictEqual(sc.kpis.find(k => k.id === 'C8').weightedScore, 3.0, '1/mo Outreach must score 3.00% Average matching MBR slide 3');
+    assert.strictEqual(sc.kpis.find(k => k.id === 'C10').weightedScore, 2.5, '4/mo Online Content must score 2.50% Excellent');
+    assert.strictEqual(sc.kpis.find(k => k.id === 'F16').weightedScore, 5.0, '85% Training pass rate must score 5.00% Excellent');
+    assert.strictEqual(sc.kpis.find(k => k.id === 'G17').weightedScore, 5.0, '6 PeKa B40 / IPH referrals must score +5.00% Bonus');
+    assert.strictEqual(sc.pekaB40Summary.commissionRm, 30, '6 PeKa B40 referrals must compute RM 30 incentive (RM 5 x 6)');
+    assert(sc.kpis.find(k => k.id === 'A5').gapText.includes('RM 50–60') && sc.kpis.find(k => k.id === 'A5').gapText.includes('2 HB + 1 HM'), 'Basket Size gap text must display FY27 RM 50-60 goal & 2 HB + 1 HM');
+    assert(sc.kpis.find(k => k.id === 'C9').gapText.includes('>RM 50'), 'Medicare App gap text must enforce >RM 50 voucher rule');
+
+    // Verify Morning Huddle includes S.M.A.R.T. Post-Annual Meeting priorities
+    const huddle = kpi.buildDailyTeamHuddleWhatsApp(sc, {}, 'Fri, 4 Dec 2026');
+    assert(huddle.includes('2 HB + 1 HM') && huddle.includes('RM 50–60') && huddle.includes('PeKa B40') && huddle.includes('NO eating in front of customers'), 'Morning Huddle must broadcast DPOS 2 HB + 1 HM, RM 50-60 Basket, PeKa B40, and Zero Floor Eating');
+
+    // Verify PDPA-Safe PeKa B40 anonymous referral counter strips all PII and deduplicates encounter IDs
+    let pushedCloudPayload = null;
+    const sbKpi = createBrowserSandbox(async (url, opts = {}) => {
+      if ((opts.method || 'GET').toUpperCase() === 'POST') {
+        pushedCloudPayload = JSON.parse(opts.body || '{}');
+      }
+      return { ok: true, json: async () => ({ status: 'success', success: true }) };
+    });
+    sbKpi.win.PMG_SCHEDULE_API_URL = 'https://script.google.com/macros/s/mock/exec';
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'fy2027-kpi-engine.js'), 'utf8'), sbKpi.ctx);
+
+    const refRes1 = await sbKpi.win.PmgFy2027Kpi.recordAnonymousClinicReferral({
+      staffName: 'Chai Yee Sian',
+      encounterRefId: 'ENC-PEKA-001',
+      monthKey: '2026-12',
+      patientName: 'SECRET PATIENT NAME',
+      ic: '800101-13-5566',
+      referral: 'SECRET CLINICAL NOTES'
+    });
+    assert.strictEqual(refRes1.counted, true, 'First PeKa B40 encounter referral must be counted');
+    assert.strictEqual(refRes1.pekaB40ReferralsCount, 1, 'PeKa B40 count must increment to 1');
+    assert.strictEqual(refRes1.commissionRm, 5, 'Commission must equal RM 5');
+    assert(pushedCloudPayload && pushedCloudPayload.branch === 'PMG_FY2027_KPI_VAULT_KS01', 'Must sync anonymous count to PMG_FY2027_KPI_VAULT_KS01');
+    const serializedCloud = JSON.stringify(pushedCloudPayload);
+    assert(!serializedCloud.includes('SECRET PATIENT NAME') && !serializedCloud.includes('800101-13-5566') && !serializedCloud.includes('SECRET CLINICAL NOTES'), 'PDPA Guard: PeKa B40 cloud payload must contain ZERO patient name, NRIC, or clinical notes');
+
+    // Duplicate save on same encounter edit must NOT double-count
+    const refResDup = await sbKpi.win.PmgFy2027Kpi.recordAnonymousClinicReferral({
+      staffName: 'Chai Yee Sian',
+      encounterRefId: 'ENC-PEKA-001',
+      monthKey: '2026-12'
+    });
+    assert.strictEqual(refResDup.counted, false, 'Editing an already-counted PeKa B40 encounter must not double-count');
+    assert.strictEqual(refResDup.duplicate, true, 'Duplicate flag must be true');
+
+    // Verify audit.js includes Director floor rules & docs guide exists
+    const auditSrc = fs.readFileSync(path.join(ROOT, 'js', 'audit.js'), 'utf8');
+    assert(auditSrc.includes('ZERO EATING IN FRONT OF CUSTOMERS') && auditSrc.includes('FRONT-DOOR BULK DISPLAY') && auditSrc.includes('PRE-COUNTER PWP'), 'audit.js must enforce Director Post-Annual Meeting store compliance rules');
+    const guideSrc = fs.readFileSync(path.join(ROOT, 'docs', 'FY27_POST_ANNUAL_MEETING_ECOSYSTEM_GUIDE.md'), 'utf8');
+    assert(guideSrc.includes('pmgareasales') && guideSrc.includes('pmg-pa-training') && guideSrc.includes('personalAlMonthlyInput'), 'Cross-project guide must contain ready-to-paste prompts for pmgareasales (with AL auto-adjustment) and pmg-pa-training');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();
