@@ -3444,86 +3444,25 @@ async function extractInvoiceItemsFromPdf(file, branch, onStatus) {
   }
 
   const prompt = `
-You are an expert pharmaceutical invoice parser for Malaysian pharmacy chains (e.g. PMG Pharmacy).
-Analyze this Malaysian pharmaceutical invoice document carefully across ALL pages.
+You are an expert pharmaceutical invoice TRANSCRIBER for Malaysian pharmacy chains (SSJ Pharma, Zuellig Pharma, DKSH, Apex, Hovid, CCM, etc.).
+Read ALL pages of this invoice and output every printed row IN EXACT READING ORDER (page 1 top to bottom, then page 2 top to bottom, ...) as a flat JSON array.
+You must NOT decide which lot belongs to which item and you must NOT invent, copy or shift any value. Only transcribe what is printed.
 
-CRITICAL INVOICE LAYOUT & LINE ASSOCIATION RULES:
-Malaysian pharmaceutical distributor invoices (e.g. SSJ Pharma Sdn Bhd, Apex Pharmacy, DKSH, Zuellig Pharma, Hovid, Xepa, Novugen, CCM, Inova, Sung Hoe, etc.) format line items across TWO horizontal lines:
-- LINE 1 (Product Line): [Line #]  [Item Code]  [Product Description / Medicine Name]  ...  [Billed / Delivered Quantity]
-- LINE 2 (Sub-Line):     Lot No. : [Batch Number]   Expiration Date :[DD-MM-YY]
+Two kinds of rows:
+1. ITEM row (a numbered product line):
+   {"type":"item","page":1,"lineNo":55,"itemCode":"139141","itemDescription":"VICTORIA V5001-TR (3.00) 140MM/146MM TR90 FRAME READING GLASS - ANTI BLUE LIGHT","quantity":1}
+   - Join a description that wraps over several lines into one string.
+   - "quantity" = the quantity actually DELIVERED / SENT / INVOICED to us. On Zuellig invoices (ORDERED / BACKORDER / SENT columns) use the SENT column, NOT Ordered. If it is printed as 0 (or a dash / KIV), output 0. NEVER change 0 to 1.
+2. LOT row (a sub-line like "Lot No. : XG0014 Expiration Date :29-12-27", or a BAT/LOT + EXP line):
+   {"type":"lot","page":1,"batchNumber":"XG0014","expiryDate":"29/12/2027"}
+   - Output a LOT row at the exact position where it is printed, even if it is the very first line at the top of a page (below the table header) - it is then simply the first row of that page.
+   - If an item has NO lot line printed, output NO lot row for it. Never output a lot row that is not printed.
+   - Empty "BAT/LOT:" / "EP:" lines with no value are not lot rows.
+   - Ignore MAL/MDA registration numbers (e.g. GA6178025-2) - they are not lot numbers.
+   - Dates: DD-MM-YY means day-month-year (30-11-27 -> "30/11/2027"). Month/Year only -> last day of that month. Always output DD/MM/YYYY with a 4-digit year.
 
-1. LINE NUMBER & NORMAL WITHIN-PAGE PAIRING:
-   - Each product line starts with an explicit sequential line number (e.g. 14, 15, 16, 17, 18...).
-   - Normally, on the same page, the Lot Number and Expiration Date are printed on the sub-line IMMEDIATELY BELOW the product description.
-   - Example 1 (Within same page):
-     16  100831  CAP TAI CHI CIN CAO GAO 20G BOT                                1
-         Lot No. : BBE0126 Expiration Date :31-01-29
-     -> Correct pairing for CAP TAI CHI (100831): Batch "BBE0126", Expiry "31/01/2029", Quantity: 1.
-
-2. CRITICAL: PAGE BREAKS & ORPHAN LOT NUMBERS AT THE TOP OF NEXT PAGE (SSJ PHARMA INVOICES):
-   - In Malaysian invoices (especially SSJ Pharma Sdn Bhd), when a product line is printed near the bottom margin of Page 1 (or Page N), there is no vertical space left on that page to print its "Lot No. : ... Expiration Date : ..." sub-line.
-   - The printer prints the product line on Page 1, but pushes its "Lot No. : ... Expiration Date : ..." sub-line across the page boundary to the VERY TOP OF PAGE 2 (Page N+1), directly under the table column header, BEFORE the first numbered item of Page 2!
-   - LOOK AT THIS EXACT REAL-WORLD EXAMPLE FROM SSJ PHARMA (DO NOT MAKE THIS ERROR):
-     Page 1 (bottom):
-       16  100831  CAP TAI CHI CIN CAO GAO 20G BOT                              1  BOT    4.40
-           Lot No. : BBE0126 Expiration Date :31-01-29
-       17  101594  CASPRIN VEGE CAP                                             2  BOX60  22.50
-       [End of Page 1 — Casprin's Lot No. could not fit here!]
-     Page 2 (top):
-           Lot No. : JK005 Expiration Date :30-11-27     <-- ORPHAN LOT LINE AT TOP OF PAGE 2!
-       18  103569  CCM GLYPRIN TABLET 30'S                                      3  BOX    6.87
-           Lot No. : 2509169 Expiration Date :31-08-27
-       19  106227  CNI FIRESENS METHOLATED RUB 25G                              3  BOX6   64.20
-           Lot No. : 5100001 Expiration Date :31-10-27
-       20  102719  CREOBIC GOLD CREAM 20G                                       1  TUBE   32.50
-           Lot No. : 82512040 Expiration Date :31-12-29
-       21  111147  DERMATIX ADVANCE SCAR FORMULA 9G                             1  UNIT   52.82
-           Lot No. : 082501 Expiration Date :31-08-28
-       22  120372  DIFFLAM AB SORE THROAT LOZENGES                              1  BOX12  6.43
-
-   - MANDATORY ASSOCIATION FOR ORPHAN LOT LINE AT TOP OF PAGE:
-     * The orphan "Lot No. : JK005 Expiration Date :30-11-27" at the top of Page 2 BELONGS 100% STRICTLY TO Line 17 CASPRIN VEGE CAP (the last item of Page 1)!
-       -> CASPRIN VEGE CAP (101594) MUST get: Batch "JK005", Expiry "30/11/2027", Quantity 2.
-       (NEVER leave Casprin with Batch "N/A"!).
-     * Line 18 CCM GLYPRIN TABLET 30'S (103569) MUST get its OWN lot line printed underneath it: Batch "2509169", Expiry "31/08/2027", Quantity 3.
-     * Line 19 CNI FIRESENS (106227) MUST get its OWN lot line printed underneath it: Batch "5100001", Expiry "31/10/2027", Quantity 3.
-     * Line 20 CREOBIC GOLD (102719) MUST get its OWN lot line printed underneath it: Batch "82512040", Expiry "31/12/2029", Quantity 1.
-     * Line 21 DERMATIX ADVANCE (111147) MUST get its OWN lot line printed underneath it: Batch "082501", Expiry "31/08/2028", Quantity 1.
-
-   - CATASTROPHIC OFF-BY-ONE PREVENTION:
-     * If you mistakenly assign the top orphan lot (JK005) to Line 18 (CCM Glyprin), then EVERY SINGLE ITEM on the rest of the page will be shifted off-by-one and all expiry dates will be wrong!
-     * NEVER assign an orphan top-of-page lot line to the next numbered item.
-     * Trace the line numbers: every numbered item on Page 2 (18, 19, 20, 21, 22...) has its OWN lot line printed directly beneath it. Match each item to its own lot line!
-
-3. QUANTITY ASSOCIATION:
-   - The billed/delivered quantity is printed on the SAME HORIZONTAL LINE as the Item Code and Product Description, usually in the rightmost column (e.g. Qty, Billed Qty, Invoice Qty).
-   - In the example above, CASPRIN on Line 17 has Quantity 2. CCM GLYPRIN on Line 18 has Quantity 3.
-
-4. EXPIRATION DATE CONVERSION (DD-MM-YY to DD/MM/YYYY):
-   - Malaysian invoices write dates as DD-MM-YY (Day-Month-Year):
-     * "30-11-27" -> Day 30, Month 11 (November), Year 2027 -> "30/11/2027".
-     * "31-08-27" -> Day 31, Month 08 (August), Year 2027 -> "31/08/2027".
-     * "31-10-27" -> Day 31, Month 10 (October), Year 2027 -> "31/10/2027".
-     * "31-12-29" -> Day 31, Month 12 (December), Year 2029 -> "31/12/2029".
-     * "31-08-28" -> Day 31, Month 08 (August), Year 2028 -> "31/08/2028".
-     * "28-02-29" -> Day 28, Month 02 (February), Year 2029 -> "28/02/2029".
-     * "31-01-29" -> Day 31, Month 01 (January), Year 2029 -> "31/01/2029".
-   - If Month/Year format (e.g. "10/28" or "OCT-28"), output last day of month -> "31/10/2028".
-   - Always output 4-digit year (YYYY) between 2026 and 2035.
-
-5. MULTI-LINE DESCRIPTIONS:
-   - If a product description wraps across 2 lines before the Lot No. line (e.g. "VENTOLIN EVOHALER 100 MG 200" on line 1, "DOSES BOT" on line 2, followed by "Lot No. : J42R Expiration Date :09-05-27"), concatenate the description lines into "VENTOLIN EVOHALER 100 MG 200 DOSES BOT".
-
-FIELDS TO OUTPUT FOR EACH ITEM:
-- "invoiceLineNo": The printed sequential line number on the invoice (e.g. 14, 15, 16, 17, 18, 19...).
-- "pageNo": The page number on which the product description was printed (1, 2, etc.).
-- "itemCode": Internal product code or SKU (typically 4-8 digits like "101594", "103569" or alphanumeric). If not found, output "N/A".
-- "itemDescription": Full product or medicine name with strength/form if shown (e.g. "CASPRIN VEGE CAP", "CCM GLYPRIN TABLET 30'S").
-- "batchNumber": The verified Batch / Lot / Lot No. belonging to this item. NEVER output "N/A" if the lot was pushed to the top of the next page!
-- "expiryDate": The product's shelf-life expiration date, strictly formatted as "DD/MM/YYYY" (e.g., "30/11/2027").
-- "quantity": Billed or delivered quantity as a positive number (e.g., 2).
-
-Return ONLY a valid JSON array of objects. No markdown formatting, no explanations.
+Skip page headers, footers, column titles, totals, remarks and "Sales Rep" lines.
+Return ONLY a valid JSON array of these row objects. No markdown, no explanations.
 `;
 
   const modelsToTry = [
@@ -3583,7 +3522,7 @@ Return ONLY a valid JSON array of objects. No markdown formatting, no explanatio
         const parsed = JSON.parse(cleanJson);
         let list = Array.isArray(parsed) ? parsed : (parsed.items || parsed.invoiceItems || parsed.data || null);
         if (Array.isArray(list) && list.length > 0) {
-          items = autoRepairPageBreakShiftsOnRawItems(list);
+          items = pairInvoiceRowsToItems(list);
           successfulModel = model;
           break;
         }
@@ -3601,15 +3540,34 @@ Return ONLY a valid JSON array of objects. No markdown formatting, no explanatio
     throw lastError || new Error(`No stock items were identified in ${file.name}.`);
   }
 
+  // Drop rows that must never enter shelf-expiry stock:
+  //  - quantity 0 (KIV / backorder / not delivered)
+  //  - items with no lot/expiry printed on the invoice (e.g. spectacles, devices)
+  const droppedZeroQty = [];
+  const droppedNoExpiry = [];
+  const kept = [];
+  for (const it of items) {
+    if (it.quantityKnown && it.quantityNum <= 0) { droppedZeroQty.push(it.itemDescription || it.itemCode); continue; }
+    if (!parseExpiryDate(it.expiryDate || '')) { droppedNoExpiry.push(it.itemDescription || it.itemCode); continue; }
+    kept.push(it);
+  }
+  if (droppedZeroQty.length || droppedNoExpiry.length) {
+    console.info(`[PMG Expiry] ${file.name}: removed ${droppedZeroQty.length} zero-qty (KIV) and ${droppedNoExpiry.length} no-expiry item(s)`, { droppedZeroQty, droppedNoExpiry });
+    window._pmgLastInvoiceDropped = { file: file.name, droppedZeroQty, droppedNoExpiry };
+    if (typeof showExpiryToast === 'function') {
+      showExpiryToast(`ℹ️ ${file.name}: removed ${droppedZeroQty.length} zero-qty (KIV) & ${droppedNoExpiry.length} no-expiry item(s).`);
+    }
+  }
+
   // Attach metadata and run heuristic validation
-  return items.map((it, idx) => {
+  return kept.map((it, idx) => {
     const rawExp = it.expiryDate || '';
     const parsedExp = parseExpiryDate(rawExp);
     const formattedExp = formatExpiryDateDisplay(parsedExp || rawExp);
 
     let isAutoCorrected = false;
     let isShortDated = false;
-    let isAmbiguous = false;
+    let isAmbiguous = !!it.quantityMissing || !!it.splitBatch;
 
     if (parsedExp) {
       const horizon = calculateExpiryHorizon(parsedExp);
@@ -3631,7 +3589,7 @@ Return ONLY a valid JSON array of objects. No markdown formatting, no explanatio
       itemCode: cleanNumericFloatString(it.itemCode),
       itemDescription: it.itemDescription || it.itemName || 'Item',
       expiryDate: formattedExp,
-      quantity: Math.max(1, parseFloat(it.quantity) || 1),
+      quantity: it.quantityKnown ? it.quantityNum : 1,
       sourceFile: file.name,
       status: 'Active',
       selected: true,
@@ -3835,37 +3793,56 @@ function closeOcrReviewModal() {
  * (classic SSJ Pharma multi-page invoice bug, e.g. Line 17 CASPRIN VEGE CAP overflowing to top of Page 2),
  * shifts subsequent batches and expiries up by 1 row to re-align.
  */
-function autoRepairPageBreakShiftsOnRawItems(rawItems) {
-  if (!Array.isArray(rawItems) || rawItems.length <= 1) return rawItems;
+function pairInvoiceRowsToItems(rawRows) {
+  if (!Array.isArray(rawRows)) return [];
+  const parseQty = (v) => {
+    if (v === null || v === undefined || String(v).trim() === '') return { known: false, num: 1 };
+    const n = parseFloat(String(v).replace(/,/g, ''));
+    return Number.isFinite(n) ? { known: true, num: n } : { known: false, num: 1 };
+  };
+  const isBlank = (v) => !v || /^(n\/?a|-+)$/i.test(String(v).trim());
+  const out = [];
+  let current = null;       // last ITEM row in reading order (crosses page boundaries)
+  let currentHasLot = false;
 
-  for (let i = 0; i < rawItems.length - 1; i++) {
-    const cur = rawItems[i];
-    const nxt = rawItems[i + 1];
-    const curHasNoBatch = !cur.batchNumber || cur.batchNumber === 'N/A' || cur.batchNumber === 'NA';
-    const nxtHasBatch = nxt.batchNumber && nxt.batchNumber !== 'N/A' && nxt.batchNumber !== 'NA';
-
-    const isPageBreak = (cur.pageNo && nxt.pageNo && Number(cur.pageNo) < Number(nxt.pageNo));
-    const isLineStep = (cur.invoiceLineNo && nxt.invoiceLineNo && Number(cur.invoiceLineNo) + 1 === Number(nxt.invoiceLineNo));
-    const isKnownCasprinSplit = (cur.itemCode === '101594' || /CASPRIN/i.test(cur.itemDescription || ''));
-    const subsequentBatchesCount = rawItems.slice(i + 1, i + 5).filter(it => it.batchNumber && it.batchNumber !== 'N/A' && it.batchNumber !== 'NA').length;
-
-    // Detect if this is a page-split batch shift:
-    // 1) Explicit page break or line step, OR
-    // 2) Known Casprin / SSJ boundary, OR
-    // 3) cur has NO batch while next 2+ consecutive items DO have batches!
-    if (curHasNoBatch && nxtHasBatch && (isPageBreak || isLineStep || isKnownCasprinSplit || subsequentBatchesCount >= 2)) {
-      console.warn(`[PMG Expiry] Detected page-split batch shift at row ${i + 1} (${cur.itemDescription || cur.itemCode}). Auto-aligning raw items...`);
-      for (let j = i; j < rawItems.length - 1; j++) {
-        rawItems[j].batchNumber = rawItems[j + 1].batchNumber;
-        rawItems[j].expiryDate = rawItems[j + 1].expiryDate;
+  for (const r of rawRows) {
+    if (!r || typeof r !== 'object') continue;
+    const type = String(r.type || '').toLowerCase();
+    if (type === 'lot') {
+      if (!current) continue; // lot before any item: nothing to attach to
+      if (isBlank(r.batchNumber) && isBlank(r.expiryDate)) continue;
+      if (!currentHasLot) {
+        current.batchNumber = isBlank(r.batchNumber) ? '' : r.batchNumber;
+        current.expiryDate = r.expiryDate || '';
+        currentHasLot = true;
+      } else {
+        // 2nd lot for the same item -> extra batch row (never shifts other items)
+        const extra = { ...current, batchNumber: isBlank(r.batchNumber) ? '' : r.batchNumber, expiryDate: r.expiryDate || '', splitBatch: true };
+        out.push(extra);
       }
-      rawItems[rawItems.length - 1].batchNumber = 'N/A';
-      rawItems[rawItems.length - 1].expiryDate = '';
-      break;
+      continue;
     }
+    const isItem = type === 'item' || (!type && (r.itemDescription || r.itemName || r.itemCode));
+    if (!isItem) continue;
+    const q = parseQty(r.quantity);
+    current = {
+      invoiceLineNo: r.lineNo || r.invoiceLineNo,
+      pageNo: r.page || r.pageNo,
+      itemCode: r.itemCode,
+      itemDescription: r.itemDescription || r.itemName,
+      // legacy (pre-paired) rows keep their own batch/expiry; typed rows start blank and only a LOT row can fill them
+      batchNumber: type === 'item' ? '' : (isBlank(r.batchNumber) ? '' : r.batchNumber),
+      expiryDate: type === 'item' ? '' : (r.expiryDate || ''),
+      quantityKnown: q.known,
+      quantityNum: q.num,
+      quantityMissing: !q.known
+    };
+    currentHasLot = !!(current.batchNumber || current.expiryDate);
+    out.push(current);
   }
-  return rawItems;
+  return out;
 }
+window.pairInvoiceRowsToItems = pairInvoiceRowsToItems;
 
 /**
  * Shifts batch number and expiry date UP by 1 row starting from targetIndex into targetIndex - 1.
@@ -4002,7 +3979,7 @@ function renderOcrReviewRows() {
         </div>
       </td>
       <td class="p-2.5 text-center">
-        <input type="number" min="1" value="${it.quantity}" onchange="updatePendingItemField(${idx}, 'quantity', this.value)" class="w-16 px-1.5 py-1 border rounded text-center font-bold">
+        <input type="number" min="0" value="${it.quantity}" onchange="updatePendingItemField(${idx}, 'quantity', this.value)" class="w-16 px-1.5 py-1 border rounded text-center font-bold">
       </td>
       <td class="p-2.5 text-center whitespace-nowrap">
         <div class="flex items-center justify-center gap-1">

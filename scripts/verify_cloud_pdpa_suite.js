@@ -3873,6 +3873,43 @@ function createBrowserSandbox(fetchImpl) {
     assert(guideSrc.includes('DO NOT delete, overwrite, or replace any existing training modules') && !guideSrc.includes('Reconstruct the Curriculum'), 'pmg-pa-training prompt must strictly retain all existing training modules additively without wiping prior modules');
   });
 
+  await testAsync('Invoice Expiry Extraction (v76): deterministic lot pairing across page breaks, no cascading shift on lot-less items, qty 0 preserved & dropped', async () => {
+    const expSrc = fs.readFileSync(path.join(ROOT, 'js', 'expiry.js'), 'utf8');
+    assert(!expSrc.includes('autoRepairPageBreakShiftsOnRawItems'), 'Blind batch-shift heuristic must be removed');
+    assert(!/Math\.max\(1, parseFloat\(it\.quantity\)/.test(expSrc), 'Quantity 0 must never be coerced to 1');
+    const m = expSrc.match(/function pairInvoiceRowsToItems[\s\S]*?\nwindow\.pairInvoiceRowsToItems/);
+    assert(m, 'pairInvoiceRowsToItems must exist');
+    const win = {};
+    const pairFn = new Function('window', m[0] + '\nreturn pairInvoiceRowsToItems;')(win);
+    const pair = pairFn;
+    const I = (p, n, d, q) => ({ type: 'item', page: p, lineNo: n, itemCode: String(n), itemDescription: d, quantity: q });
+    const L = (p, b, e) => ({ type: 'lot', page: p, batchNumber: b, expiryDate: e });
+    // Bug 1: orphan lot at top of page 2 belongs to last item of page 1
+    const r1 = pair([I(1, 35, 'TERRACOOL', 3), L(1, '20260620', '19/06/2029'), I(1, 36, 'WOUND CLEANSING', 1),
+      L(2, '0220826M', '31/08/2028'), I(2, 37, 'MIXVALLEY', 1), L(2, '25L15A', '15/05/2028'), I(2, 38, 'MR THROAT', 10), L(2, 'PJ2601', '17/03/2028')]);
+    const by = (rows, d) => rows.find(x => x.itemDescription === d);
+    assert.strictEqual(by(r1, 'WOUND CLEANSING').batchNumber, '0220826M');
+    assert.strictEqual(by(r1, 'MIXVALLEY').batchNumber, '25L15A');
+    assert.strictEqual(by(r1, 'MR THROAT').batchNumber, 'PJ2601');
+    // Bug 2: lot-less VICTORIA must not steal or shift
+    const r2 = pair([I(1, 55, 'VICTORIA V5001-TR (3.00)', 1), I(1, 56, 'NEOFLEX', 7), L(1, 'XG0014', '29/12/2027'),
+      I(1, 57, 'ORT LEMON', 6), L(1, '26JH00403', '28/06/2028'), I(1, 58, 'TYREPS', 14), L(1, 'M003C26D', '08/04/2028')]);
+    assert.strictEqual(by(r2, 'VICTORIA V5001-TR (3.00)').batchNumber, '');
+    assert.strictEqual(by(r2, 'VICTORIA V5001-TR (3.00)').expiryDate, '');
+    assert.strictEqual(by(r2, 'NEOFLEX').batchNumber, 'XG0014');
+    assert.strictEqual(by(r2, 'ORT LEMON').batchNumber, '26JH00403');
+    assert.strictEqual(by(r2, 'TYREPS').batchNumber, 'M003C26D');
+    // Bug 3: qty 0 preserved
+    const r3 = pair([I(1, 1, 'PANADOL', 0), I(1, 2, 'POLIDENT', '6')]);
+    assert.strictEqual(r3[0].quantityKnown, true);
+    assert.strictEqual(r3[0].quantityNum, 0);
+    assert.strictEqual(r3[1].quantityNum, 6);
+    // Lot before any item is ignored; 2nd lot makes extra row without shifting
+    const r4 = pair([L(1, 'ORPHAN', '01/01/2030'), I(1, 1, 'A', 2), L(1, 'B1', '01/01/2029'), L(1, 'B2', '01/02/2029'), I(1, 2, 'C', 1), L(1, 'C1', '01/03/2029')]);
+    assert.strictEqual(r4.length, 3);
+    assert.strictEqual(by(r4, 'C').batchNumber, 'C1');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();
