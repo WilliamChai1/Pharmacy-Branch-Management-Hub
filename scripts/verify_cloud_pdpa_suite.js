@@ -3910,6 +3910,162 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(by(r4, 'C').batchNumber, 'C1');
   });
 
+  await testAsync('Patient Profile Clinical Note Progression & Follow-Up Timeline (v77): immediate top banner, full chronological timeline, standalone notes, OneDrive merge union & PDPA guard', async () => {
+    const patientHtml = fs.readFileSync(path.join(ROOT, 'patient', 'index.html'), 'utf8');
+    assert(patientHtml.includes('id="profProgressionQuickCard"'), 'patient/index.html must include top #profProgressionQuickCard inside profile modal');
+    assert(patientHtml.includes('id="profTabBtn_progression"') && patientHtml.includes('id="profTabView_progression"'), 'patient/index.html must include dedicated Clinical Note Progression tab');
+    assert(patientHtml.includes('id="profQuickProgressNoteForm"'), 'patient/index.html must include inline Add Follow-Up / Progress Note form');
+
+    const domMap = new Map();
+    const mkEl = (id) => {
+      const classes = new Set();
+      return {
+        id,
+        value: '',
+        innerHTML: '',
+        textContent: '',
+        className: '',
+        classList: {
+          add: (...c) => c.forEach(x => classes.add(x)),
+          remove: (...c) => c.forEach(x => classes.delete(x)),
+          contains: (x) => classes.has(x)
+        },
+        focus: () => {},
+        scrollIntoView: () => {}
+      };
+    };
+    [
+      'profProgressionQuickCard', 'profEncountersList', 'profProgressionTimeline',
+      'profQuickProgressNoteForm', 'profQuickProgressNoteFormTitle', 'profProgressNoteEditId',
+      'profProgressNoteDate', 'profProgressNoteCategory', 'profProgressNoteAuthor',
+      'profProgressNoteText', 'profProgressNoteNextAction', 'profProgressionSearch',
+      'profProgressionSortBtn', 'profProgFilter_all', 'profProgFilter_consult', 'profProgFilter_followup',
+      'profTabBtn_encounters', 'profTabView_encounters', 'profTabBtn_progression', 'profTabView_progression',
+      'encPastRecordsPanel', 'profTrendsBody'
+    ].forEach(id => domMap.set(id, mkEl(id)));
+
+    const sb = createBrowserSandbox();
+    sb.ctx.document.getElementById = (id) => domMap.get(id) || null;
+    sb.ctx.window.document = sb.ctx.document;
+    sb.ctx.getSession = () => ({ displayName: 'William Chai', role: 'AM', branch: 'Kota Sentosa' });
+    sb.ctx.window.getSession = sb.ctx.getSession;
+    sb.ctx.getPatientDocuments = async () => [];
+    sb.ctx.window.getPatientDocuments = sb.ctx.getPatientDocuments;
+    sb.ctx.showPmgToast = () => {};
+    sb.ctx.window.showPmgToast = () => {};
+    let oneDriveSaves = 0;
+    sb.ctx.window.pmgOneDriveSync = { saveToOneDrive: async () => { oneDriveSaves++; return { success: true }; } };
+
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'data.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'patient.js'), 'utf8'), sb.ctx);
+
+    const kho = {
+      id: 'PT-KHO-77',
+      name: 'Kho Gek Choo',
+      gender: 'Male',
+      age: 67,
+      ic: '590930-13-5474',
+      phone: '0123456789',
+      branch: 'Kota Sentosa',
+      encounters: [
+        {
+          id: 'ENC-KHO-2',
+          date: '2026-12-01',
+          recordedBy: 'William Chai',
+          chiefComplaint: 'come to follow up',
+          hpi: 'BP stable at home, requested 1 month refill',
+          preDiagnostic: 'Stage 1 HTN controlled on 2 agents',
+          vitals: { bpSys: 132, bpDia: 68, pulse: 61 },
+          lipidPanel: { tc: 4.42, tg: 0.82, hdl: 1.89, ldl: 2.17 },
+          glycemicHeme: { glucose: 4.9, glucoseType: 'Fasting' },
+          planMedications: 'T. Astatin 10mg ON x 1 month\nT. Amlibon 10mg OM x 1 month\nT. Zylovaa 50mg OM x 1 month',
+          planSupplements: 'suggest systoright but reject and ask for next month',
+          planCounselling: 'Continue low salt diet & home BP log',
+          referral: '1 month BP and lipidscan',
+          tcaReminders: [{ date: '2027-01-01', purpose: '1-Month BP & Lipidscan', type: 'clinical' }]
+        },
+        {
+          id: 'ENC-KHO-1',
+          date: '2026-11-01',
+          recordedBy: 'William Chai',
+          chiefComplaint: 'Initial HTN & Lipid review',
+          hpi: 'Baseline lipid & BP check',
+          vitals: { bpSys: 142, bpDia: 86, pulse: 68 },
+          planMedications: 'T. Astatin 10mg ON x 1 month',
+          referral: 'Review in 1 month'
+        }
+      ],
+      progressNotes: [
+        {
+          id: 'PROG-EXISTING-1',
+          date: '2026-11-15',
+          category: 'WhatsApp / Phone Follow-Up',
+          recordedBy: 'William Chai',
+          note: 'Checked via WhatsApp — no dizziness on Amlibon 10mg',
+          nextAction: 'Re-offer Systoright at Dec visit',
+          createdAt: '2026-11-15T09:00:00Z'
+        }
+      ]
+    };
+
+    sb.ctx.__kho = kho;
+    vm.runInContext('patientsData = [__kho]; viewingPatientId = "PT-KHO-77";', sb.ctx);
+
+    // 1. Chronological progression merges encounters + standalone follow-up notes
+    const descEntries = sb.ctx.window.buildPatientClinicalProgressionEntries(kho, 'desc');
+    const ascEntries = sb.ctx.window.buildPatientClinicalProgressionEntries(kho, 'asc');
+    assert.strictEqual(descEntries.length, 3, 'Progression must combine 2 encounters + 1 follow-up note');
+    assert.deepStrictEqual(Array.from(descEntries.map(e => e.date)), ['2026-12-01', '2026-11-15', '2026-11-01'], 'Newest-first order must interleave consultations and follow-up notes');
+    assert.deepStrictEqual(Array.from(ascEntries.map(e => e.date)), ['2026-11-01', '2026-11-15', '2026-12-01'], 'Oldest-first order must show true clinical progression');
+
+    // 2. Opening profile (Tab 1) renders top Clinical Note Progression Quick Card immediately
+    await sb.ctx.renderProfileEncounters(kho);
+    const quickHtml = domMap.get('profProgressionQuickCard').innerHTML;
+    assert(quickHtml.includes('Clinical Note Progression'), 'Top progression summary card must render on profile open');
+    assert(quickHtml.includes('suggest systoright but reject and ask for next month'), 'Quick progression card must show previous supplement/follow-up pitch note');
+    assert(quickHtml.includes('1 month BP and lipidscan'), 'Quick progression card must show previous referral/follow-up plan');
+    assert(quickHtml.includes('no dizziness on Amlibon 10mg'), 'Quick progression card must include standalone follow-up notes');
+    assert(domMap.get('profEncountersList').innerHTML.includes('2027-01-01'), 'Encounter card must display Next TCA reminder date');
+
+    // 3. Adding a new follow-up progress note saves locally & triggers OneDrive sync
+    domMap.get('profProgressNoteDate').value = '2026-12-08';
+    domMap.get('profProgressNoteCategory').value = 'Walk-in Refill Check';
+    domMap.get('profProgressNoteAuthor').value = 'William Chai';
+    domMap.get('profProgressNoteText').value = 'Patient walked in early; agreed to try Systoright 1 box today.';
+    domMap.get('profProgressNoteNextAction').value = 'Check BP & lipidscan on 2027-01-01';
+    const savedOk = sb.ctx.window.savePatientProgressNote();
+    assert.strictEqual(savedOk, true, 'savePatientProgressNote must succeed');
+    assert.strictEqual(kho.progressNotes.length, 2, 'New progress note must be stored on patient.progressNotes');
+    assert(oneDriveSaves >= 1, 'Saving a progress note must trigger immediate Company OneDrive sync');
+    assert(domMap.get('profProgressionTimeline').innerHTML.includes('agreed to try Systoright 1 box today'), 'Full timeline must render newly saved follow-up note');
+
+    // 4. Consult & POCT modal past-records panel shows previous follow-up notes
+    sb.ctx.renderEncounterPastRecords('PT-KHO-77');
+    const pastHtml = domMap.get('encPastRecordsPanel').innerHTML;
+    assert(pastHtml.includes('Previous Follow-Up &amp; Clinical Notes') && pastHtml.includes('suggest systoright') && pastHtml.includes('agreed to try Systoright'), 'Consult & POCT past records panel must display previous follow-up & progress notes');
+
+    // 5. POCT Trends table includes Clinical / Follow-Up Note column
+    sb.ctx.renderProfileTrends(kho);
+    assert(domMap.get('profTrendsBody').innerHTML.includes('1 month BP and lipidscan'), 'POCT Trends table must display clinical/follow-up notes');
+
+    // 6. Multi-PC mergePatientRecords preserves progressNotes from both PCs
+    const pc1Copy = JSON.parse(JSON.stringify(kho));
+    const pc2Copy = JSON.parse(JSON.stringify(kho));
+    pc2Copy.progressNotes = [{ id: 'PROG-PC2-ONLY', date: '2026-12-09', category: 'Follow-Up Note', recordedBy: 'Staff PC2', note: 'Called to confirm refill stock', createdAt: '2026-12-09T10:00:00Z' }];
+    const mergedPt = sb.ctx.mergeTwoPatientRecords(pc1Copy, pc2Copy);
+    assert.strictEqual(mergedPt.progressNotes.length, 3, 'mergeTwoPatientRecords must union progressNotes across PC1 and PC2 without clobbering');
+
+    // 7. Strict PDPA Guard: progressNotes MUST NEVER leak to Google Cloud
+    const sanitized = sb.ctx.window.sanitizePayloadForGoogleCloud({
+      action: 'syncBooking',
+      patientName: 'Kho Gek Choo',
+      progressNotes: kho.progressNotes,
+      encounters: kho.encounters
+    });
+    assert.strictEqual(sanitized.progressNotes, undefined, 'PDPA Guard MUST strictly strip progressNotes before any Google Cloud call');
+    assert.strictEqual(sanitized.encounters, undefined, 'PDPA Guard MUST strictly strip encounters before any Google Cloud call');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

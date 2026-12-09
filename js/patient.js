@@ -80,7 +80,7 @@ const PMG_PDPA_FORBIDDEN_CLOUD_FIELDS = new Set([
   'preDiagnostic', 'planMedications', 'planSupplements', 'planCounselling',
   'referral', 'specialtyScans', 'customTests', 'ic', 'patientIc',
   'clinicalNotes', 'chiefComplaint', 'soapNotes', 'poctData',
-  'hsiScore', 'hsiTier', 'hsiRisk'
+  'hsiScore', 'hsiTier', 'hsiRisk', 'progressNotes'
 ]);
 
 function sanitizePayloadForGoogleCloud(payload) {
@@ -1211,6 +1211,30 @@ function mergeTwoPatientRecords(primary, secondary) {
   (other.encounters || []).forEach((e, idx) => upsertEnc(e, idx));
   (merged.encounters || []).forEach((e, idx) => upsertEnc(e, idx));
   merged.encounters = Array.from(encMap.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+  // Progress / Follow-up Notes (union by ID; keep newer edited version if same ID)
+  const progMap = new Map();
+  const upsertProg = (n, fallbackIdx) => {
+    if (!n) return;
+    const k = n.id || `${n.date || ''}_${n.recordedBy || ''}_${(n.note || '').slice(0, 24) || fallbackIdx}`;
+    if (!progMap.has(k)) {
+      progMap.set(k, { ...n });
+    } else {
+      const existing = progMap.get(k);
+      const tA = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+      const tB = new Date(n.updatedAt || n.createdAt || 0).getTime();
+      progMap.set(k, tB >= tA ? { ...existing, ...n } : { ...n, ...existing });
+    }
+  };
+  (other.progressNotes || []).forEach((n, idx) => upsertProg(n, idx));
+  (merged.progressNotes || []).forEach((n, idx) => upsertProg(n, idx));
+  if (progMap.size > 0) {
+    merged.progressNotes = Array.from(progMap.values()).sort((a, b) => {
+      const dCmp = (b.date || '').localeCompare(a.date || '');
+      if (dCmp !== 0) return dCmp;
+      return (b.createdAt || '').localeCompare(a.createdAt || '');
+    });
+  }
 
   // Appointments (union by appointment ID, preserve completed/terminal statuses)
   const aptMap = new Map();
@@ -5721,6 +5745,15 @@ function renderEncounterPastRecords(patientId) {
       ? `<div class="flex flex-col gap-1 items-start">${scansHtml.join('')}</div>`
       : '<span class="text-gray-400 font-mono text-[11px]">—</span>';
 
+    const visitNoteParts = [];
+    if (enc.chiefComplaint) visitNoteParts.push(`CC: ${enc.chiefComplaint}`);
+    if (enc.hpi) visitNoteParts.push(`HPI: ${enc.hpi}`);
+    if (enc.preDiagnostic) visitNoteParts.push(`Dx: ${enc.preDiagnostic}`);
+    if (enc.planSupplements) visitNoteParts.push(`Supps: ${enc.planSupplements.replace(/\r?\n/g, ', ')}`);
+    if (enc.planCounselling) visitNoteParts.push(`Counsel: ${enc.planCounselling}`);
+    if (enc.referral) visitNoteParts.push(`F/U: ${enc.referral}`);
+    const visitNoteText = visitNoteParts.join(' · ');
+
     return `
       <tr class="border-b border-gray-100 hover:bg-indigo-50/30 transition text-xs">
         <td class="py-2.5 px-3 whitespace-nowrap">
@@ -5735,6 +5768,7 @@ function renderEncounterPastRecords(patientId) {
         <td class="py-2.5 px-3 font-mono text-gray-700 whitespace-nowrap">${eWeight}</td>
         <td class="py-2.5 px-3 whitespace-nowrap">${scansDisplay}</td>
         <td class="py-2.5 px-3 text-[11px] text-gray-700 max-w-xs truncate" title="${escapeHtml(eMeds)}">${eMeds ? escapeHtml(eMeds.replace(/\r?\n/g, ', ')) : '<span class="text-gray-400 italic">None</span>'}</td>
+        <td class="py-2.5 px-3 text-[11px] text-amber-950 max-w-[220px]" title="${escapeHtml(visitNoteText)}"><div class="line-clamp-3 leading-snug">${visitNoteText ? escapeHtml(visitNoteText) : '<span class="text-gray-400 italic">—</span>'}</div></td>
         <td class="py-2.5 px-3 text-right whitespace-nowrap">
           ${eMeds ? `
             <button type="button" onclick="copyPreviousMedsToCurrentPlan(decodeURIComponent('${encodedMeds}'))" class="px-2 py-1 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded text-[11px] font-bold transition flex items-center gap-1 inline-flex shadow-xs" title="Copy this visit's medications to current plan">
@@ -5758,6 +5792,40 @@ function renderEncounterPastRecords(patientId) {
       cvdSummaryHtml = `<div class="text-[10px] text-gray-700 font-semibold mt-1 flex items-center gap-1"><i class="fa-solid fa-heart-pulse text-[9px] text-rose-500"></i> ${parts.join(' · ')}</div>`;
     }
   }
+
+  // Previous Clinical & Follow-Up Notes (Latest SOAP follow-up notes + recent standalone progress notes)
+  const latestNoteChips = [];
+  if (latest.hpi) latestNoteChips.push(`<div><b class="text-blue-900">HPI:</b> ${escapeHtml(latest.hpi)}</div>`);
+  if (latest.preDiagnostic) latestNoteChips.push(`<div><b class="text-amber-900">Clinical Impression:</b> ${escapeHtml(latest.preDiagnostic)}</div>`);
+  if (latest.planSupplements) latestNoteChips.push(`<div><b class="text-emerald-900">Supplements / Pitch:</b> ${escapeHtml(latest.planSupplements.replace(/\r?\n/g, ' · '))}</div>`);
+  if (latest.planCounselling) latestNoteChips.push(`<div><b class="text-indigo-900">Counselling:</b> ${escapeHtml(latest.planCounselling)}</div>`);
+  if (latest.referral) latestNoteChips.push(`<div><b class="text-rose-900">Follow-Up / Referral Plan:</b> ${escapeHtml(latest.referral)}</div>`);
+  const recentStandaloneNotes = Array.isArray(p.progressNotes) ? p.progressNotes.slice(0, 3) : [];
+  const hasPrevNotesSection = latestNoteChips.length > 0 || recentStandaloneNotes.length > 0;
+  const prevNotesProgressionHtml = hasPrevNotesSection ? `
+      <div class="bg-amber-50/70 rounded-xl border border-amber-200 p-3 space-y-2 shadow-2xs">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <span class="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
+            <i class="fa-solid fa-timeline text-amber-700"></i> Previous Follow-Up &amp; Clinical Notes (${latest.date})
+          </span>
+          <span class="text-[10px] font-bold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-full">Reference for Today's Follow-Up</span>
+        </div>
+        ${latestNoteChips.length ? `<div class="text-xs text-gray-800 space-y-1 leading-relaxed">${latestNoteChips.join('')}</div>` : ''}
+        ${recentStandaloneNotes.length ? `
+          <div class="pt-1.5 border-t border-amber-200/70 space-y-1">
+            <div class="text-[10px] font-extrabold text-amber-900 uppercase tracking-wider">Recent Progress / Follow-Up Notes:</div>
+            ${recentStandaloneNotes.map(n => `
+              <div class="text-xs bg-white/90 border border-amber-200/80 rounded-lg px-2.5 py-1.5">
+                <span class="font-bold text-gray-900">${escapeHtml(n.date || '—')}</span>
+                <span class="text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded ml-1">${escapeHtml(n.category || 'Follow-Up Note')}</span>
+                <span class="text-gray-700 ml-1">${escapeHtml(n.note || '')}</span>
+                ${n.nextAction ? `<div class="text-[11px] text-rose-800 font-semibold mt-0.5">→ Next Action: ${escapeHtml(n.nextAction)}</div>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+      </div>
+  ` : '';
 
   container.innerHTML = `
     <div class="border border-indigo-200/80 bg-gradient-to-br from-indigo-50/60 via-white to-blue-50/30 rounded-2xl p-4 space-y-3.5 shadow-xs">
@@ -5851,6 +5919,8 @@ function renderEncounterPastRecords(patientId) {
         ${medsDisplayHtml}
       </div>
 
+      ${prevNotesProgressionHtml}
+
       <!-- Collapsible Multi-Visit Historical Trend Comparison Table -->
       <div id="encPastVisitsTableContainer" class="hidden pt-2 border-t border-indigo-100 space-y-2">
         <div class="flex items-center justify-between">
@@ -5872,6 +5942,7 @@ function renderEncounterPastRecords(patientId) {
                 <th class="py-2 px-3">Weight &amp; BMI</th>
                 <th class="py-2 px-3">TEDA / Airdoc / Reports</th>
                 <th class="py-2 px-3">Prescribed Regimen</th>
+                <th class="py-2 px-3">Clinical / Follow-Up Note</th>
                 <th class="py-2 px-3 text-right">Action</th>
               </tr>
             </thead>
@@ -8351,6 +8422,13 @@ function viewPatientProfile(patientId) {
     }
   }
 
+  profileProgressionFilter = 'all';
+  profileProgressionSort = 'desc';
+  profileProgressionSearch = '';
+  const progSearchEl = document.getElementById('profProgressionSearch');
+  if (progSearchEl) progSearchEl.value = '';
+  toggleQuickProgressNoteForm(false);
+
   switchProfileTab('encounters');
   modal.classList.remove('hidden');
 
@@ -8550,7 +8628,7 @@ window.clearOverdueRecord = clearOverdueRecord;
 
 function switchProfileTab(tab) {
   activeProfileTab = tab;
-  ['encounters', 'trends', 'meds', 'docs', 'apts'].forEach(t => {
+  ['encounters', 'progression', 'trends', 'meds', 'docs', 'apts'].forEach(t => {
     const btn = document.getElementById(`profTabBtn_${t}`);
     const view = document.getElementById(`profTabView_${t}`);
     if (btn) {
@@ -8572,6 +8650,7 @@ function switchProfileTab(tab) {
   if (!p) return;
 
   if (tab === 'encounters') renderProfileEncounters(p);
+  else if (tab === 'progression') renderProfileProgression(p);
   else if (tab === 'trends') renderProfileTrends(p);
   else if (tab === 'meds') renderProfileMeds(p);
   else if (tab === 'docs') renderProfileDocs(p);
@@ -8939,8 +9018,537 @@ function sendEncounterWa(patientId, encId, explicitLang = null) {
   openUniversalWhatsApp(p.phone, summary);
 }
 
+// ─── CLINICAL NOTE PROGRESSION & FOLLOW-UP TIMELINE (LOCAL / ONEDRIVE ONLY — PDPA) ──
+let profileProgressionFilter = 'all'; // 'all' | 'consult' | 'followup'
+let profileProgressionSort = 'desc';  // 'desc' (Newest First) | 'asc' (Oldest First)
+let profileProgressionSearch = '';
+
+function buildPatientClinicalProgressionEntries(p, sortOrder = 'desc') {
+  if (!p) return [];
+  const entries = [];
+
+  (Array.isArray(p.encounters) ? p.encounters : []).forEach((enc, idx) => {
+    if (!enc) return;
+    const v = enc.vitals || {};
+    const l = enc.lipidPanel || {};
+    const g = enc.glycemicHeme || {};
+    const k = enc.kidneyPanel || {};
+    const vitalsSummary = [];
+    if (v.bpSys && v.bpDia) vitalsSummary.push(`BP ${v.bpSys}/${v.bpDia}`);
+    if (v.pulse) vitalsSummary.push(`PR ${v.pulse}`);
+    if (g.glucose) vitalsSummary.push(`Glu ${g.glucose}${g.glucoseType ? ' (' + g.glucoseType + ')' : ''}`);
+    if (g.hba1c) vitalsSummary.push(`HbA1c ${g.hba1c}%`);
+    if (l.tc) vitalsSummary.push(`TC ${l.tc}`);
+    if (l.ldl) vitalsSummary.push(`LDL ${l.ldl}`);
+    if (k.ua) vitalsSummary.push(`UA ${k.ua}`);
+    if (v.weight) vitalsSummary.push(`Wt ${v.weight}kg`);
+
+    const tcaList = [];
+    if (Array.isArray(enc.tcaReminders) && enc.tcaReminders.length) {
+      enc.tcaReminders.forEach(r => {
+        if (r && r.date) tcaList.push(`${r.date}${r.purpose ? ' · ' + r.purpose : ''}`);
+      });
+    } else if (enc.nextTcaDate) {
+      tcaList.push(`${enc.nextTcaDate}${enc.nextTcaPurpose ? ' · ' + enc.nextTcaPurpose : ''}`);
+    }
+
+    entries.push({
+      kind: 'consult',
+      id: enc.id || `enc_${idx}`,
+      date: enc.date || '',
+      createdAt: enc.lastUpdatedAt || enc.date || '',
+      author: enc.recordedBy || 'Pharmacist',
+      category: 'Clinical Consult (SOAP)',
+      chiefComplaint: (enc.chiefComplaint || '').trim(),
+      hpi: (enc.hpi || '').trim(),
+      preDiagnostic: (enc.preDiagnostic || '').trim(),
+      medications: (enc.planMedications || '').trim(),
+      supplements: (enc.planSupplements || '').trim(),
+      counselling: (enc.planCounselling || '').trim(),
+      referral: (enc.referral || '').trim(),
+      tcaList,
+      vitalsSummary
+    });
+  });
+
+  (Array.isArray(p.progressNotes) ? p.progressNotes : []).forEach((n, idx) => {
+    if (!n) return;
+    entries.push({
+      kind: 'followup',
+      id: n.id || `prog_${idx}`,
+      date: n.date || '',
+      createdAt: n.updatedAt || n.createdAt || n.date || '',
+      author: n.recordedBy || 'Pharmacist',
+      category: n.category || 'Follow-Up Note',
+      note: (n.note || '').trim(),
+      nextAction: (n.nextAction || '').trim()
+    });
+  });
+
+  entries.sort((a, b) => {
+    const dCmp = (a.date || '').localeCompare(b.date || '');
+    const tCmp = dCmp !== 0 ? dCmp : (a.createdAt || '').localeCompare(b.createdAt || '');
+    return sortOrder === 'asc' ? tCmp : -tCmp;
+  });
+
+  return entries;
+}
+window.buildPatientClinicalProgressionEntries = buildPatientClinicalProgressionEntries;
+
+function renderProfileProgressionQuickCard(p) {
+  const host = document.getElementById('profProgressionQuickCard');
+  if (!host) return;
+  const entries = buildPatientClinicalProgressionEntries(p, 'desc');
+
+  if (!entries.length) {
+    host.innerHTML = `
+      <div class="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div class="flex items-start gap-2.5">
+          <span class="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+            <i class="fa-solid fa-timeline"></i>
+          </span>
+          <div>
+            <p class="text-sm font-extrabold text-indigo-950">Clinical Note Progression &amp; Follow-Up Notes</p>
+            <p class="text-xs text-indigo-800/80 mt-0.5">No clinical or follow-up notes logged yet. Record a consultation or add a quick follow-up progress note to start tracking progression.</p>
+          </div>
+        </div>
+        <button type="button" onclick="openAddProgressNoteFromProfile()" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-extrabold transition shadow-xs whitespace-nowrap flex items-center gap-1.5 cursor-pointer">
+          <i class="fa-solid fa-plus"></i> Add Follow-Up Note
+        </button>
+      </div>
+    `;
+    return;
+  }
+
+  const previewItems = entries.slice(0, 5);
+  host.innerHTML = `
+    <div class="bg-gradient-to-br from-indigo-50/80 via-white to-teal-50/50 border-2 border-indigo-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
+      <div class="flex items-center justify-between flex-wrap gap-2 pb-2.5 border-b border-indigo-100">
+        <div class="flex items-center gap-2.5">
+          <span class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-sm shadow-xs shrink-0">
+            <i class="fa-solid fa-timeline"></i>
+          </span>
+          <div>
+            <h4 class="text-sm sm:text-base font-extrabold text-indigo-950 flex items-center gap-2 flex-wrap">
+              <span>Clinical Note Progression</span>
+              <span class="text-[11px] bg-indigo-100 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded-full font-bold">${entries.length} Note${entries.length > 1 ? 's' : ''}</span>
+            </h4>
+            <p class="text-[11px] text-gray-600">Quick reference to previous follow-up notes, supplement pitches, counselling &amp; next review plans (newest first)</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 flex-wrap">
+          <button type="button" onclick="openAddProgressNoteFromProfile()" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-extrabold transition shadow-xs flex items-center gap-1.5 cursor-pointer">
+            <i class="fa-solid fa-plus"></i> Add Follow-Up Note
+          </button>
+          <button type="button" onclick="switchProfileTab('progression')" class="px-3 py-1.5 bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-300 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer">
+            <i class="fa-solid fa-expand text-[11px]"></i> Full Timeline (${entries.length})
+          </button>
+        </div>
+      </div>
+
+      <div class="relative pl-4 border-l-2 border-indigo-200 space-y-2.5 max-h-72 overflow-y-auto pr-1">
+        ${previewItems.map((entry, idx) => {
+          const isConsult = entry.kind === 'consult';
+          const dotColor = isConsult ? 'bg-blue-600' : 'bg-teal-600';
+          const badgeCls = isConsult
+            ? 'bg-blue-50 text-blue-800 border-blue-200'
+            : 'bg-teal-50 text-teal-800 border-teal-200';
+
+          let linesHtml = '';
+          if (isConsult) {
+            const parts = [];
+            if (entry.chiefComplaint || entry.hpi) {
+              parts.push(`<div><span class="font-bold text-blue-900">CC/HPI:</span> ${escHtml(entry.chiefComplaint || '')}${entry.chiefComplaint && entry.hpi ? ' — ' : ''}<span class="text-gray-700">${escHtml(entry.hpi || '')}</span></div>`);
+            }
+            if (entry.preDiagnostic) {
+              parts.push(`<div><span class="font-bold text-amber-900">Impression:</span> ${escHtml(entry.preDiagnostic)}</div>`);
+            }
+            if (entry.supplements) {
+              parts.push(`<div><span class="font-bold text-emerald-800">🌿 Supplements / Note:</span> ${escHtml(entry.supplements.replace(/\r?\n/g, ' · '))}</div>`);
+            }
+            if (entry.counselling) {
+              parts.push(`<div><span class="font-bold text-indigo-900">🗣️ Counselling:</span> ${escHtml(entry.counselling)}</div>`);
+            }
+            if (entry.referral) {
+              parts.push(`<div><span class="font-bold text-rose-800">🚨 Follow-Up Plan:</span> ${escHtml(entry.referral)}</div>`);
+            }
+            if (entry.tcaList && entry.tcaList.length) {
+              parts.push(`<div><span class="font-bold text-purple-800">📅 Next TCA:</span> ${escHtml(entry.tcaList.join(' | '))}</div>`);
+            }
+            if (!parts.length && entry.medications) {
+              parts.push(`<div><span class="font-bold text-gray-800">💊 Meds:</span> ${escHtml(entry.medications.replace(/\r?\n/g, ', '))}</div>`);
+            }
+            linesHtml = parts.join('') || '<div class="italic text-gray-400">Routine POCT / consultation recorded</div>';
+          } else {
+            linesHtml = `
+              <div class="text-gray-900 font-medium whitespace-pre-line">${escHtml(entry.note)}</div>
+              ${entry.nextAction ? `<div class="text-rose-800 font-bold mt-0.5">→ Next Action: ${escHtml(entry.nextAction)}</div>` : ''}
+            `;
+          }
+
+          return `
+            <div class="relative bg-white border ${idx === 0 ? 'border-indigo-300 shadow-xs' : 'border-gray-200'} rounded-xl p-3 text-xs">
+              <span class="w-2.5 h-2.5 rounded-full ${dotColor} ring-4 ring-white absolute -left-[22px] top-3.5"></span>
+              <div class="flex items-center justify-between flex-wrap gap-1.5 mb-1">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="font-black text-gray-900">${escHtml(entry.date || '—')}</span>
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ${badgeCls}">${escHtml(entry.category)}</span>
+                  <span class="text-[11px] text-gray-500 font-medium">by ${escHtml(entry.author)}</span>
+                  ${idx === 0 ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-extrabold">Latest</span>' : ''}
+                </div>
+                ${isConsult ? `
+                  <button type="button" onclick="jumpToEncounterCard('${escHtml(entry.id)}')" class="text-[11px] text-blue-700 hover:underline font-bold cursor-pointer">View SOAP ↓</button>
+                ` : `
+                  <button type="button" onclick="switchProfileTab('progression')" class="text-[11px] text-teal-700 hover:underline font-bold cursor-pointer">Manage →</button>
+                `}
+              </div>
+              ${isConsult && entry.vitalsSummary.length ? `
+                <div class="flex flex-wrap gap-1 mb-1.5">
+                  ${entry.vitalsSummary.slice(0, 6).map(vs => `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px] font-bold">${escHtml(vs)}</span>`).join('')}
+                </div>
+              ` : ''}
+              <div class="space-y-0.5 leading-relaxed">${linesHtml}</div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+      ${entries.length > 5 ? `
+        <div class="text-center pt-1">
+          <button type="button" onclick="switchProfileTab('progression')" class="text-xs font-extrabold text-indigo-700 hover:text-indigo-900 hover:underline cursor-pointer">
+            Show all ${entries.length} clinical &amp; follow-up notes in full progression timeline →
+          </button>
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
+function renderProfileProgression(p) {
+  const container = document.getElementById('profProgressionTimeline');
+  if (!container || !p) return;
+
+  // Sync filter buttons & sort button visual state
+  ['all', 'consult', 'followup'].forEach(f => {
+    const b = document.getElementById(`profProgFilter_${f}`);
+    if (!b) return;
+    if (f === profileProgressionFilter) {
+      b.className = 'px-3 py-1 rounded-lg text-xs font-bold bg-indigo-600 text-white transition cursor-pointer';
+    } else {
+      b.className = 'px-3 py-1 rounded-lg text-xs font-bold bg-white text-gray-600 border border-gray-200 hover:bg-gray-100 transition cursor-pointer';
+    }
+  });
+  const sortBtn = document.getElementById('profProgressionSortBtn');
+  if (sortBtn) {
+    sortBtn.innerHTML = profileProgressionSort === 'desc'
+      ? '<i class="fa-solid fa-arrow-down-wide-short"></i> Newest First'
+      : '<i class="fa-solid fa-arrow-up-short-wide"></i> Oldest First (Progression)';
+  }
+
+  let entries = buildPatientClinicalProgressionEntries(p, profileProgressionSort);
+  if (profileProgressionFilter !== 'all') {
+    entries = entries.filter(e => e.kind === profileProgressionFilter);
+  }
+  const q = (profileProgressionSearch || '').trim().toLowerCase();
+  if (q) {
+    entries = entries.filter(e => {
+      const hay = [
+        e.date, e.author, e.category, e.chiefComplaint, e.hpi, e.preDiagnostic,
+        e.medications, e.supplements, e.counselling, e.referral, e.note, e.nextAction,
+        ...(e.tcaList || []), ...(e.vitalsSummary || [])
+      ].filter(Boolean).join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  if (!entries.length) {
+    container.innerHTML = `
+      <div class="text-center py-10 bg-gray-50 border border-dashed border-gray-300 rounded-2xl text-gray-500 text-sm">
+        <i class="fa-solid fa-timeline text-3xl text-gray-300 mb-2 block"></i>
+        ${q || profileProgressionFilter !== 'all'
+          ? 'No clinical or follow-up notes match the current filter.'
+          : 'No clinical notes recorded yet. Click <b>"+ Add Follow-Up / Progress Note"</b> above or record a consultation.'}
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = `
+    <div class="relative pl-6 border-l-2 border-indigo-200 space-y-4">
+      ${entries.map((entry, idx) => {
+        const isConsult = entry.kind === 'consult';
+        const visitNum = profileProgressionSort === 'asc' ? (idx + 1) : (entries.length - idx);
+        const dotCls = isConsult ? 'bg-blue-600' : 'bg-teal-600';
+        const cardBorder = isConsult ? 'border-blue-200 hover:border-blue-400' : 'border-teal-200 hover:border-teal-400';
+        const pillCls = isConsult ? 'bg-blue-50 text-blue-800 border-blue-200' : 'bg-teal-50 text-teal-800 border-teal-200';
+
+        return `
+          <div class="relative bg-white border-2 ${cardBorder} rounded-2xl p-4 sm:p-5 shadow-xs transition">
+            <span class="w-4 h-4 rounded-full ${dotCls} ring-4 ring-white absolute -left-[33px] top-5 flex items-center justify-center text-[8px] text-white font-black">${visitNum}</span>
+
+            <div class="flex items-start justify-between flex-wrap gap-2 pb-2.5 mb-3 border-b border-gray-100">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-sm sm:text-base font-black text-gray-900">${escHtml(entry.date || '—')}</span>
+                <span class="px-2.5 py-0.5 rounded-full text-xs font-bold border ${pillCls}">
+                  <i class="fa-solid ${isConsult ? 'fa-notes-medical' : 'fa-clipboard-check'} mr-1"></i>${escHtml(entry.category)}
+                </span>
+                <span class="text-xs text-gray-500 font-semibold">by ${escHtml(entry.author)}</span>
+              </div>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                ${isConsult ? `
+                  <button type="button" onclick="jumpToEncounterCard('${escHtml(entry.id)}')" class="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-lg text-xs font-bold transition cursor-pointer">
+                    <i class="fa-solid fa-eye mr-1"></i> Full SOAP
+                  </button>
+                  <button type="button" onclick="editEncounterRecord('${escHtml(p.id)}', '${escHtml(entry.id)}')" class="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-xs font-bold transition cursor-pointer">
+                    <i class="fa-solid fa-pen-to-square mr-1"></i> Edit
+                  </button>
+                ` : `
+                  <button type="button" onclick="editPatientProgressNote('${escHtml(p.id)}', '${escHtml(entry.id)}')" class="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-xs font-bold transition cursor-pointer">
+                    <i class="fa-solid fa-pen-to-square mr-1"></i> Edit
+                  </button>
+                  <button type="button" onclick="deletePatientProgressNote('${escHtml(p.id)}', '${escHtml(entry.id)}')" class="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-bold transition cursor-pointer">
+                    <i class="fa-solid fa-trash-can"></i>
+                  </button>
+                `}
+              </div>
+            </div>
+
+            ${isConsult ? `
+              ${entry.vitalsSummary.length ? `
+                <div class="flex flex-wrap gap-1.5 mb-3">
+                  ${entry.vitalsSummary.map(vs => `<span class="px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-800 font-mono text-xs font-bold">${escHtml(vs)}</span>`).join('')}
+                </div>
+              ` : ''}
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs sm:text-sm">
+                ${(entry.chiefComplaint || entry.hpi) ? `
+                  <div class="p-3 rounded-xl bg-blue-50/70 border border-blue-100">
+                    <div class="font-extrabold text-blue-900 text-xs mb-0.5">📌 Chief Complaint &amp; HPI</div>
+                    ${entry.chiefComplaint ? `<div class="font-semibold text-gray-900">${escHtml(entry.chiefComplaint)}</div>` : ''}
+                    ${entry.hpi ? `<div class="text-gray-700 mt-1 whitespace-pre-line">${escHtml(entry.hpi)}</div>` : ''}
+                  </div>
+                ` : ''}
+                ${entry.preDiagnostic ? `
+                  <div class="p-3 rounded-xl bg-amber-50/70 border border-amber-200/80">
+                    <div class="font-extrabold text-amber-950 text-xs mb-0.5">🔍 Clinical Impression</div>
+                    <div class="text-gray-800 whitespace-pre-line">${escHtml(entry.preDiagnostic)}</div>
+                  </div>
+                ` : ''}
+                ${entry.medications ? `
+                  <div class="p-3 rounded-xl bg-gray-50 border border-gray-200">
+                    <div class="font-extrabold text-gray-900 text-xs mb-0.5">💊 Medications</div>
+                    <div class="text-gray-800 whitespace-pre-line leading-relaxed">${escHtml(entry.medications)}</div>
+                  </div>
+                ` : ''}
+                ${entry.supplements ? `
+                  <div class="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                    <div class="font-extrabold text-emerald-900 text-xs mb-0.5">🌿 Companion Supplements / Notes</div>
+                    <div class="text-emerald-950 whitespace-pre-line leading-relaxed font-medium">${escHtml(entry.supplements)}</div>
+                  </div>
+                ` : ''}
+                ${entry.counselling ? `
+                  <div class="md:col-span-2 p-3 rounded-xl bg-amber-50/50 border border-amber-200">
+                    <div class="font-extrabold text-amber-950 text-xs mb-0.5">🗣️ Counselling &amp; Lifestyle Advice</div>
+                    <div class="text-gray-800 whitespace-pre-line leading-relaxed">${escHtml(entry.counselling)}</div>
+                  </div>
+                ` : ''}
+                ${(entry.referral || (entry.tcaList && entry.tcaList.length)) ? `
+                  <div class="md:col-span-2 p-3 rounded-xl bg-rose-50/60 border border-rose-200 space-y-1">
+                    ${entry.referral ? `<div class="text-xs sm:text-sm"><span class="font-extrabold text-rose-900">🚨 Referral / Follow-Up Plan:</span> <span class="text-gray-900 font-medium">${escHtml(entry.referral)}</span></div>` : ''}
+                    ${(entry.tcaList && entry.tcaList.length) ? `<div class="text-xs"><span class="font-extrabold text-indigo-900">📅 Next TCA Reminder:</span> <span class="text-indigo-900 font-semibold">${escHtml(entry.tcaList.join(' · '))}</span></div>` : ''}
+                  </div>
+                ` : ''}
+              </div>
+            ` : `
+              <div class="space-y-2 text-xs sm:text-sm">
+                <div class="p-3.5 rounded-xl bg-teal-50/60 border border-teal-200 text-gray-900 whitespace-pre-line leading-relaxed font-medium">${escHtml(entry.note)}</div>
+                ${entry.nextAction ? `
+                  <div class="p-2.5 rounded-xl bg-rose-50/70 border border-rose-200 text-xs sm:text-sm">
+                    <span class="font-extrabold text-rose-900">🎯 Next Follow-Up Action:</span>
+                    <span class="text-gray-900 font-semibold ml-1">${escHtml(entry.nextAction)}</span>
+                  </div>
+                ` : ''}
+              </div>
+            `}
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function openAddProgressNoteFromProfile() {
+  switchProfileTab('progression');
+  toggleQuickProgressNoteForm(true);
+}
+
+function toggleQuickProgressNoteForm(show, existingNote = null) {
+  const form = document.getElementById('profQuickProgressNoteForm');
+  if (!form) return;
+  if (!show) {
+    form.classList.add('hidden');
+    const editEl = document.getElementById('profProgressNoteEditId');
+    if (editEl) editEl.value = '';
+    return;
+  }
+
+  const session = typeof getSession === 'function' ? getSession() : null;
+  const defaultAuthor = session?.displayName || localStorage.getItem('pmg_user_name') || 'Pharmacist';
+  const titleEl = document.getElementById('profQuickProgressNoteFormTitle');
+  const editIdEl = document.getElementById('profProgressNoteEditId');
+  const dateEl = document.getElementById('profProgressNoteDate');
+  const catEl = document.getElementById('profProgressNoteCategory');
+  const authEl = document.getElementById('profProgressNoteAuthor');
+  const textEl = document.getElementById('profProgressNoteText');
+  const nextEl = document.getElementById('profProgressNoteNextAction');
+
+  if (existingNote) {
+    if (titleEl) titleEl.innerHTML = '<i class="fa-solid fa-pen-to-square text-amber-600"></i> Edit Clinical Follow-Up / Progress Note';
+    if (editIdEl) editIdEl.value = existingNote.id || '';
+    if (dateEl) dateEl.value = existingNote.date || getTodayDateString(0);
+    if (catEl) catEl.value = existingNote.category || 'Follow-Up Note';
+    if (authEl) authEl.value = existingNote.recordedBy || defaultAuthor;
+    if (textEl) textEl.value = existingNote.note || '';
+    if (nextEl) nextEl.value = existingNote.nextAction || '';
+  } else {
+    if (titleEl) titleEl.innerHTML = '<i class="fa-solid fa-pen-nib text-indigo-600"></i> New Clinical Follow-Up / Progress Note';
+    if (editIdEl) editIdEl.value = '';
+    if (dateEl) dateEl.value = getTodayDateString(0);
+    if (catEl) catEl.value = 'Follow-Up Note';
+    if (authEl) authEl.value = defaultAuthor;
+    if (textEl) textEl.value = '';
+    if (nextEl) nextEl.value = '';
+  }
+
+  form.classList.remove('hidden');
+  if (textEl && typeof textEl.focus === 'function') textEl.focus();
+}
+
+function savePatientProgressNote() {
+  if (!viewingPatientId) return false;
+  const p = patientsData.find(pt => pt.id === viewingPatientId);
+  if (!p) return false;
+
+  const editId = (document.getElementById('profProgressNoteEditId')?.value || '').trim();
+  const dateVal = (document.getElementById('profProgressNoteDate')?.value || getTodayDateString(0)).trim();
+  const catVal = (document.getElementById('profProgressNoteCategory')?.value || 'Follow-Up Note').trim();
+  const authorVal = (document.getElementById('profProgressNoteAuthor')?.value || 'Pharmacist').trim();
+  const noteText = (document.getElementById('profProgressNoteText')?.value || '').trim();
+  const nextAction = (document.getElementById('profProgressNoteNextAction')?.value || '').trim();
+
+  if (!noteText) {
+    if (typeof showPmgToast === 'function') showPmgToast('⚠️ Please enter a clinical follow-up note.', 'warning');
+    else alert('Please enter a clinical follow-up note.');
+    return false;
+  }
+
+  if (!Array.isArray(p.progressNotes)) p.progressNotes = [];
+  const nowIso = new Date().toISOString();
+
+  if (editId) {
+    const existing = p.progressNotes.find(n => n.id === editId);
+    if (existing) {
+      existing.date = dateVal;
+      existing.category = catVal;
+      existing.recordedBy = authorVal;
+      existing.note = noteText;
+      existing.nextAction = nextAction;
+      existing.updatedAt = nowIso;
+    }
+  } else {
+    p.progressNotes.unshift({
+      id: 'PROG-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+      date: dateVal,
+      category: catVal,
+      recordedBy: authorVal,
+      note: noteText,
+      nextAction,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+  }
+
+  p.progressNotes.sort((a, b) => {
+    const dCmp = (b.date || '').localeCompare(a.date || '');
+    return dCmp !== 0 ? dCmp : (b.createdAt || '').localeCompare(a.createdAt || '');
+  });
+  p.updatedAt = nowIso;
+  savePatientsData({ immediateOneDrive: true });
+  toggleQuickProgressNoteForm(false);
+  renderProfileProgression(p);
+  renderProfileProgressionQuickCard(p);
+
+  if (typeof showPmgToast === 'function') {
+    showPmgToast(editId ? '✅ Follow-up progress note updated!' : '✅ Follow-up progress note saved (Local + OneDrive)!', 'success');
+  }
+  return true;
+}
+
+function editPatientProgressNote(patientId, noteId) {
+  const p = patientsData.find(pt => pt.id === patientId);
+  if (!p || !Array.isArray(p.progressNotes)) return;
+  const note = p.progressNotes.find(n => n.id === noteId);
+  if (!note) return;
+  toggleQuickProgressNoteForm(true, note);
+}
+
+function deletePatientProgressNote(patientId, noteId) {
+  const p = patientsData.find(pt => pt.id === patientId);
+  if (!p || !Array.isArray(p.progressNotes)) return;
+  if (typeof confirm === 'function' && !confirm('Delete this clinical progress note?')) return;
+  p.progressNotes = p.progressNotes.filter(n => n.id !== noteId);
+  p.updatedAt = new Date().toISOString();
+  savePatientsData({ immediateOneDrive: true });
+  renderProfileProgression(p);
+  renderProfileProgressionQuickCard(p);
+  if (typeof showPmgToast === 'function') showPmgToast('🗑️ Progress note deleted.', 'info');
+}
+
+function setProgressionFilter(filter) {
+  profileProgressionFilter = filter || 'all';
+  const p = patientsData.find(pt => pt.id === viewingPatientId);
+  if (p) renderProfileProgression(p);
+}
+
+function toggleProgressionSortOrder() {
+  profileProgressionSort = profileProgressionSort === 'desc' ? 'asc' : 'desc';
+  const p = patientsData.find(pt => pt.id === viewingPatientId);
+  if (p) renderProfileProgression(p);
+}
+
+function setProgressionSearch(val) {
+  profileProgressionSearch = val || '';
+  const p = patientsData.find(pt => pt.id === viewingPatientId);
+  if (p) renderProfileProgression(p);
+}
+
+function jumpToEncounterCard(encId) {
+  switchProfileTab('encounters');
+  setTimeout(() => {
+    const el = document.getElementById(`profEncCard_${encId}`);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      el.classList.add('ring-4', 'ring-indigo-400');
+      setTimeout(() => el.classList.remove('ring-4', 'ring-indigo-400'), 1800);
+    }
+  }, 60);
+}
+
+window.renderProfileProgression = renderProfileProgression;
+window.renderProfileProgressionQuickCard = renderProfileProgressionQuickCard;
+window.openAddProgressNoteFromProfile = openAddProgressNoteFromProfile;
+window.toggleQuickProgressNoteForm = toggleQuickProgressNoteForm;
+window.savePatientProgressNote = savePatientProgressNote;
+window.editPatientProgressNote = editPatientProgressNote;
+window.deletePatientProgressNote = deletePatientProgressNote;
+window.setProgressionFilter = setProgressionFilter;
+window.toggleProgressionSortOrder = toggleProgressionSortOrder;
+window.setProgressionSearch = setProgressionSearch;
+window.jumpToEncounterCard = jumpToEncounterCard;
+
 // Tab 1: Encounters History (SOAP & POCT) - Enlarged with In-SOAP Document Integration
 async function renderProfileEncounters(p) {
+  // Always render the quick Clinical Note Progression banner right at the top of the profile
+  renderProfileProgressionQuickCard(p);
+
   const container = document.getElementById('profEncountersList');
   if (!container) return;
 
@@ -8987,7 +9595,7 @@ async function renderProfileEncounters(p) {
     const encHsi = getEncounterHsiRisk(enc, p);
 
     return `
-      <div class="bg-white border-2 border-gray-200 rounded-3xl p-5 sm:p-7 mb-6 shadow-sm hover:border-blue-300 transition">
+      <div id="profEncCard_${escHtml(enc.id || '')}" class="bg-white border-2 border-gray-200 rounded-3xl p-5 sm:p-7 mb-6 shadow-sm hover:border-blue-300 transition">
         <div class="flex items-center justify-between border-b pb-3.5 mb-4 flex-wrap gap-2">
           <div class="flex items-center gap-2 flex-wrap">
             <span class="text-base sm:text-lg font-black text-gray-900">${enc.date}</span>
@@ -9175,19 +9783,31 @@ async function renderProfileEncounters(p) {
               <span class="font-bold text-gray-900">🚨 Referral / Follow-up:</span> <span class="font-medium">${escHtml(enc.referral)}</span>
             </div>
           ` : ''}
+          ${(() => {
+            const rems = (Array.isArray(enc.tcaReminders) && enc.tcaReminders.length)
+              ? enc.tcaReminders
+              : (enc.nextTcaDate ? [{ date: enc.nextTcaDate, purpose: enc.nextTcaPurpose || 'Follow-up' }] : []);
+            if (!rems.length) return '';
+            return `
+              <div class="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
+                <span class="font-bold text-indigo-900">📅 Next TCA / Refill:</span>
+                ${rems.map(r => `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-900 border border-indigo-200 font-bold">${escHtml(r.date || '')}${r.purpose ? ' · ' + escHtml(r.purpose) : ''}</span>`).join('')}
+              </div>
+            `;
+          })()}
         </div>
       </div>
     `;
   }).join('');
 }
 
-// Tab 2: POCT Test Trends Table
+// Tab 3: POCT Test Trends Table
 function renderProfileTrends(p) {
   const tbody = document.getElementById('profTrendsBody');
   if (!tbody) return;
 
   if (!p.encounters || !p.encounters.length) {
-    tbody.innerHTML = `<tr><td colspan="9" class="text-center py-8 text-gray-400 text-sm">No POCT records recorded yet.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10" class="text-center py-8 text-gray-400 text-sm">No POCT records recorded yet.</td></tr>`;
     return;
   }
 
@@ -9239,6 +9859,13 @@ function renderProfileTrends(p) {
 
     const uaNum = extractNumericVal(k.ua);
     const dispUa = k.ua != null ? escHtml(String(k.ua)) : null;
+
+    const noteSegments = [];
+    if (enc.chiefComplaint) noteSegments.push(`<div class="font-bold text-gray-900">${escHtml(enc.chiefComplaint)}</div>`);
+    if (enc.hpi) noteSegments.push(`<div class="text-gray-600">${escHtml(enc.hpi)}</div>`);
+    if (enc.planSupplements) noteSegments.push(`<div class="text-emerald-800 font-medium">🌿 ${escHtml(enc.planSupplements.replace(/\r?\n/g, ' · '))}</div>`);
+    if (enc.planCounselling) noteSegments.push(`<div class="text-indigo-800">🗣️ ${escHtml(enc.planCounselling)}</div>`);
+    if (enc.referral) noteSegments.push(`<div class="text-rose-800 font-semibold">🚨 ${escHtml(enc.referral)}</div>`);
 
     return `
       <tr class="border-b border-gray-100 hover:bg-gray-50 text-sm">
@@ -9300,6 +9927,9 @@ function renderProfileTrends(p) {
             const pStr = pr && pr.ascvd10 != null ? `<div class="text-indigo-700 font-semibold text-xs">PREVENT: ${pr.ascvd10}%</div>` : '';
             return (fStr || pStr) ? `<div class="space-y-0.5">${fStr}${pStr}</div>` : '<span class="text-gray-400 font-normal">—</span>';
           })()}
+        </td>
+        <td class="px-4 py-3 text-xs leading-snug max-w-[260px]">
+          ${noteSegments.length ? `<div class="space-y-0.5">${noteSegments.join('')}</div>` : '<span class="text-gray-400 font-normal">—</span>'}
         </td>
       </tr>
     `;
