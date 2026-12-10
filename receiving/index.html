@@ -45,7 +45,7 @@
         </div>
         <div class="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-extrabold">
           <span>PMG PHARMACY KOTA SENTOSA</span>
-          <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">v78</span>
+          <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">v79</span>
         </div>
         <h1 class="text-xl font-black text-slate-900 leading-tight">SSJ Stock Receiving &amp; Tally Checker</h1>
         <p class="text-xs text-slate-500 leading-relaxed">
@@ -97,7 +97,7 @@
             <div class="min-w-0">
               <div class="flex items-center gap-1.5">
                 <h1 class="text-sm font-extrabold truncate">SSJ Stock Tally</h1>
-                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">v78</span>
+                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">v79</span>
               </div>
               <p class="text-[11px] text-teal-200 font-semibold truncate">
                 <i class="fa-solid fa-user-check mr-1"></i>Checker: <span id="recActiveCheckerName">—</span>
@@ -126,7 +126,7 @@
           </div>
         </div>
 
-        <!-- Sticky Search Input -->
+        <!-- Sticky Search Input (Searches Current Open Shipment ONLY) -->
         <div class="relative">
           <i class="fa-solid fa-magnifying-glass text-slate-400 text-sm absolute left-3.5 top-1/2 -translate-y-1/2"></i>
           <input type="search" id="recSearchInput" oninput="onSearchInput(this.value)"
@@ -149,14 +149,18 @@
       </div>
     </header>
 
-    <!-- Batch & Invoice Sub-Filter Bar -->
+    <!-- Fixed Current Shipment Chip & Invoice Sub-Filter Bar (Past Closed Shipments Never Shown on Phone) -->
     <div class="bg-white border-b border-slate-200 shadow-2xs">
       <div class="max-w-3xl mx-auto px-3.5 py-2 flex items-center justify-between gap-2 flex-wrap">
-        <div class="flex items-center gap-2 flex-1 min-w-[200px]">
-          <select id="recBatchSelector" onchange="onBatchChange(this.value)"
-            class="text-xs font-extrabold text-slate-800 bg-slate-100 border border-slate-300 rounded-lg px-2.5 py-1.5 outline-none max-w-[210px] truncate"></select>
+        <div class="flex items-center gap-2 flex-1 min-w-[210px]">
+          <div id="recCurrentShipmentChip"
+            class="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-slate-700 bg-slate-100 border border-slate-300 rounded-lg px-2.5 py-1.5 max-w-[235px] truncate"
+            title="Phones only show the current incoming SSJ shipment">
+            <span class="w-2 h-2 rounded-full bg-slate-400 shrink-0"></span>
+            <span class="truncate">Waiting for Next SSJ Invoices</span>
+          </div>
           <select id="recInvoiceFilter" onchange="onInvoiceFilterChange(this.value)"
-            class="text-xs font-bold text-indigo-900 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1.5 outline-none flex-1 max-w-[200px] truncate">
+            class="text-xs font-bold text-indigo-900 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1.5 outline-none flex-1 max-w-[195px] truncate">
             <option value="ALL">All Invoices</option>
           </select>
         </div>
@@ -398,8 +402,8 @@
   <div id="recToast" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 hidden bg-slate-900 text-white text-xs font-bold px-4 py-2.5 rounded-2xl shadow-xl border border-slate-700 max-w-sm text-center"></div>
 
   <!-- Scripts -->
-  <script src="../js/data.js?v=20261210_receiving_v78"></script>
-  <script src="../js/ssj-receiving.js?v=20261210_receiving_v78"></script>
+  <script src="../js/data.js?v=20261210_receiving_v79"></script>
+  <script src="../js/ssj-receiving.js?v=20261210_receiving_v79"></script>
 
   <script>
     let activeStatusFilter = 'ALL';
@@ -528,47 +532,58 @@
       renderAll();
     }
 
-    function onBatchChange(bId) {
-      window.pmgSsjReceiving.switchActiveBatch(bId);
-      activeInvoiceFilter = 'ALL';
-      renderAll();
-    }
-
     function onInvoiceFilterChange(invNo) {
       activeInvoiceFilter = invNo || 'ALL';
       renderAll();
     }
 
+    function handleClosedShipmentGuard(res) {
+      if (res && !res.success && res.closed) {
+        closeAddBoxModal();
+        closeNotTallyModal();
+        closeExpiryEditModal();
+        showToast('🔒 Previous shipment was closed. Refreshed to latest shipment.');
+        renderAll();
+        return true;
+      }
+      return false;
+    }
+
     function renderAll() {
-      const vault = window.pmgSsjReceiving.loadLocalVault();
-      const batchIds = Object.keys(vault.batches || {}).sort().reverse();
-      const batch = window.pmgSsjReceiving.getActiveBatch();
+      const batch = window.pmgSsjReceiving.getOpenBatch();
       const stats = window.pmgSsjReceiving.getBatchStats();
 
-      // Batch selector
-      const bSel = document.getElementById('recBatchSelector');
-      if (bSel) {
-        if (batchIds.length === 0) {
-          bSel.innerHTML = '<option value="">No Active Shipment</option>';
+      // Fixed Current Shipment Chip (never shows closed/past shipments)
+      const chipEl = document.getElementById('recCurrentShipmentChip');
+      if (chipEl) {
+        if (!batch || !Array.isArray(batch.items) || batch.items.length === 0) {
+          chipEl.className = 'inline-flex items-center gap-1.5 text-[11px] font-extrabold text-slate-600 bg-slate-100 border border-slate-300 rounded-lg px-2.5 py-1.5 max-w-[240px] truncate';
+          chipEl.innerHTML = `<span class="w-2 h-2 rounded-full bg-slate-400 shrink-0"></span><span class="truncate">Waiting for Next SSJ Invoices</span>`;
         } else {
-          bSel.innerHTML = batchIds.map(id => {
-            const b = vault.batches[id];
-            return `<option value="${esc(id)}" ${batch && id === batch.batchId ? 'selected' : ''}>${esc(b.title || id)}</option>`;
-          }).join('');
+          chipEl.className = 'inline-flex items-center gap-1.5 text-[11px] font-extrabold text-emerald-950 bg-emerald-50 border border-emerald-300 rounded-lg px-2.5 py-1.5 max-w-[240px] truncate';
+          chipEl.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0"></span><span class="truncate">Current Shipment · ${stats.invoiceCount} inv · ${stats.totalLines} SKUs</span>`;
         }
       }
 
-      // Invoice selector
+      // Invoice selector (strictly current open shipment)
       const invSel = document.getElementById('recInvoiceFilter');
-      if (invSel && batch) {
-        const invoices = Object.values(batch.invoices || {});
-        const cur = activeInvoiceFilter;
-        invSel.innerHTML = `<option value="ALL">All Invoices (${invoices.length})</option>` +
-          invoices.map(inv => {
-            const invItems = (batch.items || []).filter(i => i.invoiceNo === inv.invoiceNo);
-            const doneCnt = invItems.filter(i => i.status === 'TALLIED' || i.status === 'NOT_TALLY').length;
-            return `<option value="${esc(inv.invoiceNo)}" ${inv.invoiceNo === cur ? 'selected' : ''}>#${esc(inv.invoiceNo)} (${doneCnt}/${invItems.length})</option>`;
-          }).join('');
+      if (invSel) {
+        if (!batch) {
+          activeInvoiceFilter = 'ALL';
+          invSel.innerHTML = `<option value="ALL">All Invoices (0)</option>`;
+        } else {
+          const invoices = Object.values(batch.invoices || {});
+          if (activeInvoiceFilter !== 'ALL' && !(batch.invoices && batch.invoices[activeInvoiceFilter])) {
+            activeInvoiceFilter = 'ALL';
+          }
+          const cur = activeInvoiceFilter;
+          invSel.innerHTML = `<option value="ALL">All Invoices (${invoices.length})</option>` +
+            invoices.map(inv => {
+              const invItems = (batch.items || []).filter(i => i.invoiceNo === inv.invoiceNo);
+              const doneCnt = invItems.filter(i => i.status === 'TALLIED' || i.status === 'NOT_TALLY').length;
+              return `<option value="${esc(inv.invoiceNo)}" ${inv.invoiceNo === cur ? 'selected' : ''}>#${esc(inv.invoiceNo)} (${doneCnt}/${invItems.length})</option>`;
+            }).join('');
+        }
       }
 
       // Counts & tabs
@@ -606,16 +621,19 @@
       const container = document.getElementById('recSkuListContainer');
       if (!container) return;
 
-      const batch = window.pmgSsjReceiving.getActiveBatch();
+      const batch = window.pmgSsjReceiving.getOpenBatch();
       if (!batch || !Array.isArray(batch.items) || batch.items.length === 0) {
+        const closedCount = window.pmgSsjReceiving.getClosedBatches().length;
         container.innerHTML = `
           <div class="bg-white rounded-3xl border border-slate-200 p-8 text-center space-y-2.5 shadow-2xs mt-4">
             <div class="w-14 h-14 mx-auto rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center text-2xl">
-              <i class="fa-solid fa-file-invoice"></i>
+              <i class="fa-solid fa-boxes-packing"></i>
             </div>
-            <h2 class="text-base font-extrabold text-slate-900">No Pre-Staged SSJ Invoices Yet</h2>
+            <h2 class="text-base font-extrabold text-slate-900">Waiting for Next SSJ Invoices</h2>
             <p class="text-xs text-slate-500 leading-relaxed max-w-sm mx-auto">
-              Once the Pharmacist / ABM uploads this week's SSJ Pharma Invoice PDFs in <b>PMG Management Hub → Stock Expiry Tracker</b>, all SKUs will appear here automatically.
+              ${closedCount > 0
+                ? 'Previous SSJ shipment has been completed &amp; closed so old invoices never mix into your search. Once the Pharmacist / ABM uploads the next incoming SSJ Invoice PDFs in <b>PMG Management Hub</b>, only the new SKUs will appear here.'
+                : 'Once the Pharmacist / ABM uploads this week\'s incoming SSJ Pharma Invoice PDFs in <b>PMG Management Hub → Stock Expiry Tracker</b>, all SKUs will appear here automatically.'}
             </p>
             <button type="button" onclick="manualCloudRefresh()" class="mt-2 px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-extrabold shadow-xs cursor-pointer">
               <i class="fa-solid fa-arrows-rotate mr-1"></i> Check Cloud Again
@@ -625,22 +643,16 @@
         return;
       }
 
-      const q = activeSearchQuery.trim().toLowerCase();
-      const filtered = batch.items.filter(it => {
-        if (!it) return false;
-        if (activeInvoiceFilter !== 'ALL' && it.invoiceNo !== activeInvoiceFilter) return false;
-        if (activeStatusFilter !== 'ALL' && it.status !== activeStatusFilter) return false;
-        if (q) {
-          const hay = `${it.itemCode} ${it.itemDescription} ${it.invoiceNo} ${it.batchNumber || ''}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
+      // Strictly searches open shipment only; Pending & Multi-Box (Partial) sorted first, Tallied sorted last
+      const filtered = window.pmgSsjReceiving.searchOpenShipmentItems(activeSearchQuery, {
+        invoiceNo: activeInvoiceFilter,
+        status: activeStatusFilter
       });
 
       if (filtered.length === 0) {
         container.innerHTML = `
           <div class="bg-white rounded-2xl border border-slate-200 p-6 text-center text-xs text-slate-500">
-            No SKU matches <b>${esc(activeSearchQuery || activeStatusFilter)}</b>.
+            No SKU in the current incoming shipment matches <b>${esc(activeSearchQuery || activeStatusFilter)}</b>.
           </div>
         `;
         return;
@@ -692,7 +704,7 @@
             <!-- Top Row: Invoice Badge, Code, Status -->
             <div class="flex items-center justify-between gap-2 flex-wrap">
               <div class="flex items-center gap-1.5 flex-wrap">
-                <span class="px-2 py-0.5 rounded-md bg-indigo-950 text-white font-mono text-[11px] font-extrabold">INV #${esc(it.invoiceNo)}</span>
+                <span class="px-2 py-0.5 rounded-md bg-indigo-950 text-white font-mono text-[11px] font-extrabold">INV #${esc(it.invoiceNo)}${it.invoiceDate ? ` · ${esc(it.invoiceDate)}` : ''}</span>
                 <span class="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-300 text-slate-800 font-mono text-xs font-black">${esc(it.itemCode)}</span>
                 <span class="text-[11px] text-slate-400 font-bold">L#${esc(it.lineNo)}</span>
               </div>
@@ -767,6 +779,7 @@
     // ─── FLOOR ACTIONS ──────────────────────────────────────────────────────────
     async function tapTally(lineId) {
       const res = await window.pmgSsjReceiving.markItemTallied(lineId);
+      if (handleClosedShipmentGuard(res)) return;
       if (res.success) {
         showToast(`✓ Tallied: ${res.line.itemDescription} (${res.line.invoicedQty} ${res.line.uom})`);
         renderAll();
@@ -775,17 +788,20 @@
 
     async function tapReset(lineId) {
       if (!confirm('Reset physical check for this SKU back to Pending?')) return;
-      await window.pmgSsjReceiving.resetItemCheck(lineId);
+      const res = await window.pmgSsjReceiving.resetItemCheck(lineId);
+      if (handleClosedShipmentGuard(res)) return;
       renderAll();
     }
 
     async function removeSingleBox(lineId, boxId) {
-      await window.pmgSsjReceiving.removeBoxEntry(lineId, boxId);
+      const res = await window.pmgSsjReceiving.removeBoxEntry(lineId, boxId);
+      if (handleClosedShipmentGuard(res)) return;
       renderAll();
     }
 
     async function confirmPartialShortNow(lineId, countedSoFar) {
       const res = await window.pmgSsjReceiving.markItemNotTally(lineId, countedSoFar);
+      if (handleClosedShipmentGuard(res)) return;
       if (res.success) {
         showToast(`⚠️ Recorded Short-Supply (${countedSoFar}/${res.line.invoicedQty}) & synced Stock Expiry`);
         renderAll();
@@ -794,7 +810,7 @@
 
     // ─── ADD BOX MODAL ──────────────────────────────────────────────────────────
     function findLine(lineId) {
-      const b = window.pmgSsjReceiving.getActiveBatch();
+      const b = window.pmgSsjReceiving.getOpenBatch();
       return (b && b.items) ? b.items.find(i => i.lineId === lineId) : null;
     }
 
@@ -834,6 +850,7 @@
       const qty = parseFloat(document.getElementById('boxModalQtyInput').value);
       const lbl = document.getElementById('boxModalLabelInput').value;
       const res = await window.pmgSsjReceiving.addBoxQuantity(modalTargetLineId, qty, { boxLabel: lbl });
+      if (handleClosedShipmentGuard(res)) return;
       if (!res.success) {
         alert(res.message || 'Invalid quantity.');
         return;
@@ -891,6 +908,7 @@
         complainReason: reason,
         customRemark: remark
       });
+      if (handleClosedShipmentGuard(res)) return;
       if (!res.success) {
         alert(res.message || 'Please enter a valid quantity.');
         return;
@@ -921,6 +939,7 @@
       const bVal = document.getElementById('expEditBatchInput').value;
       const eVal = document.getElementById('expEditDateInput').value;
       const res = await window.pmgSsjReceiving.updateItemPhysicalBatchAndExpiry(modalTargetLineId, bVal, eVal);
+      if (handleClosedShipmentGuard(res)) return;
       if (!res.success) {
         alert(res.message || 'Invalid expiry date.');
         return;
@@ -947,7 +966,7 @@
 
     function renderHqDrawerContents() {
       const stats = window.pmgSsjReceiving.getBatchStats();
-      const batch = window.pmgSsjReceiving.getActiveBatch();
+      const batch = window.pmgSsjReceiving.getOpenBatch();
       const lbEl = document.getElementById('recCheckerLeaderboard');
       if (lbEl) {
         lbEl.innerHTML = stats.checkerLeaderboard.length
@@ -968,7 +987,9 @@
       const listEl = document.getElementById('recDiscrepancyPreviewList');
       const issues = (batch && batch.items) ? batch.items.filter(i => i.status === 'NOT_TALLY' || i.status === 'PARTIAL') : [];
       if (listEl) {
-        if (issues.length === 0) {
+        if (!batch) {
+          listEl.innerHTML = '<div class="p-4 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 text-xs font-bold text-center">No active open shipment right now. Past HQ reports are available in PMG Management Hub → Shipment History.</div>';
+        } else if (issues.length === 0) {
           listEl.innerHTML = '<div class="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold text-center"><i class="fa-solid fa-circle-check mr-1"></i> Zero discrepancies! All checked SKUs tallied so far.</div>';
         } else {
           listEl.innerHTML = issues.map((it, idx) => {
@@ -990,6 +1011,7 @@
 
     async function confirmAllPartialsAsShort() {
       const res = await window.pmgSsjReceiving.finalizeAllRemainingPartialsAsDiscrepancy();
+      if (handleClosedShipmentGuard(res)) return;
       showToast(`✅ Confirmed ${res.finalizedCount} partial item(s) as Short-Supplied!`);
       renderHqDrawerContents();
       renderAll();
@@ -1007,12 +1029,19 @@
     async function downloadHqExcelFromDrawer() {
       const header = readAndSaveComplainantInputs();
       const res = await window.pmgSsjReceiving.exportHqStockProblemExcel({ header });
-      showToast(`📥 Downloaded ${res.fileName} (${res.discrepancyCount} row(s))!`);
+      if (res.autoClosed) {
+        closeHqReportDrawer();
+        renderAll();
+        showToast(`📥 Downloaded ${res.fileName} & auto-closed completed shipment!`);
+      } else {
+        showToast(`📥 Downloaded ${res.fileName} (${res.discrepancyCount} row(s))!`);
+      }
     }
 
     function printHqReportFromDrawer() {
       const header = readAndSaveComplainantInputs();
       window.pmgSsjReceiving.openPrintableHqStockProblemReport({ header });
+      setTimeout(() => renderAll(), 150);
     }
 
     // Boot

@@ -1,4 +1,4 @@
-// js/ssj-receiving.js — SSJ Weekly Invoice Stock Receiving, Multi-Box Tally, Personal-Phone Cloud Sync & HQ STOCK PROBLEM Excel Engine (v78)
+// js/ssj-receiving.js — SSJ Weekly Invoice Stock Receiving, Shipment Lifecycle (OPEN/CLOSED), Personal-Phone Cloud Sync & HQ STOCK PROBLEM Excel Engine (v79)
 'use strict';
 
 (function () {
@@ -35,6 +35,9 @@
   let _pushQueued = false;
   let _pollTimer = null;
   let _lastSyncStatus = { state: 'idle', pendingOps: 0, lastSyncedAt: null, error: '' };
+  let _hubViewingBatchId = '';
+  let _hubModalActiveTab = 'shipment'; // 'shipment' | 'hq_issues'
+  let _hubShowResolvedHqIssues = false;
   const _listeners = new Set();
 
   // ─── UTF-8 BASE64 HELPERS FOR >38KB CHUNKED GOOGLE CLOUD VAULT ────────────────
@@ -140,7 +143,7 @@
 
   function getWeekBatchId(dateObj) {
     const d = (dateObj && typeof dateObj.getTime === 'function' && !isNaN(dateObj.getTime())) ? new Date(dateObj.getTime()) : new Date();
-    // Monday-anchored week key (e.g. "2026-W50 · Week of 07 Dec 2026")
+    // Monday-anchored week key (retained for legacy reference)
     const day = d.getDay();
     const diffToMon = (day === 0 ? -6 : 1 - day);
     const mon = new Date(d.getFullYear(), d.getMonth(), d.getDate() + diffToMon);
@@ -150,10 +153,32 @@
     return `KS01_WEEK_${yyyy}-${mm}-${dd}`;
   }
 
+  function generateNewShipmentBatchId(dateObj, existingBatches) {
+    const d = (dateObj && typeof dateObj.getTime === 'function' && !isNaN(dateObj.getTime()))
+      ? new Date(dateObj.getTime())
+      : new Date();
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    const base = `KS01_SHIP_${yyyy}${mm}${dd}_${hh}${mi}`;
+    if (!existingBatches || !existingBatches[base]) return base;
+    let seq = 2;
+    while (existingBatches[`${base}_${seq}`]) seq++;
+    return `${base}_${seq}`;
+  }
+
   function formatWeekBatchTitle(batchId) {
-    const m = String(batchId || '').match(/(\d{4})-(\d{2})-(\d{2})$/);
-    if (!m) return batchId || 'Current SSJ Shipment';
+    const shipMatch = String(batchId || '').match(/KS01_SHIP_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(?:_(\d+))?$/);
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    if (shipMatch) {
+      const monIdx = Math.max(0, Math.min(11, parseInt(shipMatch[2], 10) - 1));
+      const seqSuffix = shipMatch[6] ? ` (#${shipMatch[6]})` : '';
+      return `${shipMatch[3]} ${months[monIdx]} ${shipMatch[1]}${seqSuffix}`;
+    }
+    const m = String(batchId || '').match(/(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return batchId || 'Current SSJ Shipment';
     const monIdx = Math.max(0, Math.min(11, parseInt(m[2], 10) - 1));
     return `Week of ${m[3]} ${months[monIdx]} ${m[1]}`;
   }
@@ -397,15 +422,116 @@
     } catch (_) {}
   }
 
-  // ─── VAULT PERSISTENCE & MULTI-PHONE CRDT MERGE ENGINE ────────────────────────
+  // ─── VAULT PERSISTENCE, SHIPMENT LIFECYCLE & MULTI-PHONE CRDT MERGE ENGINE ────
   function createEmptyVault() {
     return {
-      version: 1,
+      version: 2,
       branch: 'Kota Sentosa',
       activeBatchId: '',
       updatedAt: new Date(0).toISOString(),
       batches: {}
     };
+  }
+
+  function sortBatchesNewestFirst(batchesMap) {
+    const list = Object.values(batchesMap || {}).filter(b => b && typeof b === 'object' && b.batchId);
+    list.sort((a, b) => {
+      const ca = new Date(a.createdAt || a.updatedAt || 0).getTime() || 0;
+      const cb = new Date(b.createdAt || b.updatedAt || 0).getTime() || 0;
+      if (cb !== ca) return cb - ca;
+      const ua = new Date(a.updatedAt || 0).getTime() || 0;
+      const ub = new Date(b.updatedAt || 0).getTime() || 0;
+      if (ub !== ua) return ub - ua;
+      return String(b.batchId).localeCompare(String(a.batchId));
+    });
+    return list;
+  }
+
+  function computeOpenBatchIdFromMap(batchesMap) {
+    const sorted = sortBatchesNewestFirst(batchesMap);
+    const openBatch = sorted.find(b => b.status === 'OPEN');
+    return openBatch ? openBatch.batchId : '';
+  }
+
+  function migrateAndNormalizeVault(vault) {
+    if (!vault || typeof vault !== 'object') return createEmptyVault();
+    if (!vault.batches || typeof vault.batches !== 'object') vault.batches = {};
+
+    const allBatches = sortBatchesNewestFirst(vault.batches);
+    const hasExplicitOpen = allBatches.some(b => b.status === 'OPEN');
+    const newestOverallId = allBatches[0]?.batchId || '';
+
+    allBatches.forEach(b => {
+      if (!Array.isArray(b.items)) b.items = [];
+      if (!b.invoices || typeof b.invoices !== 'object') b.invoices = {};
+      if (b.status !== 'OPEN' && b.status !== 'CLOSED') {
+        // Legacy batch without status: only the single newest batch stays OPEN (if none already OPEN); all older ones migrate to CLOSED
+        if (!hasExplicitOpen && b.batchId === newestOverallId) {
+          b.status = 'OPEN';
+          b.closedAt = '';
+          b.closedBy = '';
+          b.closeReason = '';
+        } else {
+          b.status = 'CLOSED';
+          b.closedAt = b.closedAt || b.updatedAt || b.createdAt || new Date().toISOString();
+          b.closedBy = b.closedBy || 'System Migration';
+          b.closeReason = b.closeReason || 'LEGACY_MIGRATED';
+        }
+      }
+      if (b.closedAt === undefined) b.closedAt = '';
+      if (b.closedBy === undefined) b.closedBy = '';
+      if (b.closeReason === undefined) b.closeReason = '';
+      if (b.reopenedAt === undefined) b.reopenedAt = '';
+      if (b.reopenedBy === undefined) b.reopenedBy = '';
+      if (b.hqReportExportedAt === undefined) b.hqReportExportedAt = '';
+      if (b.hqReportExportedBy === undefined) b.hqReportExportedBy = '';
+    });
+
+    vault.version = Math.max(Number(vault.version) || 1, 2);
+    vault.activeBatchId = computeOpenBatchIdFromMap(vault.batches);
+    return vault;
+  }
+
+  function getOpenBatchId(vaultInput) {
+    const vault = vaultInput || loadLocalVault();
+    return computeOpenBatchIdFromMap(vault?.batches);
+  }
+
+  function getOpenBatch(vaultInput) {
+    const vault = vaultInput || loadLocalVault();
+    const openId = computeOpenBatchIdFromMap(vault?.batches);
+    return openId && vault.batches[openId] ? vault.batches[openId] : null;
+  }
+
+  function isBatchFullyResolved(batch) {
+    if (!batch || !Array.isArray(batch.items) || batch.items.length === 0) return false;
+    return batch.items.every(it => it && (it.status === 'TALLIED' || it.status === 'NOT_TALLY'));
+  }
+
+  function resolveCurrentActorName(fallbackName) {
+    const recSess = getReceivingSession();
+    if (recSess && recSess.displayName) return recSess.displayName;
+    if (typeof window !== 'undefined' && typeof window.getSession === 'function') {
+      const hubSess = window.getSession();
+      if (hubSess && (hubSess.displayName || hubSess.username)) {
+        return hubSess.displayName || hubSess.username;
+      }
+    }
+    return fallbackName || 'Manager';
+  }
+
+  function closeBatchInVault(vault, batchId, opts = {}) {
+    if (!vault || !batchId || !vault.batches?.[batchId]) return null;
+    const batch = vault.batches[batchId];
+    const nowIso = opts.closedAt || new Date().toISOString();
+    batch.status = 'CLOSED';
+    batch.closedAt = batch.closedAt && opts.preserveExistingClosedAt ? batch.closedAt : nowIso;
+    batch.closedBy = opts.by || resolveCurrentActorName('Manager');
+    batch.closeReason = opts.reason || 'MANUAL';
+    batch.updatedAt = nowIso;
+    vault.activeBatchId = computeOpenBatchIdFromMap(vault.batches);
+    vault.updatedAt = nowIso;
+    return batch;
   }
 
   function loadLocalVault() {
@@ -415,7 +541,7 @@
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object' && parsed.batches) {
-          _vaultState = parsed;
+          _vaultState = migrateAndNormalizeVault(parsed);
           return _vaultState;
         }
       }
@@ -425,7 +551,7 @@
   }
 
   function saveLocalVault(vault) {
-    _vaultState = vault || createEmptyVault();
+    _vaultState = migrateAndNormalizeVault(vault || createEmptyVault());
     try {
       localStorage.setItem(RECEIVING_LOCAL_STORAGE_KEY, JSON.stringify(_vaultState));
     } catch (err) {
@@ -508,6 +634,18 @@
     return line;
   }
 
+  function mergeHqResolutionMetadata(targetLine, lineA, lineB) {
+    const resTsA = new Date(lineA?.hqResolvedUpdatedAt || lineA?.hqResolvedAt || 0).getTime() || 0;
+    const resTsB = new Date(lineB?.hqResolvedUpdatedAt || lineB?.hqResolvedAt || 0).getTime() || 0;
+    if (resTsA === 0 && resTsB === 0) return targetLine;
+    const resSrc = resTsB >= resTsA ? lineB : lineA;
+    targetLine.hqResolvedAt = resSrc.hqResolvedAt || '';
+    targetLine.hqResolvedBy = resSrc.hqResolvedBy || '';
+    targetLine.hqResolutionNote = resSrc.hqResolutionNote || '';
+    targetLine.hqResolvedUpdatedAt = resSrc.hqResolvedUpdatedAt || resSrc.hqResolvedAt || '';
+    return targetLine;
+  }
+
   function mergeTwoReceivingLines(lineA, lineB) {
     if (!lineA) return JSON.parse(JSON.stringify(lineB));
     if (!lineB) return JSON.parse(JSON.stringify(lineA));
@@ -557,6 +695,9 @@
     merged.appliedExpiryRowId = ledgerSrc.appliedExpiryRowId || older.appliedExpiryRowId || newer.appliedExpiryRowId || '';
     merged.appliedExpiryRevision = Math.max(revA, revB);
 
+    // Preserve HQ follow-up resolution status across manager PCs
+    mergeHqResolutionMetadata(merged, lineA, lineB);
+
     // If neither side placed a terminal override ('DIRECT_TALLY' or 'DIRECT_DISCREPANCY' or 'RESET') newer than a box addition,
     // recompute multi-box sum so concurrent Box 1 + Box 2 additions auto-tally cleanly!
     const latestBoxTs = merged.boxCounts.reduce((mx, b) => Math.max(mx, new Date(b.timestamp || 0).getTime()), 0);
@@ -569,16 +710,17 @@
     return merged;
   }
 
-  function mergeReceivingVaults(localVault, remoteVault) {
-    if (!localVault && !remoteVault) return createEmptyVault();
-    if (!localVault) return JSON.parse(JSON.stringify(remoteVault));
-    if (!remoteVault) return JSON.parse(JSON.stringify(localVault));
+  function mergeReceivingVaults(localVaultRaw, remoteVaultRaw) {
+    if (!localVaultRaw && !remoteVaultRaw) return createEmptyVault();
+    if (!localVaultRaw) return migrateAndNormalizeVault(JSON.parse(JSON.stringify(remoteVaultRaw)));
+    if (!remoteVaultRaw) return migrateAndNormalizeVault(JSON.parse(JSON.stringify(localVaultRaw)));
+
+    const localVault = migrateAndNormalizeVault(JSON.parse(JSON.stringify(localVaultRaw)));
+    const remoteVault = migrateAndNormalizeVault(JSON.parse(JSON.stringify(remoteVaultRaw)));
 
     const out = createEmptyVault();
     const tLoc = new Date(localVault.updatedAt || 0).getTime();
     const tRem = new Date(remoteVault.updatedAt || 0).getTime();
-    out.activeBatchId = (tRem >= tLoc ? remoteVault.activeBatchId : localVault.activeBatchId)
-      || remoteVault.activeBatchId || localVault.activeBatchId || '';
     out.updatedAt = new Date(Math.max(tLoc, tRem, Date.now())).toISOString();
 
     const batchIds = new Set([
@@ -607,6 +749,48 @@
         items: []
       };
 
+      // Lifecycle merge rule:
+      // CLOSED ALWAYS wins over OPEN (earliest closedAt preserved), unless superseded by a newer manager reopenedAt!
+      const reopL = new Date(bLoc.reopenedAt || 0).getTime() || 0;
+      const reopR = new Date(bRem.reopenedAt || 0).getTime() || 0;
+      const latestReopenTs = Math.max(reopL, reopR);
+      if (latestReopenTs > 0) {
+        const reopSrc = reopR >= reopL ? bRem : bLoc;
+        mergedBatch.reopenedAt = reopSrc.reopenedAt || '';
+        mergedBatch.reopenedBy = reopSrc.reopenedBy || '';
+      }
+
+      const closeTsL = new Date(bLoc.closedAt || 0).getTime() || 0;
+      const closeTsR = new Date(bRem.closedAt || 0).getTime() || 0;
+      const isClosedL = bLoc.status === 'CLOSED' && (latestReopenTs === 0 || closeTsL > latestReopenTs);
+      const isClosedR = bRem.status === 'CLOSED' && (latestReopenTs === 0 || closeTsR > latestReopenTs);
+
+      let effectiveCloseCutoffTs = 0;
+      if (isClosedL || isClosedR) {
+        mergedBatch.status = 'CLOSED';
+        let closedWinner = isClosedL && isClosedR
+          ? ((closeTsL > 0 && closeTsR > 0 && closeTsL <= closeTsR) ? bLoc : (closeTsR > 0 ? bRem : bLoc))
+          : (isClosedL ? bLoc : bRem);
+        mergedBatch.closedAt = closedWinner.closedAt || new Date(Math.min(btL || Date.now(), btR || Date.now())).toISOString();
+        mergedBatch.closedBy = closedWinner.closedBy || bRem.closedBy || bLoc.closedBy || 'Manager';
+        mergedBatch.closeReason = closedWinner.closeReason || bRem.closeReason || bLoc.closeReason || 'MANUAL';
+        effectiveCloseCutoffTs = new Date(mergedBatch.closedAt || 0).getTime() || 0;
+      } else {
+        mergedBatch.status = 'OPEN';
+        mergedBatch.closedAt = '';
+        mergedBatch.closedBy = '';
+        mergedBatch.closeReason = '';
+      }
+
+      // Preserve HQ Report exported timestamp across devices
+      const expTsL = new Date(bLoc.hqReportExportedAt || 0).getTime() || 0;
+      const expTsR = new Date(bRem.hqReportExportedAt || 0).getTime() || 0;
+      if (expTsL > 0 || expTsR > 0) {
+        const expSrc = expTsR >= expTsL ? bRem : bLoc;
+        mergedBatch.hqReportExportedAt = expSrc.hqReportExportedAt || '';
+        mergedBatch.hqReportExportedBy = expSrc.hqReportExportedBy || '';
+      }
+
       const itemMap = new Map();
       const orderKeys = [];
       (bLoc.items || []).forEach(it => {
@@ -617,7 +801,26 @@
       (bRem.items || []).forEach(it => {
         if (!it || !it.lineId) return;
         if (itemMap.has(it.lineId)) {
-          itemMap.set(it.lineId, mergeTwoReceivingLines(itemMap.get(it.lineId), it));
+          const locIt = itemMap.get(it.lineId);
+          // Protect closed shipment items from post-close edits made on a stale unsynced phone
+          if (mergedBatch.status === 'CLOSED' && effectiveCloseCutoffTs > 0 && isClosedR && !isClosedL) {
+            const locItemTs = new Date(locIt.updatedAt || 0).getTime() || 0;
+            if (locItemTs > effectiveCloseCutoffTs) {
+              const lockedCopy = JSON.parse(JSON.stringify(it));
+              mergeHqResolutionMetadata(lockedCopy, locIt, it);
+              itemMap.set(it.lineId, lockedCopy);
+              return;
+            }
+          } else if (mergedBatch.status === 'CLOSED' && effectiveCloseCutoffTs > 0 && isClosedL && !isClosedR) {
+            const remItemTs = new Date(it.updatedAt || 0).getTime() || 0;
+            if (remItemTs > effectiveCloseCutoffTs) {
+              const lockedCopy = JSON.parse(JSON.stringify(locIt));
+              mergeHqResolutionMetadata(lockedCopy, locIt, it);
+              itemMap.set(it.lineId, lockedCopy);
+              return;
+            }
+          }
+          itemMap.set(it.lineId, mergeTwoReceivingLines(locIt, it));
         } else {
           itemMap.set(it.lineId, JSON.parse(JSON.stringify(it)));
           orderKeys.push(it.lineId);
@@ -629,11 +832,8 @@
       out.batches[bId] = mergedBatch;
     });
 
-    if (!out.activeBatchId || !out.batches[out.activeBatchId]) {
-      const sortedIds = Object.keys(out.batches).sort().reverse();
-      out.activeBatchId = sortedIds[0] || '';
-    }
-
+    // activeBatchId NEVER falls back to a CLOSED batch — always tracks newest OPEN shipment (or '')
+    out.activeBatchId = computeOpenBatchIdFromMap(out.batches);
     return out;
   }
 
@@ -663,9 +863,9 @@
         if (!rawB64) return null;
         const decoded = decodeBase64Utf8(rawB64);
         const parsed = JSON.parse(decoded);
-        return (parsed && typeof parsed === 'object' && parsed.batches) ? parsed : null;
+        return (parsed && typeof parsed === 'object' && parsed.batches) ? migrateAndNormalizeVault(parsed) : null;
       }
-      return raw.batches ? raw : null;
+      return raw.batches ? migrateAndNormalizeVault(raw) : null;
     } catch (err) {
       console.warn('[PMG SSJ Receiving] Cloud vault read notice:', err?.message || err);
       return null;
@@ -1029,23 +1229,146 @@
   }
 
   // ─── INGESTION FROM SINGLE-PASS INVOICE UPLOAD (js/expiry.js BRIDGE) ──────────
+  function nextMonotonicIso(vault, candidateDate) {
+    const baseMs = (candidateDate && typeof candidateDate.getTime === 'function' && !isNaN(candidateDate.getTime()))
+      ? candidateDate.getTime()
+      : Date.now();
+    let maxExisting = 0;
+    Object.values(vault?.batches || {}).forEach(b => {
+      const t = new Date(b?.createdAt || 0).getTime() || 0;
+      if (t > maxExisting) maxExisting = t;
+    });
+    const finalMs = baseMs <= maxExisting ? maxExisting + 1 : baseMs;
+    return new Date(finalMs).toISOString();
+  }
+
   async function ingestFromExpiryUpload(invoicePayloads, options = {}) {
     if (!Array.isArray(invoicePayloads) || invoicePayloads.length === 0) {
-      return { ingestedInvoices: 0, ingestedLines: 0 };
+      return { ingestedInvoices: 0, ingestedLines: 0, alreadyReceived: [] };
     }
 
     const vault = loadLocalVault();
-    const batchId = options.batchId || vault.activeBatchId || getWeekBatchId(new Date());
-    const nowIso = new Date().toISOString();
-    const uploader = options.uploadedBy || getReceivingSession()?.displayName || 'Pharmacist';
+    const uploader = options.uploadedBy || resolveCurrentActorName('Pharmacist');
+
+    // 1. Duplicate invoice guard across all CLOSED shipments (prevents old checked invoices from reappearing as new)
+    const closedInvoiceMap = new Map();
+    sortBatchesNewestFirst(vault.batches).forEach(b => {
+      if (!b || b.status !== 'CLOSED') return;
+      Object.keys(b.invoices || {}).forEach(invKey => {
+        const cleanKey = String(invKey || '').trim().toUpperCase();
+        if (cleanKey && !closedInvoiceMap.has(cleanKey)) {
+          closedInvoiceMap.set(cleanKey, {
+            invoiceNo: cleanKey,
+            batchId: b.batchId,
+            shipmentTitle: b.title || b.batchId,
+            closedAt: b.closedAt || b.updatedAt || ''
+          });
+        }
+      });
+    });
+
+    const alreadyReceived = [];
+    const eligiblePayloads = [];
+    invoicePayloads.forEach((inv, invIdx) => {
+      if (!inv || !Array.isArray(inv.items) || inv.items.length === 0) return;
+      const cleanInvNo = String(inv.invoiceNo || inv.docNumber || `INV-${invIdx + 1}`).trim().toUpperCase();
+      if (!options.allowClosedDuplicateInvoices && closedInvoiceMap.has(cleanInvNo)) {
+        alreadyReceived.push(closedInvoiceMap.get(cleanInvNo));
+        return;
+      }
+      eligiblePayloads.push(inv);
+    });
+
+    if (eligiblePayloads.length === 0) {
+      return {
+        batchId: '',
+        ingestedInvoices: 0,
+        ingestedLines: 0,
+        alreadyReceived,
+        skippedAllAsDuplicates: alreadyReceived.length > 0,
+        needsDecision: false
+      };
+    }
+
+    // 2. Resolve target OPEN shipment (never silently mix new week's invoices into an unfinished old shipment)
+    const nowIso = nextMonotonicIso(vault, options.nowDate);
+    let batchId = '';
+    let autoClosedBatchId = '';
+
+    if (options.batchId) {
+      const explicitTarget = vault.batches[options.batchId];
+      if (explicitTarget && explicitTarget.status === 'CLOSED' && !options.allowWriteToClosed) {
+        return {
+          batchId: options.batchId,
+          ingestedInvoices: 0,
+          ingestedLines: 0,
+          alreadyReceived,
+          closed: true,
+          message: 'Target shipment is already closed.'
+        };
+      }
+      batchId = options.batchId;
+    } else {
+      let open = getOpenBatch(vault);
+      if (open && Array.isArray(open.items) && open.items.length > 0) {
+        const allAlreadyInCurrentOpen = eligiblePayloads.every((inv, idx) => {
+          const cNo = String(inv.invoiceNo || inv.docNumber || `INV-${idx + 1}`).trim().toUpperCase();
+          return Boolean(open.invoices && open.invoices[cNo]);
+        });
+
+        if (isBatchFullyResolved(open) && !options.mergeIntoOpen) {
+          closeBatchInVault(vault, open.batchId, {
+            reason: 'AUTO_NEW_UPLOAD',
+            by: uploader,
+            closedAt: nowIso
+          });
+          autoClosedBatchId = open.batchId;
+          open = null;
+        } else if (!allAlreadyInCurrentOpen) {
+          if (options.forceNew === true) {
+            closeBatchInVault(vault, open.batchId, {
+              reason: 'AUTO_NEW_UPLOAD',
+              by: uploader,
+              closedAt: nowIso
+            });
+            autoClosedBatchId = open.batchId;
+            open = null;
+          } else if (options.mergeIntoOpen === true) {
+            // Explicitly add into current open shipment (same delivery / split PDF upload)
+          } else {
+            return {
+              needsDecision: true,
+              ingestedInvoices: 0,
+              ingestedLines: 0,
+              alreadyReceived,
+              openBatch: getBatchStats(open.batchId)
+            };
+          }
+        }
+      }
+
+      batchId = open
+        ? open.batchId
+        : generateNewShipmentBatchId(options.nowDate || new Date(nowIso), vault.batches);
+    }
+
+    const batchCreatedIso = autoClosedBatchId ? nextMonotonicIso(vault, new Date(new Date(nowIso).getTime() + 1)) : nowIso;
 
     if (!vault.batches[batchId]) {
       vault.batches[batchId] = {
         batchId,
         title: options.batchTitle || `SSJ Shipment · ${formatWeekBatchTitle(batchId)}`,
         branch: options.branch || 'Kota Sentosa',
-        createdAt: nowIso,
-        updatedAt: nowIso,
+        status: 'OPEN',
+        closedAt: '',
+        closedBy: '',
+        closeReason: '',
+        reopenedAt: '',
+        reopenedBy: '',
+        hqReportExportedAt: '',
+        hqReportExportedBy: '',
+        createdAt: batchCreatedIso,
+        updatedAt: batchCreatedIso,
         createdBy: uploader,
         invoices: {},
         items: []
@@ -1057,7 +1380,7 @@
     let addedLines = 0;
     let addedInvoices = 0;
 
-    invoicePayloads.forEach((inv, invIdx) => {
+    eligiblePayloads.forEach((inv, invIdx) => {
       if (!inv || !Array.isArray(inv.items) || inv.items.length === 0) return;
       const cleanInvNo = String(inv.invoiceNo || inv.docNumber || `INV-${invIdx + 1}`).trim().toUpperCase();
       const vendorName = String(inv.vendor || 'SSJ Pharma Sdn Bhd').trim();
@@ -1069,7 +1392,7 @@
         invoiceDate: inv.invoiceDate || '',
         amount: inv.amount || '',
         sourceFile: inv.sourceFile || '',
-        uploadedAt: nowIso,
+        uploadedAt: batchCreatedIso,
         uploadedBy: uploader,
         lineCount: inv.items.length
       };
@@ -1139,7 +1462,11 @@
             lastCheckedAt: '',
             complainReason: '',
             customRemark: '',
-            updatedAt: nowIso
+            hqResolvedAt: '',
+            hqResolvedBy: '',
+            hqResolutionNote: '',
+            hqResolvedUpdatedAt: '',
+            updatedAt: batchCreatedIso
           };
           batch.items.push(newLine);
           existingById.set(lineId, newLine);
@@ -1148,9 +1475,10 @@
       });
     });
 
-    batch.updatedAt = nowIso;
-    vault.activeBatchId = batchId;
-    vault.updatedAt = nowIso;
+    batch.updatedAt = batchCreatedIso;
+    vault.activeBatchId = computeOpenBatchIdFromMap(vault.batches);
+    vault.updatedAt = batchCreatedIso;
+    _hubViewingBatchId = batchId;
     saveLocalVault(vault);
     enqueuePendingOp({ type: 'ingest', batchId, count: addedLines });
 
@@ -1158,7 +1486,14 @@
       await syncWithCloud({ push: true });
     }
 
-    return { batchId, ingestedInvoices: addedInvoices || invoicePayloads.length, ingestedLines: addedLines };
+    return {
+      batchId,
+      ingestedInvoices: addedInvoices || eligiblePayloads.length,
+      ingestedLines: addedLines,
+      alreadyReceived,
+      autoClosedBatchId,
+      needsDecision: false
+    };
   }
 
   // ─── TEAMMATE FLOOR ACTIONS (TALLY / MULTI-BOX ADD / NOT TALLY / EXPIRY EDIT) ──
@@ -1170,11 +1505,35 @@
   }
 
   function findLineInVault(vault, batchId, lineId) {
-    const bId = batchId || vault.activeBatchId;
-    const batch = vault.batches?.[bId];
-    if (!batch || !Array.isArray(batch.items)) return { batch: null, line: null };
-    const line = batch.items.find(it => it && it.lineId === lineId) || null;
-    return { batch, line };
+    if (batchId) {
+      const explicitBatch = vault.batches?.[batchId];
+      if (!explicitBatch || !Array.isArray(explicitBatch.items)) return { batch: null, line: null };
+      const line = explicitBatch.items.find(it => it && it.lineId === lineId) || null;
+      return { batch: explicitBatch, line };
+    }
+
+    const openId = getOpenBatchId(vault);
+    if (openId && vault.batches?.[openId]) {
+      const openBatch = vault.batches[openId];
+      const foundInOpen = (openBatch.items || []).find(it => it && it.lineId === lineId) || null;
+      if (foundInOpen) return { batch: openBatch, line: foundInOpen };
+    }
+
+    // Fallback search across closed batches so stale phone requests receive an explicit 'This shipment is closed' rejection
+    const allBatches = sortBatchesNewestFirst(vault.batches);
+    for (const b of allBatches) {
+      const found = (b.items || []).find(it => it && it.lineId === lineId);
+      if (found) return { batch: b, line: found };
+    }
+    return { batch: null, line: null };
+  }
+
+  function closedShipmentErrorResult() {
+    return {
+      success: false,
+      closed: true,
+      message: 'This shipment is closed. Teammate phones can only check the latest open incoming shipment.'
+    };
   }
 
   async function markItemTallied(lineId, options = {}) {
@@ -1182,6 +1541,7 @@
     const checker = requireCheckerIdentity(options.checker);
     const { batch, line } = findLineInVault(vault, options.batchId, lineId);
     if (!batch || !line) return { success: false, message: 'SKU line not found.' };
+    if (batch.status === 'CLOSED') return closedShipmentErrorResult();
 
     const nowIso = new Date().toISOString();
     line.countMode = 'DIRECT_TALLY';
@@ -1219,6 +1579,7 @@
     const checker = requireCheckerIdentity(options.checker);
     const { batch, line } = findLineInVault(vault, options.batchId, lineId);
     if (!batch || !line) return { success: false, message: 'SKU line not found.' };
+    if (batch.status === 'CLOSED') return closedShipmentErrorResult();
 
     const nowIso = new Date().toISOString();
     if (!Array.isArray(line.boxCounts)) line.boxCounts = [];
@@ -1263,6 +1624,7 @@
     const checker = requireCheckerIdentity(options.checker);
     const { batch, line } = findLineInVault(vault, options.batchId, lineId);
     if (!batch || !line) return { success: false };
+    if (batch.status === 'CLOSED') return closedShipmentErrorResult();
 
     const nowIso = new Date().toISOString();
     if (Array.isArray(line.boxCounts)) {
@@ -1296,6 +1658,7 @@
     const checker = requireCheckerIdentity(options.checker);
     const { batch, line } = findLineInVault(vault, options.batchId, lineId);
     if (!batch || !line) return { success: false, message: 'SKU line not found.' };
+    if (batch.status === 'CLOSED') return closedShipmentErrorResult();
 
     // If physicalQty actually equals invoicedQty, treat as Tallied!
     if (physQty === Number(line.invoicedQty) && !options.forceDiscrepancy) {
@@ -1332,9 +1695,10 @@
 
   async function finalizeAllRemainingPartialsAsDiscrepancy(options = {}) {
     const vault = loadLocalVault();
-    const bId = options.batchId || vault.activeBatchId;
+    const bId = options.batchId || getOpenBatchId(vault);
     const batch = vault.batches?.[bId];
-    if (!batch || !Array.isArray(batch.items)) return { finalizedCount: 0 };
+    if (!batch || !Array.isArray(batch.items)) return { success: false, finalizedCount: 0 };
+    if (batch.status === 'CLOSED') return { ...closedShipmentErrorResult(), finalizedCount: 0 };
 
     const partials = batch.items.filter(it => it && it.status === 'PARTIAL');
     let count = 0;
@@ -1346,7 +1710,7 @@
     if (count > 0 && !options.skipCloudSync) {
       await syncWithCloud({ push: true });
     }
-    return { finalizedCount: count };
+    return { success: true, finalizedCount: count };
   }
 
   async function resetItemCheck(lineId, options = {}) {
@@ -1354,6 +1718,7 @@
     const checker = requireCheckerIdentity(options.checker);
     const { batch, line } = findLineInVault(vault, options.batchId, lineId);
     if (!batch || !line) return { success: false };
+    if (batch.status === 'CLOSED') return closedShipmentErrorResult();
 
     const nowIso = new Date().toISOString();
     if (Array.isArray(line.boxCounts)) {
@@ -1387,6 +1752,7 @@
     const checker = requireCheckerIdentity(options.checker);
     const { batch, line } = findLineInVault(vault, options.batchId, lineId);
     if (!batch || !line) return { success: false, message: 'SKU line not found.' };
+    if (batch.status === 'CLOSED') return closedShipmentErrorResult();
 
     const rawExpStr = String(newExpiryInput || '').trim();
     const normExp = rawExpStr ? normalizeExpiryDisplay(rawExpStr) : '';
@@ -1416,11 +1782,49 @@
     return { success: true, line };
   }
 
-  // ─── ANALYTICS & WHO-CHECKED-WHAT REPORT SUMMARIES ────────────────────────────
+  // ─── PHONE SEARCH (STRICTLY OPEN SHIPMENT ONLY, PENDING/PARTIAL SORTED FIRST) ─
+  function sortOpenShipmentItemsForFloor(items) {
+    const rank = { PARTIAL: 0, PENDING: 1, NOT_TALLY: 2, TALLIED: 3 };
+    return (Array.isArray(items) ? items.slice() : []).sort((a, b) => {
+      const ra = rank[a?.status] !== undefined ? rank[a.status] : 1;
+      const rb = rank[b?.status] !== undefined ? rank[b.status] : 1;
+      if (ra !== rb) return ra - rb;
+      const invCmp = String(a?.invoiceNo || '').localeCompare(String(b?.invoiceNo || ''));
+      if (invCmp !== 0) return invCmp;
+      return (Number(a?.lineNo) || 0) - (Number(b?.lineNo) || 0);
+    });
+  }
+
+  function searchOpenShipmentItems(queryStr = '', filters = {}) {
+    const openBatch = getOpenBatch();
+    if (!openBatch || openBatch.status === 'CLOSED' || !Array.isArray(openBatch.items)) {
+      return [];
+    }
+    const q = String(queryStr || '').trim().toLowerCase();
+    const invFilter = filters.invoiceNo && filters.invoiceNo !== 'ALL' ? String(filters.invoiceNo) : 'ALL';
+    const statusFilter = filters.status && filters.status !== 'ALL' ? String(filters.status) : 'ALL';
+
+    const matched = openBatch.items.filter(it => {
+      if (!it) return false;
+      if (invFilter !== 'ALL' && it.invoiceNo !== invFilter) return false;
+      if (statusFilter !== 'ALL' && it.status !== statusFilter) return false;
+      if (q) {
+        const hay = `${it.itemCode} ${it.itemDescription} ${it.invoiceNo} ${it.batchNumber || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    return sortOpenShipmentItemsForFloor(matched);
+  }
+
+  // ─── ANALYTICS, SHIPMENT LIFECYCLE CONTROLS & OPEN HQ ISSUES TRACKER ──────────
   function getActiveBatch(batchId) {
     const vault = loadLocalVault();
-    const id = batchId || vault.activeBatchId;
-    return (id && vault.batches?.[id]) ? vault.batches[id] : null;
+    if (batchId) {
+      return vault.batches?.[batchId] || null;
+    }
+    // Without explicit batchId, ONLY return the current OPEN shipment (never fall back to a CLOSED shipment!)
+    return getOpenBatch(vault);
   }
 
   function getBatchStats(batchId) {
@@ -1428,8 +1832,13 @@
     if (!batch || !Array.isArray(batch.items)) {
       return {
         batchId: '',
-        title: 'No Active SSJ Shipment',
+        title: 'Waiting for Next SSJ Invoices',
+        status: 'NONE',
+        closedAt: '',
+        closeReason: '',
+        hqReportExportedAt: '',
         invoiceCount: 0,
+        invoices: [],
         totalLines: 0,
         pending: 0,
         partial: 0,
@@ -1479,6 +1888,11 @@
     return {
       batchId: batch.batchId,
       title: batch.title,
+      status: batch.status || 'OPEN',
+      closedAt: batch.closedAt || '',
+      closedBy: batch.closedBy || '',
+      closeReason: batch.closeReason || '',
+      hqReportExportedAt: batch.hqReportExportedAt || '',
       invoiceCount: Object.keys(batch.invoices || {}).length,
       invoices: Object.values(batch.invoices || {}),
       totalLines,
@@ -1490,6 +1904,185 @@
       checkerLeaderboard,
       discrepancyItems
     };
+  }
+
+  async function closeBatchManually(batchId, options = {}) {
+    const vault = loadLocalVault();
+    const targetId = batchId || getOpenBatchId(vault);
+    const batch = targetId ? vault.batches?.[targetId] : null;
+    if (!batch) {
+      return { success: false, message: 'No open SSJ shipment found to close.' };
+    }
+    if (batch.status === 'CLOSED') {
+      return { success: true, alreadyClosed: true, batch };
+    }
+    const actor = options.by || resolveCurrentActorName('Manager');
+    closeBatchInVault(vault, targetId, {
+      reason: options.reason || 'MANUAL',
+      by: actor,
+      closedAt: options.closedAt || new Date().toISOString()
+    });
+    saveLocalVault(vault);
+    enqueuePendingOp({ type: 'close_batch', batchId: targetId, by: actor });
+    if (!options.skipCloudSync) {
+      await syncWithCloud({ push: true });
+    }
+    return { success: true, batch: vault.batches[targetId] };
+  }
+
+  async function reopenBatch(batchId, options = {}) {
+    const recSess = getReceivingSession();
+    const hubSess = (typeof window !== 'undefined' && typeof window.getSession === 'function') ? window.getSession() : null;
+    const isMgr = options.forceManager === true ||
+      (recSess && isManagerReceivingRole(recSess.role)) ||
+      (hubSess && isManagerReceivingRole(hubSess.role)) ||
+      (!recSess && !hubSess);
+    if (!isMgr) {
+      return { success: false, message: 'Only Pharmacist / ABM / Manager can reopen a closed shipment.' };
+    }
+
+    const vault = loadLocalVault();
+    const batch = batchId ? vault.batches?.[batchId] : null;
+    if (!batch) return { success: false, message: 'Shipment not found.' };
+
+    const nowIso = options.reopenedAt || new Date().toISOString();
+    const actor = options.by || resolveCurrentActorName('Manager');
+    batch.status = 'OPEN';
+    batch.reopenedAt = nowIso;
+    batch.reopenedBy = actor;
+    batch.closedAt = '';
+    batch.closedBy = '';
+    batch.closeReason = '';
+    batch.updatedAt = nowIso;
+    vault.activeBatchId = computeOpenBatchIdFromMap(vault.batches);
+    vault.updatedAt = nowIso;
+    _hubViewingBatchId = batch.batchId;
+
+    saveLocalVault(vault);
+    enqueuePendingOp({ type: 'reopen_batch', batchId: batch.batchId, by: actor });
+    if (!options.skipCloudSync) {
+      await syncWithCloud({ push: true });
+    }
+    return { success: true, batch };
+  }
+
+  function getClosedBatches() {
+    const vault = loadLocalVault();
+    return sortBatchesNewestFirst(vault.batches)
+      .filter(b => b.status === 'CLOSED')
+      .map(b => getBatchStats(b.batchId));
+  }
+
+  function getOpenHqIssues(options = {}) {
+    const vault = loadLocalVault();
+    const includeResolved = Boolean(options.includeResolved);
+    const issues = [];
+
+    sortBatchesNewestFirst(vault.batches).forEach(batch => {
+      if (!batch || batch.status !== 'CLOSED' || !Array.isArray(batch.items)) return;
+      batch.items.forEach(it => {
+        if (!it || (it.status !== 'NOT_TALLY' && it.status !== 'PARTIAL')) return;
+        const isResolved = Boolean(it.hqResolvedAt);
+        if (isResolved && !includeResolved) return;
+
+        const phys = Number.isFinite(Number(it.physicalQty)) ? Number(it.physicalQty) : 0;
+        const inv = Number(it.invoicedQty) || 0;
+        issues.push({
+          batchId: batch.batchId,
+          shipmentTitle: batch.title || batch.batchId,
+          closedAt: batch.closedAt || batch.updatedAt || '',
+          hqReportExportedAt: batch.hqReportExportedAt || '',
+          lineId: it.lineId,
+          invoiceNo: it.invoiceNo,
+          invoiceDate: it.invoiceDate || '',
+          itemCode: it.itemCode,
+          uom: it.uom,
+          itemDescription: it.itemDescription,
+          invoicedQty: inv,
+          physicalQty: phys,
+          variance: phys - inv,
+          complainReason: defaultComplainReason(inv, phys, it.complainReason),
+          remark: formatHqDiscrepancyRemark(inv, phys, it.uom, it.customRemark),
+          checkedBySummary: it.checkedBySummary || it.lastCheckedBy || '',
+          isResolved,
+          hqResolvedAt: it.hqResolvedAt || '',
+          hqResolvedBy: it.hqResolvedBy || '',
+          hqResolutionNote: it.hqResolutionNote || ''
+        });
+      });
+    });
+
+    return issues;
+  }
+
+  function locateClosedIssueLine(vault, batchIdOrLineId, maybeLineIdOrOpts, maybeOpts) {
+    let batchId = '';
+    let lineId = '';
+    let options = {};
+    if (typeof maybeLineIdOrOpts === 'string') {
+      batchId = batchIdOrLineId;
+      lineId = maybeLineIdOrOpts;
+      options = maybeOpts || {};
+    } else {
+      lineId = batchIdOrLineId;
+      options = maybeLineIdOrOpts || {};
+      batchId = options.batchId || '';
+    }
+
+    if (batchId && vault.batches?.[batchId]) {
+      const b = vault.batches[batchId];
+      const line = (b.items || []).find(it => it && it.lineId === lineId) || null;
+      return { batch: b, line, options };
+    }
+
+    for (const b of sortBatchesNewestFirst(vault.batches)) {
+      const line = (b.items || []).find(it => it && it.lineId === lineId);
+      if (line) return { batch: b, line, options };
+    }
+    return { batch: null, line: null, options };
+  }
+
+  async function resolveHqIssue(batchIdOrLineId, maybeLineIdOrOpts, maybeOpts) {
+    const vault = loadLocalVault();
+    const { batch, line, options } = locateClosedIssueLine(vault, batchIdOrLineId, maybeLineIdOrOpts, maybeOpts);
+    if (!batch || !line) return { success: false, message: 'Discrepancy line not found.' };
+
+    const nowIso = new Date().toISOString();
+    const actor = options.by || resolveCurrentActorName('Manager');
+    line.hqResolvedAt = nowIso;
+    line.hqResolvedBy = actor;
+    line.hqResolutionNote = options.note !== undefined ? String(options.note).trim() : (line.hqResolutionNote || '');
+    line.hqResolvedUpdatedAt = nowIso;
+
+    batch.updatedAt = nowIso;
+    vault.updatedAt = nowIso;
+    saveLocalVault(vault);
+    enqueuePendingOp({ type: 'resolve_hq_issue', batchId: batch.batchId, lineId: line.lineId, by: actor });
+    if (!options.skipCloudSync) {
+      await syncWithCloud({ push: true });
+    }
+    return { success: true, line, batchId: batch.batchId };
+  }
+
+  async function reopenHqIssue(batchIdOrLineId, maybeLineIdOrOpts, maybeOpts) {
+    const vault = loadLocalVault();
+    const { batch, line, options } = locateClosedIssueLine(vault, batchIdOrLineId, maybeLineIdOrOpts, maybeOpts);
+    if (!batch || !line) return { success: false, message: 'Discrepancy line not found.' };
+
+    const nowIso = new Date().toISOString();
+    const actor = options.by || resolveCurrentActorName('Manager');
+    line.hqResolvedAt = '';
+    line.hqResolvedBy = '';
+    line.hqResolvedUpdatedAt = nowIso;
+
+    batch.updatedAt = nowIso;
+    vault.updatedAt = nowIso;
+    saveLocalVault(vault);
+    enqueuePendingOp({ type: 'reopen_hq_issue', batchId: batch.batchId, lineId: line.lineId, by: actor });
+    if (!options.skipCloudSync) {
+      await syncWithCloud({ push: true });
+    }
+    return { success: true, line, batchId: batch.batchId };
   }
 
   // ─── COMPLAINANT HEADER PREFERENCES ───────────────────────────────────────────
@@ -1703,10 +2296,16 @@
     const yyyy = reportDate.getFullYear();
     const fileName = `STOCK PROBLEM - ${dd}.${mm}.${yyyy}.xlsx`;
 
-    return { workbook: wb, fileName, discrepancyCount: discrepancyList.length };
+    return { workbook: wb, fileName, discrepancyCount: discrepancyList.length, batchId: batch ? batch.batchId : '' };
   }
 
   function triggerBlobDownload(buffer, fileName, mimeType) {
+    if (typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return false;
+    }
+    if (typeof document === 'undefined' || !document.body || typeof document.body.appendChild !== 'function') {
+      return false;
+    }
     const blob = new Blob([buffer], {
       type: mimeType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     });
@@ -1715,16 +2314,71 @@
     a.href = url;
     a.download = fileName;
     document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    if (typeof a.click === 'function') a.click();
+    if (typeof document.body.removeChild === 'function') document.body.removeChild(a);
+    setTimeout(() => {
+      try { URL.revokeObjectURL(url); } catch (_) {}
+    }, 1500);
+    return true;
+  }
+
+  async function recordHqReportExportAndMaybeAutoClose(batchId, options = {}) {
+    if (!batchId) return { autoClosed: false, status: 'NONE' };
+    const vault = loadLocalVault();
+    const batch = vault.batches?.[batchId];
+    if (!batch) return { autoClosed: false, status: 'NONE' };
+
+    const nowIso = new Date().toISOString();
+    const actor = options.by || resolveCurrentActorName('Manager');
+    batch.hqReportExportedAt = nowIso;
+    batch.hqReportExportedBy = actor;
+    batch.updatedAt = nowIso;
+
+    let autoClosed = false;
+    if (batch.status !== 'CLOSED' && options.autoClose !== false && isBatchFullyResolved(batch)) {
+      closeBatchInVault(vault, batchId, {
+        reason: 'AUTO_EXPORTED',
+        by: actor,
+        closedAt: nowIso
+      });
+      autoClosed = true;
+    } else {
+      vault.updatedAt = nowIso;
+    }
+
+    saveLocalVault(vault);
+    enqueuePendingOp({ type: 'hq_report_exported', batchId, autoClosed, by: actor });
+    if (!options.skipCloudSync) {
+      await syncWithCloud({ push: true });
+    }
+    renderHubSummaryBanner();
+    const modal = typeof document !== 'undefined' ? document.getElementById('ssjReceivingHubReportModal') : null;
+    if (modal && modal.classList && !modal.classList.contains('hidden')) {
+      renderHubReportModalBody();
+    }
+    return { autoClosed, status: batch.status };
   }
 
   async function exportHqStockProblemExcel(options = {}) {
-    const { workbook, fileName, discrepancyCount } = await buildHqStockProblemWorkbook(options);
+    const resolvedBatchId = options.batch?.batchId || options.batchId || _hubViewingBatchId || getOpenBatchId();
+    const { workbook, fileName, discrepancyCount } = await buildHqStockProblemWorkbook({
+      ...options,
+      batchId: resolvedBatchId
+    });
     const buffer = await workbook.xlsx.writeBuffer();
-    triggerBlobDownload(buffer, fileName);
-    return { fileName, discrepancyCount };
+    if (!options.skipDownload) {
+      triggerBlobDownload(buffer, fileName);
+    }
+    const lifecycleRes = await recordHqReportExportAndMaybeAutoClose(resolvedBatchId, options);
+    if (lifecycleRes.autoClosed && typeof window !== 'undefined' && typeof window.showExpiryToast === 'function') {
+      window.showExpiryToast(`📥 Exported ${fileName} & auto-closed shipment (100% checked — teammate phones cleared for next upload)!`, 6000);
+    }
+    return {
+      fileName,
+      discrepancyCount,
+      batchId: resolvedBatchId,
+      autoClosed: lifecycleRes.autoClosed
+    };
   }
 
   // ─── INTERNAL CHECKER ACCOUNTABILITY EXCEL EXPORT (WHO CHECKED EVERY SKU) ─────
@@ -1734,7 +2388,8 @@
       : (typeof window !== 'undefined' && window.ExcelJS ? window.ExcelJS : null);
     if (!ExcelLib) throw new Error('ExcelJS engine is not loaded.');
 
-    const batch = options.batch || getActiveBatch(options.batchId);
+    const resolvedBatchId = options.batch?.batchId || options.batchId || _hubViewingBatchId || getOpenBatchId();
+    const batch = options.batch || getActiveBatch(resolvedBatchId);
     if (!batch || !Array.isArray(batch.items) || batch.items.length === 0) {
       throw new Error('No SSJ stock receiving items available to export.');
     }
@@ -1798,13 +2453,16 @@
     const yyyy = d.getFullYear();
     const fileName = `SSJ_CHECKER_AUDIT_KS01_${dd}.${mm}.${yyyy}.xlsx`;
     const buffer = await wb.xlsx.writeBuffer();
-    triggerBlobDownload(buffer, fileName);
-    return { fileName, rowCount: batch.items.length };
+    if (!options.skipDownload) {
+      triggerBlobDownload(buffer, fileName);
+    }
+    return { fileName, rowCount: batch.items.length, batchId: batch.batchId };
   }
 
   // ─── PRINTABLE HQ DISCREPANCY PDF VIEW ────────────────────────────────────────
   function openPrintableHqStockProblemReport(options = {}) {
-    const batch = options.batch || getActiveBatch(options.batchId);
+    const resolvedBatchId = options.batch?.batchId || options.batchId || _hubViewingBatchId || getOpenBatchId();
+    const batch = options.batch || getActiveBatch(resolvedBatchId);
     const allItems = (batch && Array.isArray(batch.items)) ? batch.items : [];
     const discrepancyList = allItems.filter(it => it && (it.status === 'NOT_TALLY' || it.status === 'PARTIAL'));
     const hdr = { ...getComplainantHeaderPrefs(), ...(options.header || {}) };
@@ -1829,48 +2487,128 @@
       `;
     }).join('');
 
-    const win = window.open('', '_blank');
-    if (!win) return;
-    win.document.write(`<!DOCTYPE html><html><head><title>STOCK PROBLEM - ${escHtml(dateDisp)}</title>
-      <style>
-        body { font-family: Calibri, Arial, sans-serif; padding: 20px; color: #000; }
-        table { border-collapse: collapse; width: 100%; font-size: 12px; }
-        th, td { border: 1px solid #000; padding: 6px 8px; }
-        .hdr-table { width: 68%; margin-bottom: 16px; }
-        .hdr-table td:first-child { font-weight: bold; width: 210px; }
-        .hdr-table td:last-child { text-align: center; }
-        .ex-row td { background: #95B3D7; text-align: center; }
-        @media print { .no-print { display: none; } }
-      </style></head><body>
-      <div class="no-print" style="margin-bottom:14px;">
-        <button onclick="window.print()" style="padding:8px 16px;font-weight:bold;background:#1e3a8a;color:#fff;border:none;border-radius:6px;cursor:pointer;">Print / Save as PDF</button>
-      </div>
-      <table class="hdr-table">
-        <tr><td>NAME OF PHARMACY :</td><td>${escHtml(hdr.pharmacyName)}</td></tr>
-        <tr><td>FULL NAME OF COMPLAINANT :</td><td>${escHtml(String(hdr.complainantName).toUpperCase())}</td></tr>
-        <tr><td>POSITION :</td><td>${escHtml(String(hdr.position).toUpperCase())}</td></tr>
-        <tr><td>TEL CONTACT :</td><td>${escHtml(hdr.telContact)}</td></tr>
-        <tr><td>ADDRESS OF PHARMACY :</td><td>${escHtml(hdr.address)}</td></tr>
-        <tr><td>EMAIL OF COMPLAINANT :</td><td style="color:blue;text-decoration:underline;">${escHtml(hdr.email)}</td></tr>
-      </table>
-      <table>
-        <thead>
-          <tr>
-            <th>NO.</th><th>DATE OF COMPLAIN</th><th>INVOICE NO.</th><th>ITEM CODE</th>
-            <th>UOM</th><th>PRODUCT DESCRIPTION</th><th>REASON OF COMPLAIN</th>
-            <th>QUANTITY IN INVOICE</th><th>REMARK</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr class="ex-row">
-            <td>EXAMPLE:</td><td>25/02/2025</td><td>123456 (EXAMPLE)</td><td>101684</td>
-            <td>BOX</td><td>DICLORAN TAB</td><td>kurang supply</td><td>4</td><td>bill 4 box, received 2 box</td>
-          </tr>
-          ${rowsHtml || '<tr><td colspan="9" style="text-align:center;padding:16px;">No stock discrepancies recorded.</td></tr>'}
-        </tbody>
-      </table>
-      </body></html>`);
-    win.document.close();
+    const win = (typeof window !== 'undefined' && typeof window.open === 'function') ? window.open('', '_blank') : null;
+    if (win && win.document && typeof win.document.write === 'function') {
+      win.document.write(`<!DOCTYPE html><html><head><title>STOCK PROBLEM - ${escHtml(dateDisp)}</title>
+        <style>
+          body { font-family: Calibri, Arial, sans-serif; padding: 20px; color: #000; }
+          table { border-collapse: collapse; width: 100%; font-size: 12px; }
+          th, td { border: 1px solid #000; padding: 6px 8px; }
+          .hdr-table { width: 68%; margin-bottom: 16px; }
+          .hdr-table td:first-child { font-weight: bold; width: 210px; }
+          .hdr-table td:last-child { text-align: center; }
+          .ex-row td { background: #95B3D7; text-align: center; }
+          @media print { .no-print { display: none; } }
+        </style></head><body>
+        <div class="no-print" style="margin-bottom:14px;">
+          <button onclick="window.print()" style="padding:8px 16px;font-weight:bold;background:#1e3a8a;color:#fff;border:none;border-radius:6px;cursor:pointer;">Print / Save as PDF</button>
+        </div>
+        <table class="hdr-table">
+          <tr><td>NAME OF PHARMACY :</td><td>${escHtml(hdr.pharmacyName)}</td></tr>
+          <tr><td>FULL NAME OF COMPLAINANT :</td><td>${escHtml(String(hdr.complainantName).toUpperCase())}</td></tr>
+          <tr><td>POSITION :</td><td>${escHtml(String(hdr.position).toUpperCase())}</td></tr>
+          <tr><td>TEL CONTACT :</td><td>${escHtml(hdr.telContact)}</td></tr>
+          <tr><td>ADDRESS OF PHARMACY :</td><td>${escHtml(hdr.address)}</td></tr>
+          <tr><td>EMAIL OF COMPLAINANT :</td><td style="color:blue;text-decoration:underline;">${escHtml(hdr.email)}</td></tr>
+        </table>
+        <table>
+          <thead>
+            <tr>
+              <th>NO.</th><th>DATE OF COMPLAIN</th><th>INVOICE NO.</th><th>ITEM CODE</th>
+              <th>UOM</th><th>PRODUCT DESCRIPTION</th><th>REASON OF COMPLAIN</th>
+              <th>QUANTITY IN INVOICE</th><th>REMARK</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="ex-row">
+              <td>EXAMPLE:</td><td>25/02/2025</td><td>123456 (EXAMPLE)</td><td>101684</td>
+              <td>BOX</td><td>DICLORAN TAB</td><td>kurang supply</td><td>4</td><td>bill 4 box, received 2 box</td>
+            </tr>
+            ${rowsHtml || '<tr><td colspan="9" style="text-align:center;padding:16px;">No stock discrepancies recorded.</td></tr>'}
+          </tbody>
+        </table>
+        </body></html>`);
+      if (typeof win.document.close === 'function') win.document.close();
+    }
+
+    if (resolvedBatchId) {
+      recordHqReportExportAndMaybeAutoClose(resolvedBatchId, options).catch(() => {});
+    }
+    return { batchId: resolvedBatchId, discrepancyCount: discrepancyList.length };
+  }
+
+  // ─── UPLOAD CONFLICT SAFETY MODAL (WHEN UNFINISHED SHIPMENT STILL OPEN) ───────
+  function promptUploadShipmentDecision(openBatchSummary, incomingInvoices = []) {
+    if (typeof window !== 'undefined' && typeof window._pmgSsjUploadDecisionHandler === 'function') {
+      return Promise.resolve(window._pmgSsjUploadDecisionHandler(openBatchSummary, incomingInvoices));
+    }
+    if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') {
+      if (typeof confirm === 'function') {
+        const startNew = confirm(
+          `Current SSJ Shipment "${openBatchSummary?.title || ''}" still has ${(openBatchSummary?.pending || 0) + (openBatchSummary?.partial || 0)} unchecked item(s).\n\n` +
+          `Press OK to CLOSE it and start a NEW shipment for these ${incomingInvoices.length} incoming invoice(s).\n` +
+          `Press Cancel to ADD these invoices into the current open shipment.`
+        );
+        return Promise.resolve(startNew ? 'NEW' : 'MERGE');
+      }
+      return Promise.resolve('NEW');
+    }
+
+    return new Promise(resolve => {
+      const existing = document.getElementById('ssjShipmentUploadDecisionModal');
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+
+      const uncheckedCnt = (Number(openBatchSummary?.pending) || 0) + (Number(openBatchSummary?.partial) || 0);
+      const checkedCnt = (Number(openBatchSummary?.tallied) || 0) + (Number(openBatchSummary?.notTally) || 0);
+      const totalCnt = Number(openBatchSummary?.totalLines) || 0;
+
+      const wrap = document.createElement('div');
+      wrap.id = 'ssjShipmentUploadDecisionModal';
+      wrap.className = 'fixed inset-0 z-[70] flex items-center justify-center bg-black/70 backdrop-blur-xs p-4';
+      wrap.innerHTML = `
+        <div class="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-200">
+          <div class="bg-gradient-to-r from-indigo-950 via-blue-950 to-slate-900 text-white px-5 py-4">
+            <div class="flex items-center gap-2.5">
+              <i class="fa-solid fa-boxes-packing text-amber-300 text-lg"></i>
+              <div>
+                <h3 class="font-extrabold text-sm">Unfinished SSJ Shipment Still Open</h3>
+                <p class="text-[11px] text-blue-200">Prevent mixing old &amp; new invoices on teammates' phones</p>
+              </div>
+            </div>
+          </div>
+          <div class="p-5 space-y-3.5 text-xs text-slate-700">
+            <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 space-y-1">
+              <div class="font-extrabold">${escHtml(openBatchSummary?.title || 'Current Open Shipment')}</div>
+              <div>Progress: <b>${checkedCnt}/${totalCnt} SKUs checked</b> · <b class="text-rose-700">${uncheckedCnt} SKU(s) still unchecked</b></div>
+            </div>
+            <p class="leading-relaxed">
+              You are uploading <b>${incomingInvoices.length} new SSJ invoice(s)</b>. How should the phone receiving app (<code class="text-indigo-700 font-bold">/receiving/</code>) handle them?
+            </p>
+            <div class="space-y-2 pt-1">
+              <button type="button" data-choice="NEW" class="w-full p-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-left shadow transition cursor-pointer">
+                <div class="font-extrabold text-xs flex items-center justify-between">
+                  <span><i class="fa-solid fa-circle-check mr-1.5"></i>Close Old Shipment &amp; Start Fresh Shipment (Recommended)</span>
+                </div>
+                <div class="text-[11px] text-indigo-100 mt-0.5">Archives the old shipment to Hub history so teammates ONLY search these new incoming invoices.</div>
+              </button>
+              <button type="button" data-choice="MERGE" class="w-full p-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-left transition cursor-pointer">
+                <div class="font-extrabold text-xs"><i class="fa-solid fa-layer-group mr-1.5 text-indigo-600"></i>Add to Current Open Shipment</div>
+                <div class="text-[11px] text-slate-500 mt-0.5">Use only if these PDFs belong to the exact same delivery currently being unpacked.</div>
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const finish = (choice) => {
+        if (wrap.parentNode) wrap.parentNode.removeChild(wrap);
+        resolve(choice);
+      };
+      wrap.querySelectorAll('button[data-choice]').forEach(btn => {
+        btn.addEventListener('click', () => finish(btn.getAttribute('data-choice')));
+      });
+      document.body.appendChild(wrap);
+    });
   }
 
   // ─── MANAGER HUB UI WIDGET (EMBEDDED INSIDE PMG HUB STOCK EXPIRY TAB) ─────────
@@ -1880,14 +2618,24 @@
     return `${base}/receiving/`;
   }
 
+  function formatCloseReasonLabel(reason) {
+    if (reason === 'AUTO_EXPORTED') return 'Auto-closed after 100% check + HQ Report export';
+    if (reason === 'AUTO_NEW_UPLOAD') return 'Auto-closed when new incoming invoices uploaded';
+    if (reason === 'LEGACY_MIGRATED') return 'Archived past shipment';
+    return 'Closed manually by Manager';
+  }
+
   function renderHubSummaryBanner() {
-    const bar = document.getElementById('ssjReceivingHubBar');
+    const bar = typeof document !== 'undefined' ? document.getElementById('ssjReceivingHubBar') : null;
     if (!bar) return;
 
-    const stats = getBatchStats();
+    const stats = getBatchStats(); // Strictly OPEN shipment only!
+    const closedBatches = getClosedBatches();
+    const openHqIssues = getOpenHqIssues();
     const recUrl = getStandaloneReceivingUrl();
 
     if (!stats.batchId || stats.totalLines === 0) {
+      const hasHistory = closedBatches.length > 0;
       bar.innerHTML = `
         <div class="bg-gradient-to-r from-indigo-950 via-blue-950 to-slate-900 text-white rounded-xl p-4 mb-5 border border-indigo-700/60 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div class="flex items-start gap-3">
@@ -1897,14 +2645,27 @@
             <div>
               <div class="flex items-center gap-2 flex-wrap">
                 <h3 class="text-sm font-extrabold text-white">SSJ Weekly Invoice Stock Receiving &amp; Phone Tally Checker</h3>
-                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-500/20 text-teal-200 border border-teal-400/40">Zero Double-Work Bridge</span>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-500/20 text-teal-200 border border-teal-400/40">Current Shipment Only</span>
+                ${hasHistory ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-700 text-slate-200 border border-slate-500/50"><i class="fa-solid fa-lock mr-1"></i>Phones Cleared (${closedBatches.length} Archived)</span>` : ''}
               </div>
               <p class="text-xs text-blue-200/90 mt-0.5 leading-relaxed">
-                Drop your 8–10 pre-ready SSJ Invoice PDFs below once — they auto-file to OneDrive, add expiries here, and publish all SKUs to your teammates' phone checker (<code class="text-amber-300">/receiving/</code>).
+                ${hasHistory
+                  ? 'Previous SSJ shipment is closed — teammates cannot search old invoices on their phones. Drop your next incoming SSJ Invoice PDFs below to open a fresh shipment!'
+                  : 'Drop your 8–10 pre-ready SSJ Invoice PDFs below once — they auto-file to OneDrive, add expiries here, and publish all SKUs to your teammates\' phone checker (<code class="text-amber-300">/receiving/</code>).'}
               </p>
             </div>
           </div>
           <div class="flex items-center gap-2 flex-wrap shrink-0">
+            ${openHqIssues.length > 0 ? `
+              <button type="button" onclick="window.pmgSsjReceiving.openHubReportModal('hq_issues')" class="px-3 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold rounded-lg shadow transition flex items-center gap-1.5 cursor-pointer">
+                <i class="fa-solid fa-triangle-exclamation"></i> Open HQ Issues (${openHqIssues.length})
+              </button>
+            ` : ''}
+            ${hasHistory ? `
+              <button type="button" onclick="window.pmgSsjReceiving.openHubReportModal('shipment')" class="px-3 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold rounded-lg shadow transition flex items-center gap-1.5 cursor-pointer">
+                <i class="fa-solid fa-clock-rotate-left"></i> Shipment History (${closedBatches.length})
+              </button>
+            ` : ''}
             <button type="button" onclick="window.pmgSsjReceiving.syncAndRefreshHub(true)" class="px-3 py-2 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-lg border border-white/20 transition flex items-center gap-1.5 cursor-pointer">
               <i class="fa-solid fa-cloud-arrow-down text-sky-300"></i> Pull Phone Updates
             </button>
@@ -1929,6 +2690,9 @@
         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div class="space-y-1">
             <div class="flex items-center gap-2 flex-wrap">
+              <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/25 text-emerald-200 border border-emerald-400/50">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> OPEN ON PHONES
+              </span>
               <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-indigo-500/30 text-indigo-200 border border-indigo-400/40">
                 <i class="fa-solid fa-boxes-packing"></i> ${escHtml(stats.title)}
               </span>
@@ -1959,11 +2723,19 @@
             <button type="button" onclick="window.pmgSsjReceiving.syncAndRefreshHub(true)" class="px-3 py-2 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-lg border border-white/20 transition flex items-center gap-1.5 cursor-pointer" title="Pull latest taps & expiry updates from teammates' phones">
               <i class="fa-solid fa-arrows-rotate text-sky-300"></i> Sync Phones
             </button>
-            <button type="button" onclick="window.pmgSsjReceiving.openHubReportModal()" class="px-3 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold rounded-lg shadow transition flex items-center gap-1.5 cursor-pointer">
+            <button type="button" onclick="window.pmgSsjReceiving.openHubReportModal('shipment', '${escHtml(stats.batchId)}')" class="px-3 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold rounded-lg shadow transition flex items-center gap-1.5 cursor-pointer">
               <i class="fa-solid fa-clipboard-user"></i> Checker Report (${stats.notTally} Issue${stats.notTally === 1 ? '' : 's'})
             </button>
-            <button type="button" onclick="window.pmgSsjReceiving.exportHqStockProblemExcel()" class="px-3 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold rounded-lg shadow transition flex items-center gap-1.5 cursor-pointer" title="Download official HQ STOCK PROBLEM - DD.MM.YYYY.xlsx">
+            ${openHqIssues.length > 0 ? `
+              <button type="button" onclick="window.pmgSsjReceiving.openHubReportModal('hq_issues')" class="px-2.5 py-2 bg-rose-950/90 hover:bg-rose-900 text-rose-200 border border-rose-400/40 text-xs font-extrabold rounded-lg transition flex items-center gap-1 cursor-pointer" title="Unresolved HQ discrepancies from past closed shipments">
+                <i class="fa-solid fa-clock-rotate-left"></i> HQ Follow-Up (${openHqIssues.length})
+              </button>
+            ` : ''}
+            <button type="button" onclick="window.pmgSsjReceiving.exportHqStockProblemExcel({ batchId: '${escHtml(stats.batchId)}' })" class="px-3 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold rounded-lg shadow transition flex items-center gap-1.5 cursor-pointer" title="Download official HQ STOCK PROBLEM - DD.MM.YYYY.xlsx (auto-closes shipment if 100% checked)">
               <i class="fa-solid fa-file-excel"></i> HQ STOCK PROBLEM (.xlsx)
+            </button>
+            <button type="button" onclick="window.pmgSsjReceiving.closeShipmentFromHubPrompt('${escHtml(stats.batchId)}')" class="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-white/20 text-xs font-extrabold rounded-lg transition flex items-center gap-1.5 cursor-pointer" title="Close this shipment so phones clear & next upload starts a new shipment">
+              <i class="fa-solid fa-lock text-amber-300"></i> Close Shipment
             </button>
             <button type="button" onclick="window.pmgSsjReceiving.copyReceivingLinkForTeammates()" class="px-2.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg shadow transition flex items-center gap-1 cursor-pointer" title="Copy /receiving/ phone link for WhatsApp group">
               <i class="fa-brands fa-whatsapp"></i> Link
@@ -1980,13 +2752,17 @@
   async function syncAndRefreshHub(showToastMsg) {
     await syncWithCloud({ push: false });
     renderHubSummaryBanner();
-    const modal = document.getElementById('ssjReceivingHubReportModal');
-    if (modal && !modal.classList.contains('hidden')) {
+    const modal = typeof document !== 'undefined' ? document.getElementById('ssjReceivingHubReportModal') : null;
+    if (modal && modal.classList && !modal.classList.contains('hidden')) {
       renderHubReportModalBody();
     }
-    if (showToastMsg && typeof window.showExpiryToast === 'function') {
+    if (showToastMsg && typeof window !== 'undefined' && typeof window.showExpiryToast === 'function') {
       const st = getBatchStats();
-      window.showExpiryToast(`✅ Synced phone checks! ${st.tallied}/${st.totalLines} tallied · ${st.notTally} discrepancy item(s).`);
+      if (st.batchId) {
+        window.showExpiryToast(`✅ Synced phone checks! ${st.tallied}/${st.totalLines} tallied · ${st.notTally} discrepancy item(s).`);
+      } else {
+        window.showExpiryToast(`✅ Synced SSJ Receiving vault! No open shipment active on phones.`);
+      }
     }
   }
 
@@ -1994,93 +2770,320 @@
     const url = getStandaloneReceivingUrl();
     const st = getBatchStats();
     const msg = `📦 *PMG Kota Sentosa — SSJ Stock Receiving Checker*\n${st.batchId ? `${st.title} (${st.invoiceCount} Invoices · ${st.totalLines} SKUs)\n` : ''}Open on your phone & sign in with your PMG Staff username/password:\n${url}`;
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       navigator.clipboard.writeText(msg).then(() => {
-        if (typeof window.showExpiryToast === 'function') {
+        if (typeof window !== 'undefined' && typeof window.showExpiryToast === 'function') {
           window.showExpiryToast('📋 Copied /receiving/ phone link & WhatsApp message!');
-        } else {
+        } else if (typeof alert === 'function') {
           alert('Copied /receiving/ link to clipboard!');
         }
-      }).catch(() => prompt('Copy this link for your teammates:', url));
-    } else {
+      }).catch(() => { if (typeof prompt === 'function') prompt('Copy this link for your teammates:', url); });
+    } else if (typeof prompt === 'function') {
       prompt('Copy this link for your teammates:', url);
     }
   }
 
-  function openHubReportModal() {
-    const modal = document.getElementById('ssjReceivingHubReportModal');
+  function resolveHubViewingBatch(vault) {
+    const v = vault || loadLocalVault();
+    if (_hubViewingBatchId && v.batches?.[_hubViewingBatchId]) {
+      return v.batches[_hubViewingBatchId];
+    }
+    const open = getOpenBatch(v);
+    if (open) {
+      _hubViewingBatchId = open.batchId;
+      return open;
+    }
+    const sorted = sortBatchesNewestFirst(v.batches);
+    if (sorted.length > 0) {
+      _hubViewingBatchId = sorted[0].batchId;
+      return sorted[0];
+    }
+    _hubViewingBatchId = '';
+    return null;
+  }
+
+  function openHubReportModal(initialTab, batchId) {
+    const modal = typeof document !== 'undefined' ? document.getElementById('ssjReceivingHubReportModal') : null;
     if (!modal) return;
+    if (initialTab === 'hq_issues' || initialTab === 'shipment') {
+      _hubModalActiveTab = initialTab;
+    }
+    if (batchId) {
+      _hubViewingBatchId = batchId;
+    } else if (!_hubViewingBatchId) {
+      resolveHubViewingBatch();
+    }
     modal.classList.remove('hidden');
-    syncWithCloud({ push: false }).then(() => renderHubReportModalBody());
+    syncWithCloud({ push: false }).then(() => renderHubReportModalBody()).catch(() => {});
     renderHubReportModalBody();
   }
 
   function closeHubReportModal() {
-    const modal = document.getElementById('ssjReceivingHubReportModal');
+    const modal = typeof document !== 'undefined' ? document.getElementById('ssjReceivingHubReportModal') : null;
     if (modal) modal.classList.add('hidden');
   }
 
-  function startNewReceivingBatchPrompt() {
-    if (typeof confirm === 'function' && !confirm('Start a fresh SSJ Weekly Stock Receiving Batch for new incoming invoices? (Previous batch stays archived in history)')) {
+  function setHubModalTab(tabName) {
+    _hubModalActiveTab = tabName === 'hq_issues' ? 'hq_issues' : 'shipment';
+    renderHubReportModalBody();
+  }
+
+  function toggleShowResolvedHqIssues() {
+    _hubShowResolvedHqIssues = !_hubShowResolvedHqIssues;
+    renderHubReportModalBody();
+  }
+
+  async function closeShipmentFromHubPrompt(batchId) {
+    const vault = loadLocalVault();
+    const targetId = batchId || getOpenBatchId(vault);
+    const batch = targetId ? vault.batches?.[targetId] : null;
+    if (!batch || batch.status === 'CLOSED') return;
+
+    const st = getBatchStats(targetId);
+    const unchecked = st.pending + st.partial;
+    const msg = unchecked > 0
+      ? `Close "${st.title}" now?\n\n⚠️ Note: ${unchecked} SKU(s) are still Pending/Partial.\nClosing removes this shipment from teammates' phones so your next SSJ PDF upload starts a clean new shipment.`
+      : `Close "${st.title}" (${st.tallied} Tallied · ${st.notTally} Not Tally)?\n\nTeammate phones will be cleared for your next incoming SSJ invoices, and this shipment remains accessible here in Hub Shipment History.`;
+
+    if (typeof confirm === 'function' && !confirm(msg)) return;
+
+    await closeBatchManually(targetId, { reason: 'MANUAL' });
+    _hubViewingBatchId = targetId;
+    renderHubSummaryBanner();
+    renderHubReportModalBody();
+    if (typeof window !== 'undefined' && typeof window.showExpiryToast === 'function') {
+      window.showExpiryToast('🔒 Shipment closed! Teammate phones cleared for next incoming SSJ invoices.');
+    }
+  }
+
+  async function reopenShipmentFromHubPrompt(batchId) {
+    if (!batchId) return;
+    const openNow = getOpenBatch();
+    const warnExtra = openNow && openNow.batchId !== batchId
+      ? `\n\nNote: "${openNow.title}" is currently OPEN. Reopening an older shipment is only for administrative correction.`
+      : `\n\nNote: While reopened, its SKUs will become active on teammates' phones again until closed.`;
+    if (typeof confirm === 'function' && !confirm(`Reopen this closed SSJ shipment?${warnExtra}`)) return;
+
+    const res = await reopenBatch(batchId);
+    if (!res.success && typeof alert === 'function') {
+      alert(res.message || 'Unable to reopen shipment.');
       return;
     }
-    const vault = loadLocalVault();
-    const d = new Date();
-    const baseId = getWeekBatchId(d);
-    const uniqueId = vault.batches[baseId] ? `${baseId}_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}` : baseId;
-    const nowIso = d.toISOString();
-    vault.batches[uniqueId] = {
-      batchId: uniqueId,
-      title: `SSJ Shipment · ${formatWeekBatchTitle(baseId)}`,
-      branch: 'Kota Sentosa',
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      createdBy: getReceivingSession()?.displayName || 'Manager',
-      invoices: {},
-      items: []
-    };
-    vault.activeBatchId = uniqueId;
-    vault.updatedAt = nowIso;
-    saveLocalVault(vault);
-    syncWithCloud({ push: true }).catch(() => {});
+    renderHubSummaryBanner();
+    renderHubReportModalBody();
+    if (typeof window !== 'undefined' && typeof window.showExpiryToast === 'function') {
+      window.showExpiryToast('🔓 Shipment reopened.');
+    }
+  }
+
+  async function resolveHqIssueFromHubPrompt(batchId, lineId) {
+    let note = '';
+    if (typeof prompt === 'function') {
+      const ans = prompt('Optional HQ Resolution Note (e.g. "CN #90122 received" or "Replaced in next SSJ delivery"):', '');
+      if (ans === null) return;
+      note = ans;
+    }
+    await resolveHqIssue(batchId, lineId, { note });
+    renderHubSummaryBanner();
+    renderHubReportModalBody();
+    if (typeof window !== 'undefined' && typeof window.showExpiryToast === 'function') {
+      window.showExpiryToast('✅ Marked HQ stock discrepancy as resolved!');
+    }
+  }
+
+  async function unresolveHqIssueFromHub(batchId, lineId) {
+    await reopenHqIssue(batchId, lineId);
     renderHubSummaryBanner();
     renderHubReportModalBody();
   }
 
+  async function startNewReceivingBatchPrompt() {
+    const open = getOpenBatch();
+    if (open) {
+      if (typeof confirm === 'function' && !confirm(`Close current open shipment "${open.title}" so your next SSJ invoice upload starts a brand-new shipment? (History & HQ reports stay archived in Hub)`)) {
+        return;
+      }
+      await closeBatchManually(open.batchId, { reason: 'MANUAL' });
+      _hubViewingBatchId = open.batchId;
+      renderHubSummaryBanner();
+      renderHubReportModalBody();
+      if (typeof window !== 'undefined' && typeof window.showExpiryToast === 'function') {
+        window.showExpiryToast('🔒 Current shipment closed! Upload your new SSJ PDFs to open the new shipment.');
+      }
+      return;
+    }
+    if (typeof window !== 'undefined' && typeof window.showExpiryToast === 'function') {
+      window.showExpiryToast('✨ Ready! No open shipment on phones — upload your new SSJ Invoice PDFs to start a fresh shipment.');
+    }
+  }
+
+  // Selecting a batch in Hub Report Modal only switches manager's inspection view (NEVER mutates cloud activeBatchId!)
   function switchActiveBatch(batchId) {
     const vault = loadLocalVault();
     if (!batchId || !vault.batches?.[batchId]) return;
-    vault.activeBatchId = batchId;
-    vault.updatedAt = new Date().toISOString();
-    saveLocalVault(vault);
-    renderHubSummaryBanner();
+    _hubViewingBatchId = batchId;
+    _hubModalActiveTab = 'shipment';
     renderHubReportModalBody();
   }
 
+  function renderHubOpenHqIssuesView() {
+    const issues = getOpenHqIssues({ includeResolved: _hubShowResolvedHqIssues });
+    const unresolvedCount = getOpenHqIssues({ includeResolved: false }).length;
+
+    return `
+      <div class="space-y-3">
+        <div class="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div>
+            <div class="font-extrabold text-rose-950 flex items-center gap-1.5">
+              <i class="fa-solid fa-clipboard-check text-rose-600"></i>
+              Open HQ Stock Discrepancy Follow-Ups (${unresolvedCount} Pending HQ Reply / CN)
+            </div>
+            <p class="text-[11px] text-rose-800 mt-0.5">
+              These Not-Tally items come from <b>closed past shipments</b>. They NEVER appear in teammates' phone search for new shipments, and stay here until HQ issues a Credit Note or replacement stock.
+            </p>
+          </div>
+          <label class="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer shrink-0">
+            <input type="checkbox" ${_hubShowResolvedHqIssues ? 'checked' : ''} onchange="window.pmgSsjReceiving.toggleShowResolvedHqIssues()" class="rounded border-slate-300">
+            <span>Show Resolved History</span>
+          </label>
+        </div>
+
+        ${issues.length === 0 ? `
+          <div class="text-center py-12 bg-slate-50 rounded-xl border border-slate-200 text-slate-500 text-xs font-semibold">
+            <i class="fa-solid fa-circle-check text-emerald-500 text-2xl mb-2 block"></i>
+            No pending HQ discrepancy follow-ups from closed shipments!
+          </div>
+        ` : `
+          <div class="overflow-x-auto border border-slate-200 rounded-xl">
+            <table class="w-full text-left text-xs border-collapse">
+              <thead class="bg-slate-100 text-slate-700 font-bold uppercase border-b border-slate-200">
+                <tr>
+                  <th class="p-2.5">Closed Shipment</th>
+                  <th class="p-2.5">Invoice</th>
+                  <th class="p-2.5">Code</th>
+                  <th class="p-2.5">Product Description</th>
+                  <th class="p-2.5 text-center">Billed</th>
+                  <th class="p-2.5 text-center">Received</th>
+                  <th class="p-2.5">HQ Remark</th>
+                  <th class="p-2.5">Checker</th>
+                  <th class="p-2.5 text-right">HQ Follow-Up</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                ${issues.map(iss => `
+                  <tr class="${iss.isResolved ? 'bg-emerald-50/30 opacity-75' : 'bg-white hover:bg-rose-50/30'}">
+                    <td class="p-2.5">
+                      <button type="button" onclick="window.pmgSsjReceiving.switchActiveBatch('${escHtml(iss.batchId)}')" class="font-bold text-indigo-700 hover:underline text-left cursor-pointer">
+                        ${escHtml(iss.shipmentTitle)}
+                      </button>
+                      ${iss.closedAt ? `<div class="text-[10px] text-slate-400">Closed ${new Date(iss.closedAt).toLocaleDateString('en-MY')}</div>` : ''}
+                    </td>
+                    <td class="p-2.5 font-mono font-bold text-indigo-950">#${escHtml(iss.invoiceNo)}</td>
+                    <td class="p-2.5 font-mono font-bold text-slate-700">${escHtml(iss.itemCode)}</td>
+                    <td class="p-2.5 font-semibold text-slate-900">${escHtml(iss.itemDescription)}</td>
+                    <td class="p-2.5 text-center font-bold">${iss.invoicedQty} ${escHtml(iss.uom)}</td>
+                    <td class="p-2.5 text-center font-extrabold text-rose-700">${iss.physicalQty} ${escHtml(iss.uom)}</td>
+                    <td class="p-2.5 font-mono text-[11px] text-rose-900">${escHtml(iss.remark)}</td>
+                    <td class="p-2.5 text-slate-600 font-semibold">${escHtml(iss.checkedBySummary || '—')}</td>
+                    <td class="p-2.5 text-right">
+                      ${iss.isResolved ? `
+                        <div class="space-y-0.5">
+                          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-extrabold text-[11px]">
+                            <i class="fa-solid fa-check"></i> HQ Resolved
+                          </span>
+                          ${iss.hqResolutionNote ? `<div class="text-[10px] text-slate-600">${escHtml(iss.hqResolutionNote)}</div>` : ''}
+                          <button type="button" onclick="window.pmgSsjReceiving.unresolveHqIssueFromHub('${escHtml(iss.batchId)}', '${escHtml(iss.lineId)}')" class="text-[10px] text-slate-400 hover:text-rose-600 underline cursor-pointer">Undo</button>
+                        </div>
+                      ` : `
+                        <button type="button" onclick="window.pmgSsjReceiving.resolveHqIssueFromHubPrompt('${escHtml(iss.batchId)}', '${escHtml(iss.lineId)}')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shadow-2xs cursor-pointer">
+                          <i class="fa-solid fa-check mr-1"></i>HQ Resolved
+                        </button>
+                      `}
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        `}
+      </div>
+    `;
+  }
+
   function renderHubReportModalBody() {
-    const body = document.getElementById('ssjReceivingHubReportBody');
+    const body = typeof document !== 'undefined' ? document.getElementById('ssjReceivingHubReportBody') : null;
     if (!body) return;
 
     const vault = loadLocalVault();
-    const batchIds = Object.keys(vault.batches || {}).sort().reverse();
-    const batch = getActiveBatch();
-    const stats = getBatchStats();
-    const filterStatus = document.getElementById('ssjHubReportFilterStatus')?.value || 'all';
-    const filterChecker = document.getElementById('ssjHubReportFilterChecker')?.value || 'all';
-    const searchQ = (document.getElementById('ssjHubReportSearch')?.value || '').trim().toLowerCase();
-
-    if (!batch || !Array.isArray(batch.items) || batch.items.length === 0) {
-      body.innerHTML = `<div class="text-center py-12 text-slate-400 text-sm">No SSJ invoices loaded in this batch yet. Upload SSJ PDFs in Stock Expiry Tracker to populate.</div>`;
-      return;
-    }
+    const sortedBatches = sortBatchesNewestFirst(vault.batches);
+    const batch = resolveHubViewingBatch(vault);
+    const stats = batch ? getBatchStats(batch.batchId) : getBatchStats();
+    const openHqIssuesCount = getOpenHqIssues().length;
 
     const batchSelectEl = document.getElementById('ssjHubBatchSelect');
     if (batchSelectEl) {
-      batchSelectEl.innerHTML = batchIds.map(id => {
-        const b = vault.batches[id];
-        return `<option value="${escHtml(id)}" ${id === batch.batchId ? 'selected' : ''}>${escHtml(b.title || id)} (${(b.items || []).length} SKUs)</option>`;
-      }).join('');
+      if (sortedBatches.length === 0) {
+        batchSelectEl.innerHTML = `<option value="">No Shipments Yet</option>`;
+      } else {
+        batchSelectEl.innerHTML = sortedBatches.map(b => {
+          const tag = b.status === 'CLOSED' ? '🔒 [CLOSED]' : '🟢 [OPEN — Phones]';
+          return `<option value="${escHtml(b.batchId)}" ${batch && b.batchId === batch.batchId ? 'selected' : ''}>${tag} ${escHtml(b.title || b.batchId)} (${(b.items || []).length} SKUs)</option>`;
+        }).join('');
+      }
     }
+
+    const filterControlsWrap = document.getElementById('ssjHubShipmentFilterControls');
+    if (filterControlsWrap) {
+      filterControlsWrap.style.display = _hubModalActiveTab === 'hq_issues' ? 'none' : '';
+    }
+
+    const tabsHtml = `
+      <div class="flex items-center justify-between gap-2 flex-wrap mb-3 pb-2.5 border-b border-slate-200">
+        <div class="flex items-center gap-1.5">
+          <button type="button" onclick="window.pmgSsjReceiving.setHubModalTab('shipment')" class="px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer ${_hubModalActiveTab === 'shipment' ? 'bg-indigo-950 text-white shadow-2xs' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}">
+            <i class="fa-solid fa-boxes-packing mr-1"></i> Shipment Audit &amp; History (${sortedBatches.length})
+          </button>
+          <button type="button" onclick="window.pmgSsjReceiving.setHubModalTab('hq_issues')" class="px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer ${_hubModalActiveTab === 'hq_issues' ? 'bg-rose-700 text-white shadow-2xs' : 'bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100'}">
+            <i class="fa-solid fa-triangle-exclamation mr-1"></i> Open HQ Issues (${openHqIssuesCount})
+          </button>
+        </div>
+        ${_hubModalActiveTab === 'shipment' && batch ? (
+          batch.status === 'CLOSED' ? `
+            <div class="flex items-center gap-2 flex-wrap text-xs">
+              <span class="px-2.5 py-1 rounded-lg bg-slate-200 text-slate-800 font-bold">
+                <i class="fa-solid fa-lock mr-1"></i>CLOSED HISTORY ${batch.closedAt ? `· ${new Date(batch.closedAt).toLocaleString('en-MY')}` : ''} (${escHtml(formatCloseReasonLabel(batch.closeReason))})
+              </span>
+              <button type="button" onclick="window.pmgSsjReceiving.reopenShipmentFromHubPrompt('${escHtml(batch.batchId)}')" class="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold cursor-pointer">
+                <i class="fa-solid fa-lock-open mr-1"></i>Reopen
+              </button>
+            </div>
+          ` : `
+            <div class="flex items-center gap-2 flex-wrap text-xs">
+              <span class="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-300 font-extrabold">
+                <i class="fa-solid fa-mobile-screen-button mr-1"></i>OPEN — Live on Teammate Phones (${stats.progressPct}% Checked)
+              </span>
+              <button type="button" onclick="window.pmgSsjReceiving.closeShipmentFromHubPrompt('${escHtml(batch.batchId)}')" class="px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-extrabold shadow-2xs cursor-pointer">
+                <i class="fa-solid fa-lock text-amber-300 mr-1"></i>Close Shipment
+              </button>
+            </div>
+          `
+        ) : ''}
+      </div>
+    `;
+
+    if (_hubModalActiveTab === 'hq_issues') {
+      body.innerHTML = tabsHtml + renderHubOpenHqIssuesView();
+      return;
+    }
+
+    if (!batch || !Array.isArray(batch.items) || batch.items.length === 0) {
+      body.innerHTML = tabsHtml + `<div class="text-center py-12 text-slate-400 text-sm">No SSJ invoices loaded yet. Upload SSJ PDFs in Stock Expiry Tracker to populate.</div>`;
+      return;
+    }
+
+    const filterStatus = document.getElementById('ssjHubReportFilterStatus')?.value || 'all';
+    const filterChecker = document.getElementById('ssjHubReportFilterChecker')?.value || 'all';
+    const searchQ = (document.getElementById('ssjHubReportSearch')?.value || '').trim().toLowerCase();
 
     const checkerSelectEl = document.getElementById('ssjHubReportFilterChecker');
     if (checkerSelectEl) {
@@ -2104,7 +3107,7 @@
       return true;
     });
 
-    body.innerHTML = `
+    body.innerHTML = tabsHtml + `
       <div class="overflow-x-auto border border-slate-200 rounded-xl">
         <table class="w-full text-left text-xs border-collapse">
           <thead class="bg-slate-100 text-slate-700 font-bold uppercase border-b border-slate-200">
@@ -2125,7 +3128,7 @@
               const badge = it.status === 'TALLIED'
                 ? '<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-extrabold">Tallied ✓</span>'
                 : it.status === 'NOT_TALLY'
-                ? '<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-extrabold">Not Tally ⚠️</span>'
+                ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-extrabold">Not Tally ⚠️</span>${it.hqResolvedAt ? '<div class="text-[10px] text-emerald-700 font-bold mt-0.5">✓ HQ Resolved</div>' : ''}`
                 : it.status === 'PARTIAL'
                 ? '<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-extrabold">Partial 📦</span>'
                 : '<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 font-bold">Pending</span>';
@@ -2218,12 +3221,25 @@
     formatHqQuantityInInvoice,
     formatHqDiscrepancyRemark,
     defaultComplainReason,
+    generateNewShipmentBatchId,
     getReceivingSession,
     isManagerReceivingRole,
     loginReceivingStaff,
     logoutReceivingStaff,
     loadLocalVault,
     saveLocalVault,
+    migrateAndNormalizeVault,
+    getOpenBatchId,
+    getOpenBatch,
+    isBatchFullyResolved,
+    searchOpenShipmentItems,
+    closeBatchManually,
+    reopenBatch,
+    getClosedBatches,
+    getOpenHqIssues,
+    resolveHqIssue,
+    reopenHqIssue,
+    promptUploadShipmentDecision,
     mergeTwoReceivingLines,
     mergeReceivingVaults,
     readReceivingCloudVault,
@@ -2251,6 +3267,12 @@
     copyReceivingLinkForTeammates,
     openHubReportModal,
     closeHubReportModal,
+    setHubModalTab,
+    toggleShowResolvedHqIssues,
+    closeShipmentFromHubPrompt,
+    reopenShipmentFromHubPrompt,
+    resolveHqIssueFromHubPrompt,
+    unresolveHqIssueFromHub,
     renderHubReportModalBody,
     startNewReceivingBatchPrompt,
     switchActiveBatch,

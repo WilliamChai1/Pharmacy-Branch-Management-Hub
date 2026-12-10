@@ -3788,13 +3788,20 @@ async function handleBatchInvoiceAndCnUpload(files, branch) {
         const stagedAll = Object.values(window._pmgStagedReceivingByFile || {});
         const ssjNonExpInvoices = stagedAll.filter(inv => inv && inv.isSsj && Array.isArray(inv.items) && inv.items.length > 0);
         if (ssjNonExpInvoices.length > 0 && window.pmgSsjReceiving && typeof window.pmgSsjReceiving.ingestFromExpiryUpload === 'function') {
-          const ingestRes = await window.pmgSsjReceiving.ingestFromExpiryUpload(ssjNonExpInvoices, { branch: targetBranch });
+          const ingestRes = await ingestInvoicesIntoSsjReceivingWithLifecycle(ssjNonExpInvoices, { branch: targetBranch });
           window._pmgStagedReceivingByFile = {};
+          const dupMsg = ingestRes.alreadyReceived && ingestRes.alreadyReceived.length > 0
+            ? ` (Skipped ${ingestRes.alreadyReceived.length} already-closed invoice: #${ingestRes.alreadyReceived.map(d => d.invoiceNo).join(', #')})`
+            : '';
           if (statusEl) {
-            statusEl.textContent = `✓ Filed to OneDrive & published ${ingestRes.ingestedLines} non-expiry SSJ SKU(s) to /receiving/ phone checker!`;
+            statusEl.textContent = ingestRes.ingestedLines > 0
+              ? `✓ Filed to OneDrive & published ${ingestRes.ingestedLines} non-expiry SSJ SKU(s) to /receiving/ phone checker!${dupMsg}`
+              : `✓ Filed to OneDrive.${dupMsg}`;
             statusEl.className = 'text-xs text-emerald-700 font-semibold';
           }
-          showExpiryToast(`📦 Published ${ingestRes.ingestedLines} non-expiry SSJ SKU(s) to /receiving/!`);
+          showExpiryToast(ingestRes.ingestedLines > 0
+            ? `📦 Published ${ingestRes.ingestedLines} non-expiry SSJ SKU(s) to /receiving/!${dupMsg}`
+            : `⚠️ Invoice(s) already completed in a past closed shipment.${dupMsg}`);
         } else if (statusEl) {
           statusEl.textContent = skippedOversized.length > 0
             ? `Archived to OneDrive. ${skippedOversized.length} PDF(s) exceeded 20MB OCR limit — please compress/split for AI extraction.`
@@ -4312,13 +4319,18 @@ async function confirmOcrBatchInsert(itemsToCommit = null) {
         });
       });
 
-      const ingRes = await window.pmgSsjReceiving.ingestFromExpiryUpload(invoicesToSend, {
+      const ingRes = await ingestInvoicesIntoSsjReceivingWithLifecycle(invoicesToSend, {
         branch: targetBranch,
         uploadedBy: userName
       });
-      seedLocalReceivingExpiryLedgerFromBatch(window.pmgSsjReceiving.getActiveBatch(ingRes.batchId));
+      if (ingRes && ingRes.batchId) {
+        seedLocalReceivingExpiryLedgerFromBatch(window.pmgSsjReceiving.getActiveBatch(ingRes.batchId));
+      }
       if (ingRes && ingRes.ingestedLines > 0) {
-        receivingSummarySuffix = ` 📦 Also published ${ingRes.ingestedLines} SKU(s) across ${invoicesToSend.length} invoice(s) to /receiving/ phone checker!`;
+        receivingSummarySuffix = ` 📦 Also published ${ingRes.ingestedLines} SKU(s) to /receiving/ phone checker!`;
+      }
+      if (ingRes && Array.isArray(ingRes.alreadyReceived) && ingRes.alreadyReceived.length > 0) {
+        receivingSummarySuffix += ` ⚠️ Skipped ${ingRes.alreadyReceived.length} already-closed invoice(s): #${ingRes.alreadyReceived.map(d => d.invoiceNo).join(', #')}.`;
       }
     }
   } catch (recBridgeErr) {
@@ -4340,6 +4352,25 @@ async function confirmOcrBatchInsert(itemsToCommit = null) {
 
 // ─── SSJ PHONE RECEIVING ↔ LOCAL & GOOGLE SHEETS STOCK EXPIRY RECONCILIATION ─
 const SSJ_LOCAL_EXPIRY_LEDGER_KEY = 'pmg_ssj_local_expiry_ledger_v1';
+
+async function ingestInvoicesIntoSsjReceivingWithLifecycle(invoicesToSend, options = {}) {
+  const recApi = window.pmgSsjReceiving;
+  if (!recApi || typeof recApi.ingestFromExpiryUpload !== 'function') {
+    return { ingestedInvoices: 0, ingestedLines: 0, alreadyReceived: [] };
+  }
+  let res = await recApi.ingestFromExpiryUpload(invoicesToSend, options);
+  if (res && res.needsDecision) {
+    const decision = typeof recApi.promptUploadShipmentDecision === 'function'
+      ? await recApi.promptUploadShipmentDecision(res.openBatch, invoicesToSend)
+      : 'NEW';
+    if (decision === 'MERGE') {
+      res = await recApi.ingestFromExpiryUpload(invoicesToSend, { ...options, mergeIntoOpen: true });
+    } else {
+      res = await recApi.ingestFromExpiryUpload(invoicesToSend, { ...options, forceNew: true });
+    }
+  }
+  return res;
+}
 
 function loadLocalReceivingExpiryLedger() {
   try {
@@ -4556,84 +4587,88 @@ async function reconcileReceivingWithLocalExpiry(receivingVault) {
   const recApi = window.pmgSsjReceiving;
   if (!recApi) return { reconciledCount: 0 };
   const vault = receivingVault || recApi.loadLocalVault();
-  const batch = vault?.batches?.[vault.activeBatchId];
-  if (!batch || !Array.isArray(batch.items) || batch.items.length === 0) return { reconciledCount: 0 };
+  const batchesList = Object.values(vault?.batches || {})
+    .filter(b => b && Array.isArray(b.items) && b.items.length > 0)
+    .sort((a, b) => (new Date(a.createdAt || 0).getTime() || 0) - (new Date(b.createdAt || 0).getTime() || 0));
+  if (batchesList.length === 0) return { reconciledCount: 0 };
 
   const ledger = loadLocalReceivingExpiryLedger();
   let ledgerChanged = false;
   let vaultChanged = false;
   let reconciledCount = 0;
 
-  for (const line of batch.items) {
-    if (!line || !line.lineId) continue;
-    const targetExpParsed = parseExpiryDate(line.expiryDate || '');
-    const targetExpDisp = targetExpParsed ? formatExpiryDateDisplay(targetExpParsed) : '';
-    const targetBatchNorm = normalizeBatchNumber(line.batchNumber);
-    const targetExpCanon = getCanonicalExpiryDate(targetExpDisp);
-    const targetQty = recApi.getTargetExpiryQuantityForLine(line);
+  for (const batch of batchesList) {
+    for (const line of batch.items) {
+      if (!line || !line.lineId) continue;
+      const targetExpParsed = parseExpiryDate(line.expiryDate || '');
+      const targetExpDisp = targetExpParsed ? formatExpiryDateDisplay(targetExpParsed) : '';
+      const targetBatchNorm = normalizeBatchNumber(line.batchNumber);
+      const targetExpCanon = getCanonicalExpiryDate(targetExpDisp);
+      const targetQty = recApi.getTargetExpiryQuantityForLine(line);
 
-    const sheetAppliedQty = Number.isFinite(Number(line.appliedExpiryQty)) ? Number(line.appliedExpiryQty) : 0;
-    const sheetAppliedBatchNorm = normalizeBatchNumber(line.appliedExpiryBatch);
-    const sheetAppliedExpCanon = getCanonicalExpiryDate(line.appliedExpiryDate);
-    const sheetNeedsPush =
-      sheetAppliedQty !== targetQty ||
-      (targetExpDisp ? (sheetAppliedExpCanon !== targetExpCanon || sheetAppliedBatchNorm !== targetBatchNorm) : Boolean(line.appliedExpiryDate));
+      const sheetAppliedQty = Number.isFinite(Number(line.appliedExpiryQty)) ? Number(line.appliedExpiryQty) : 0;
+      const sheetAppliedBatchNorm = normalizeBatchNumber(line.appliedExpiryBatch);
+      const sheetAppliedExpCanon = getCanonicalExpiryDate(line.appliedExpiryDate);
+      const sheetNeedsPush =
+        sheetAppliedQty !== targetQty ||
+        (targetExpDisp ? (sheetAppliedExpCanon !== targetExpCanon || sheetAppliedBatchNorm !== targetBatchNorm) : Boolean(line.appliedExpiryDate));
 
-    const prevLocal = ledger[line.lineId] || {
-      qty: sheetAppliedQty,
-      batchNumber: sheetAppliedBatchNorm,
-      expiryDate: sheetAppliedExpCanon
-    };
+      const prevLocal = ledger[line.lineId] || {
+        qty: sheetAppliedQty,
+        batchNumber: sheetAppliedBatchNorm,
+        expiryDate: sheetAppliedExpCanon
+      };
 
-    const localNeedsUpdate =
-      prevLocal.qty !== targetQty ||
-      (targetExpDisp ? (prevLocal.expiryDate !== targetExpCanon || prevLocal.batchNumber !== targetBatchNorm) : (prevLocal.qty > 0));
+      const localNeedsUpdate =
+        prevLocal.qty !== targetQty ||
+        (targetExpDisp ? (prevLocal.expiryDate !== targetExpCanon || prevLocal.batchNumber !== targetBatchNorm) : (prevLocal.qty > 0));
 
-    if (!sheetNeedsPush && !localNeedsUpdate) continue;
+      if (!sheetNeedsPush && !localNeedsUpdate) continue;
 
-    // If phone ALREADY pushed the adjustment to Google Sheets (`!sheetNeedsPush`), only adjust local dataset if local still holds pre-adjustment qty!
-    let shouldAdjustLocal = true;
-    if (!sheetNeedsPush && targetExpDisp) {
-      const locMatch = findMatchingLocalExpiryRecord('Kota Sentosa', line.itemCode, line.itemDescription, line.batchNumber, targetExpDisp, line.appliedExpiryRowId);
-      if (locMatch && Number(locMatch.quantity) === targetQty) {
-        shouldAdjustLocal = false;
+      // If phone ALREADY pushed the adjustment to Google Sheets (`!sheetNeedsPush`), only adjust local dataset if local still holds pre-adjustment qty!
+      let shouldAdjustLocal = true;
+      if (!sheetNeedsPush && targetExpDisp) {
+        const locMatch = findMatchingLocalExpiryRecord('Kota Sentosa', line.itemCode, line.itemDescription, line.batchNumber, targetExpDisp, line.appliedExpiryRowId);
+        if (locMatch && Number(locMatch.quantity) === targetQty) {
+          shouldAdjustLocal = false;
+        }
       }
-    }
 
-    if (shouldAdjustLocal || sheetNeedsPush) {
-      const adjRes = await applyReceivingAdjustmentToLocalAndSheets({
-        branch: 'Kota Sentosa',
-        itemCode: line.itemCode,
-        itemDescription: line.itemDescription,
-        invoiceNo: line.invoiceNo,
-        sourceFile: line.sourceFile,
-        prevBatch: sheetNeedsPush ? (line.appliedExpiryBatch || '') : (line.invoiceBatchNumber || line.batchNumber || ''),
-        prevExpiryDate: sheetNeedsPush ? (line.appliedExpiryDate || '') : (line.appliedExpiryDate || line.invoiceExpiryDate || line.expiryDate || ''),
-        prevQty: sheetNeedsPush ? sheetAppliedQty : prevLocal.qty,
-        newBatch: targetExpDisp ? (line.batchNumber || 'N/A') : '',
-        newExpiryDate: targetExpDisp,
-        newQty: targetExpDisp ? targetQty : 0,
-        rowIdHint: line.appliedExpiryRowId || '',
-        updatedBy: line.lastCheckedBy || line.expiryUpdatedBy || 'Phone Receiving Sync'
-      }, { pushSheets: sheetNeedsPush });
+      if (shouldAdjustLocal || sheetNeedsPush) {
+        const adjRes = await applyReceivingAdjustmentToLocalAndSheets({
+          branch: 'Kota Sentosa',
+          itemCode: line.itemCode,
+          itemDescription: line.itemDescription,
+          invoiceNo: line.invoiceNo,
+          sourceFile: line.sourceFile,
+          prevBatch: sheetNeedsPush ? (line.appliedExpiryBatch || '') : (line.invoiceBatchNumber || line.batchNumber || ''),
+          prevExpiryDate: sheetNeedsPush ? (line.appliedExpiryDate || '') : (line.appliedExpiryDate || line.invoiceExpiryDate || line.expiryDate || ''),
+          prevQty: sheetNeedsPush ? sheetAppliedQty : prevLocal.qty,
+          newBatch: targetExpDisp ? (line.batchNumber || 'N/A') : '',
+          newExpiryDate: targetExpDisp,
+          newQty: targetExpDisp ? targetQty : 0,
+          rowIdHint: line.appliedExpiryRowId || '',
+          updatedBy: line.lastCheckedBy || line.expiryUpdatedBy || 'Phone Receiving Sync'
+        }, { pushSheets: sheetNeedsPush });
 
-      if (sheetNeedsPush && adjRes && adjRes.applied) {
-        line.appliedExpiryQty = targetExpDisp ? targetQty : 0;
-        line.appliedExpiryBatch = targetExpDisp ? (cleanNumericFloatString(line.batchNumber) || 'N/A') : '';
-        line.appliedExpiryDate = targetExpDisp;
-        if (adjRes.rowId) line.appliedExpiryRowId = String(adjRes.rowId);
-        line.appliedExpiryRevision = Number(line.appliedExpiryRevision || 0) + 1;
-        vaultChanged = true;
+        if (sheetNeedsPush && adjRes && adjRes.applied) {
+          line.appliedExpiryQty = targetExpDisp ? targetQty : 0;
+          line.appliedExpiryBatch = targetExpDisp ? (cleanNumericFloatString(line.batchNumber) || 'N/A') : '';
+          line.appliedExpiryDate = targetExpDisp;
+          if (adjRes.rowId) line.appliedExpiryRowId = String(adjRes.rowId);
+          line.appliedExpiryRevision = Number(line.appliedExpiryRevision || 0) + 1;
+          vaultChanged = true;
+        }
+        reconciledCount++;
       }
-      reconciledCount++;
-    }
 
-    ledger[line.lineId] = {
-      qty: targetExpDisp ? targetQty : 0,
-      batchNumber: targetExpDisp ? targetBatchNorm : '',
-      expiryDate: targetExpDisp ? targetExpCanon : ''
-    };
-    ledgerChanged = true;
+      ledger[line.lineId] = {
+        qty: targetExpDisp ? targetQty : 0,
+        batchNumber: targetExpDisp ? targetBatchNorm : '',
+        expiryDate: targetExpDisp ? targetExpCanon : ''
+      };
+      ledgerChanged = true;
+    }
   }
 
   if (ledgerChanged) saveLocalReceivingExpiryLedger(ledger);
@@ -4646,6 +4681,7 @@ async function reconcileReceivingWithLocalExpiry(receivingVault) {
   return { reconciledCount };
 }
 
+window.ingestInvoicesIntoSsjReceivingWithLifecycle = ingestInvoicesIntoSsjReceivingWithLifecycle;
 window.applyReceivingAdjustmentToLocalAndSheets = applyReceivingAdjustmentToLocalAndSheets;
 window.reconcileReceivingWithLocalExpiry = reconcileReceivingWithLocalExpiry;
 

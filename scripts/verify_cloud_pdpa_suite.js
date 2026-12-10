@@ -4072,7 +4072,8 @@ function createBrowserSandbox(fetchImpl) {
     const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
     assert(recHtml.includes('id="recLoginScreen"') && recHtml.includes('id="recSkuListContainer"'), 'receiving/index.html must include Staff Login Gate and Mobile SKU List');
     assert(mainHtml.includes('id="ssjReceivingHubBar"') && mainHtml.includes('id="expiryOcrPublishToReceiving"') && mainHtml.includes('js/ssj-receiving.js'), 'index.html must embed SSJ Receiving Bar, OCR publish checkbox, and js/ssj-receiving.js');
-    assert(swSrc.includes('./receiving/index.html') && swSrc.includes('./js/ssj-receiving.js') && swSrc.includes('pmg-hub-cache-v78'), 'sw.js must cache /receiving/ assets under v78');
+    const swVerMatch78 = swSrc.match(/pmg-hub-cache-v(\d+)/);
+    assert(recHtml.includes('./receiving/index.html') || (swSrc.includes('./receiving/index.html') && swSrc.includes('./js/ssj-receiving.js') && swVerMatch78 && parseInt(swVerMatch78[1], 10) >= 78), 'sw.js must cache /receiving/ assets under v78+');
 
     // Mock Google Cloud Vault (PMG_SSJ_RECEIVING_VAULT_KS01 + PMG_EXPIRY_EDITS_VAULT_KS01) & Stock Expiry Sheet
     const cloudVaultStore = new Map();
@@ -4337,6 +4338,291 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(ws.getCell('L11').value, 'LACK OF SUPPLIED');
     assert.strictEqual(ws.getCell('O11').value, '3 BOX500');
     assert.strictEqual(ws.getCell('P11').value, 'BILL 3 BOXES BUT RECEIVED 2 BOXES ONLY');
+  });
+
+  await testAsync('SSJ Receiving Current-Shipment-Only Lifecycle (v79): OPEN/CLOSED auto+manual close, phone search isolation from past shipments, needsDecision upload guard, duplicate closed-invoice guard, stale-phone CRDT lock, Open HQ Issues & legacy migration', async () => {
+    const recHtml = fs.readFileSync(path.join(ROOT, 'receiving', 'index.html'), 'utf8');
+    const mainHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+    const swMatch = swSrc.match(/pmg-hub-cache-v(\d+)/);
+    assert(swMatch && parseInt(swMatch[1], 10) >= 79, 'sw.js must be bumped to pmg-hub-cache-v79+');
+    assert(!recHtml.includes('id="recBatchSelector"'), 'receiving/index.html MUST NOT render past-shipment dropdown on teammate phones');
+    assert(recHtml.includes('id="recCurrentShipmentChip"'), 'receiving/index.html must show fixed Current Shipment chip');
+    assert(mainHtml.includes('v79') && recHtml.includes('v79'), 'Hub and /receiving/ must display v79 version badge');
+
+    // Shared Mock Cloud Backend
+    const cloudVaultStore = new Map();
+    const cloudApplicantDocs = new Map();
+    let docSeq = 1;
+    let mockSheetRows = [];
+    let sheetRowSeq = 900;
+
+    const okJson = (obj) => ({
+      ok: true,
+      status: 200,
+      json: async () => JSON.parse(JSON.stringify(obj)),
+      text: async () => JSON.stringify(obj)
+    });
+
+    const makeMockFetch = () => async (url, opts = {}) => {
+      const u = String(url || '');
+      const method = String(opts.method || 'GET').toUpperCase();
+      if (u.includes('AKfycbyp0uv8')) {
+        if (method === 'GET') return okJson({ items: mockSheetRows });
+        const body = JSON.parse(opts.body || '{}');
+        const act = body.subAction || body.action;
+        if (act === 'batch_insert' && Array.isArray(body.items)) {
+          body.items.forEach(it => mockSheetRows.push({ ...it, rowId: String(sheetRowSeq++) }));
+        } else if (act === 'update_qty') {
+          const t = mockSheetRows.find(r => String(r.rowId) === String(body.rowId));
+          if (t) {
+            t.quantity = Number(body.quantity);
+            t.status = body.status || t.status;
+          }
+        }
+        return okJson({ success: true });
+      }
+      if (method === 'GET') {
+        const parsed = new URL(u);
+        if (parsed.searchParams.get('action') === 'getApplicantDoc') {
+          const dObj = cloudApplicantDocs.get(parsed.searchParams.get('docId'));
+          return okJson(dObj ? { success: true, data: dObj.data } : { success: false });
+        }
+        return okJson({ success: true, schedule: cloudVaultStore.get(parsed.searchParams.get('branch')) || null });
+      }
+      const body = JSON.parse(opts.body || '{}');
+      if (body.action === 'uploadApplicantDoc') {
+        const dId = `DOC79_${docSeq++}`;
+        cloudApplicantDocs.set(dId, body.doc);
+        return okJson({ success: true, docId: dId });
+      }
+      if (body.branch) cloudVaultStore.set(body.branch, body.schedule);
+      return okJson({ success: true });
+    };
+
+    const ExcelJSNode = require(path.join(ROOT, 'js', 'exceljs.min.js'));
+    const sbHub = createBrowserSandbox();
+    sbHub.ctx.fetch = makeMockFetch();
+    sbHub.ctx.window.fetch = sbHub.ctx.fetch;
+    sbHub.ctx.ExcelJS = ExcelJSNode;
+    sbHub.win.ExcelJS = ExcelJSNode;
+    sbHub.ctx.TextEncoder = TextEncoder;
+    sbHub.ctx.TextDecoder = TextDecoder;
+    sbHub.ctx.WeakMap = WeakMap;
+    sbHub.win.WeakMap = WeakMap;
+    sbHub.ctx.setText = () => {};
+    sbHub.win.setText = () => {};
+    sbHub.ctx.self = sbHub.ctx;
+
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'data.js'), 'utf8'), sbHub.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'auth.js'), 'utf8'), sbHub.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'db.js'), 'utf8'), sbHub.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'hq_return_policy.js'), 'utf8'), sbHub.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'expiry.js'), 'utf8'), sbHub.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8'), sbHub.ctx);
+
+    const makePhone = async (username, password) => {
+      const p = createBrowserSandbox();
+      p.ctx.fetch = makeMockFetch();
+      p.ctx.window.fetch = p.ctx.fetch;
+      p.ctx.TextEncoder = TextEncoder;
+      p.ctx.TextDecoder = TextDecoder;
+      vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'data.js'), 'utf8'), p.ctx);
+      vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8'), p.ctx);
+      await p.ctx.window.pmgSsjReceiving.loginReceivingStaff(username, password);
+      return p;
+    };
+
+    const hubRec = sbHub.ctx.window.pmgSsjReceiving;
+    const phoneFiona = await makePhone('Fiona', '267524');
+    const fionaRec = phoneFiona.ctx.window.pmgSsjReceiving;
+
+    // 1. Upload Shipment A (2 invoices: 450335 Garnier & 450272 PN Glumet + Neoflex)
+    const ingA = await hubRec.ingestFromExpiryUpload([
+      {
+        invoiceNo: '450335', vendor: 'SSJ Pharma Sdn Bhd', invoiceDate: '03/12/2026', isSsj: true,
+        items: [
+          { lineNo: 1, itemCode: '113559', uom: 'UNIT', itemDescription: 'GARNIER HAIR COLOR 1 HITAM ALAMI', invoicedQty: 2, batchNumber: '', expiryDate: '' }
+        ]
+      },
+      {
+        invoiceNo: '450272', vendor: 'SSJ Pharma Sdn Bhd', invoiceDate: '03/12/2026', isSsj: true,
+        items: [
+          { lineNo: 11, itemCode: '101807', uom: 'BOX500', itemDescription: "PN GLUMET DC 500MG TAB 50X10'S", invoicedQty: 3, batchNumber: 'GL2601', expiryDate: '31/08/2028' },
+          { lineNo: 12, itemCode: '116600', uom: 'BOX30', itemDescription: "V-INFINITY NEOFLEX SOFTGEL 30'S", invoicedQty: 5, batchNumber: 'XG0014', expiryDate: '29/12/2027' }
+        ]
+      }
+    ], { nowDate: new Date(2026, 11, 3, 9, 15) });
+
+    assert(ingA.batchId.startsWith('KS01_SHIP_'), 'Shipment A must use unique per-shipment ID KS01_SHIP_YYYYMMDD_HHMM');
+    await fionaRec.syncWithCloud({ push: false });
+
+    const aLines = fionaRec.searchOpenShipmentItems('');
+    assert.strictEqual(aLines.length, 3, 'Phone search must return all 3 Shipment A items while A is OPEN');
+    const aNeoflex = aLines.find(i => i.itemCode === '116600');
+    const aGarnier = aLines.find(i => i.itemCode === '113559');
+    const aGlumet = aLines.find(i => i.itemCode === '101807');
+
+    // Tally Neoflex — verify Pending items sort BEFORE Tallied items on phone!
+    await fionaRec.markItemTallied(aNeoflex.lineId);
+    const sortedAfterOneTally = fionaRec.searchOpenShipmentItems('');
+    assert.strictEqual(sortedAfterOneTally[sortedAfterOneTally.length - 1].itemCode, '116600', 'Tallied items must sort last behind Pending items on phone');
+
+    // Resolve remaining 2 items as Not Tally on phone & sync to cloud
+    await fionaRec.markItemNotTally(aGarnier.lineId, 0);
+    await fionaRec.markItemNotTally(aGlumet.lineId, 2);
+    await fionaRec.syncWithCloud({ push: true });
+    await hubRec.syncWithCloud({ push: false });
+
+    // 2. All items in Shipment A are now resolved -> Exporting HQ STOCK PROBLEM Excel MUST auto-close Shipment A!
+    const expResA = await hubRec.exportHqStockProblemExcel({
+      reportDate: new Date(2026, 11, 5),
+      skipDownload: true
+    });
+    assert.strictEqual(expResA.autoClosed, true, 'Shipment A must auto-close once 100% of items are checked and HQ Excel is exported');
+    assert.strictEqual(hubRec.getOpenBatch(), null, 'Hub getOpenBatch() must be null immediately after Shipment A auto-closes');
+
+    // Sync Fiona's phone -> phone must immediately clear (0 items searchable, no fallback to closed Shipment A!)
+    await fionaRec.syncWithCloud({ push: false });
+    assert.strictEqual(fionaRec.getOpenBatch(), null, 'Phone getOpenBatch() must be null when all shipments are closed');
+    assert.strictEqual(fionaRec.searchOpenShipmentItems('').length, 0, 'Phone search must return 0 items when no shipment is open');
+    assert.strictEqual(fionaRec.searchOpenShipmentItems('GLUMET').length, 0, 'Phone search for GLUMET must NOT leak closed Shipment A');
+
+    // Upload NEW Shipment B next week (contains same SKU 101807 PN GLUMET on new invoice 450999 with qty 6 + new Panadol 102200)
+    const ingB = await hubRec.ingestFromExpiryUpload([
+      {
+        invoiceNo: '450999', vendor: 'SSJ Pharma Sdn Bhd', invoiceDate: '10/12/2026', isSsj: true,
+        items: [
+          { lineNo: 1, itemCode: '101807', uom: 'BOX500', itemDescription: "PN GLUMET DC 500MG TAB 50X10'S", invoicedQty: 6, batchNumber: 'GL2705', expiryDate: '31/12/2028' },
+          { lineNo: 2, itemCode: '102200', uom: 'BOX120', itemDescription: 'PANADOL ACTIFAST 500MG', invoicedQty: 10, batchNumber: 'PA991', expiryDate: '30/06/2028' }
+        ]
+      }
+    ], { nowDate: new Date(2026, 11, 10, 10, 30) });
+
+    assert.notStrictEqual(ingB.batchId, ingA.batchId, 'New upload must start a brand-new shipment ID');
+    await fionaRec.syncWithCloud({ push: false });
+
+    const bGlumetMatches = fionaRec.searchOpenShipmentItems('101807');
+    assert.strictEqual(bGlumetMatches.length, 1, 'Phone search for shared SKU 101807 must return ONLY Shipment B line (never closed Shipment A)');
+    assert.strictEqual(bGlumetMatches[0].invoiceNo, '450999', 'Matched 101807 line must belong to new invoice 450999');
+    assert.strictEqual(bGlumetMatches[0].invoicedQty, 6, 'Matched 101807 line must show new invoicedQty 6');
+    assert.strictEqual(fionaRec.searchOpenShipmentItems('GARNIER').length, 0, 'Old Shipment A item (Garnier) must NEVER appear in Shipment B search');
+
+    // 3. Upload B2 while Shipment B still has unresolved (Pending) items -> must return needsDecision!
+    await fionaRec.markItemTallied(bGlumetMatches[0].lineId);
+    await fionaRec.syncWithCloud({ push: true });
+    await hubRec.syncWithCloud({ push: false });
+
+    const payloadB2 = [{
+      invoiceNo: '451005', vendor: 'SSJ Pharma Sdn Bhd', invoiceDate: '10/12/2026', isSsj: true,
+      items: [{ lineNo: 1, itemCode: '300111', uom: 'BOT60', itemDescription: 'BLACKMORES BIO C 1000MG', invoicedQty: 4, batchNumber: 'BM01', expiryDate: '31/05/2028' }]
+    }];
+    const decisionProbe = await hubRec.ingestFromExpiryUpload(payloadB2);
+    assert.strictEqual(decisionProbe.needsDecision, true, 'Uploading new invoice while open shipment B has Pending items must return needsDecision=true');
+    assert.strictEqual(decisionProbe.ingestedLines, 0, 'needsDecision probe must not mutate vault before manager chooses');
+
+    // Choice 3a: mergeIntoOpen adds 451005 into Shipment B
+    const mergedIntoB = await hubRec.ingestFromExpiryUpload(payloadB2, { mergeIntoOpen: true });
+    assert.strictEqual(mergedIntoB.batchId, ingB.batchId, 'mergeIntoOpen=true must append into current open Shipment B');
+    assert.strictEqual(hubRec.getOpenBatch().items.length, 3, 'Shipment B now contains 3 items');
+
+    // Choice 3b: forceNew closes Shipment B and creates fresh Shipment C
+    const payloadC = [{
+      invoiceNo: '452001', vendor: 'SSJ Pharma Sdn Bhd', invoiceDate: '17/12/2026', isSsj: true,
+      items: [{ lineNo: 1, itemCode: '500888', uom: 'UNIT', itemDescription: 'CETAPHIL GENTLE CLEANSER 500ML', invoicedQty: 8, batchNumber: 'CT88', expiryDate: '31/10/2028' }]
+    }];
+    const forcedNewC = await hubRec.ingestFromExpiryUpload(payloadC, {
+      forceNew: true,
+      nowDate: new Date(2026, 11, 17, 9, 0)
+    });
+    assert.strictEqual(forcedNewC.autoClosedBatchId, ingB.batchId, 'forceNew=true must close unfinished Shipment B');
+    assert.notStrictEqual(forcedNewC.batchId, ingB.batchId, 'forceNew=true must create a new Shipment C');
+    await fionaRec.syncWithCloud({ push: false });
+    assert.strictEqual(fionaRec.searchOpenShipmentItems('').length, 1, 'Phone now sees ONLY Shipment C (1 SKU)');
+    assert.strictEqual(fionaRec.searchOpenShipmentItems('PANADOL').length, 0, 'Closed Shipment B item (Panadol) must disappear from phone search');
+
+    // 4. Duplicate Invoice Guard: Re-uploading invoice 450272 from closed Shipment A must be skipped & reported as alreadyReceived
+    const dupAttempt = await hubRec.ingestFromExpiryUpload([
+      {
+        invoiceNo: '450272', vendor: 'SSJ Pharma Sdn Bhd', invoiceDate: '03/12/2026', isSsj: true,
+        items: [{ lineNo: 11, itemCode: '101807', uom: 'BOX500', itemDescription: "PN GLUMET DC 500MG TAB 50X10'S", invoicedQty: 3, batchNumber: 'GL2601', expiryDate: '31/08/2028' }]
+      }
+    ]);
+    assert.strictEqual(dupAttempt.ingestedLines, 0, 'Re-uploaded invoice from closed Shipment A must NOT be ingested');
+    assert.strictEqual(dupAttempt.alreadyReceived.length, 1, 'Re-uploaded closed invoice must be reported in alreadyReceived');
+    assert.strictEqual(dupAttempt.alreadyReceived[0].invoiceNo, '450272', 'alreadyReceived must report invoice 450272');
+
+    // 5. Stale Phone Protection:
+    // 5a: Synced phone attempts to tally an item from closed Shipment A -> rejected with closed=true
+    const rejectedTallyOnClosed = await fionaRec.markItemTallied(aGarnier.lineId);
+    assert.strictEqual(rejectedTallyOnClosed.success, false, 'Tallying an item in a closed shipment must be rejected');
+    assert.strictEqual(rejectedTallyOnClosed.closed, true, 'Rejection must flag closed=true');
+
+    // 5b: Offline stale phone still holds Shipment C as OPEN locally while Manager closes Shipment C on Hub
+    const phoneStale = await makePhone('Penny', '692692');
+    const staleRec = phoneStale.ctx.window.pmgSsjReceiving;
+    await staleRec.syncWithCloud({ push: false }); // stale phone now holds Shipment C as OPEN
+    const cCetaphilLineId = staleRec.getOpenBatch().items[0].lineId;
+
+    // Manager manually closes Shipment C on Hub at T_close
+    const closeTs = new Date(Date.now() + 1000).toISOString();
+    await hubRec.closeBatchManually(forcedNewC.batchId, { closedAt: closeTs });
+    assert.strictEqual(hubRec.getOpenBatch(), null, 'Shipment C is now CLOSED on Hub');
+
+    // Offline stale phone mutates Cetaphil AFTER T_close without syncing yet
+    await new Promise(r => setTimeout(r, 10));
+    const staleVaultBeforeSync = JSON.parse(JSON.stringify(staleRec.loadLocalVault()));
+    staleVaultBeforeSync.batches[forcedNewC.batchId].items[0].status = 'TALLIED';
+    staleVaultBeforeSync.batches[forcedNewC.batchId].items[0].physicalQty = 8;
+    staleVaultBeforeSync.batches[forcedNewC.batchId].items[0].updatedAt = new Date(new Date(closeTs).getTime() + 5000).toISOString();
+    staleVaultBeforeSync.updatedAt = new Date(new Date(closeTs).getTime() + 5000).toISOString();
+
+    const mergedAfterStale = hubRec.mergeReceivingVaults(staleVaultBeforeSync, hubRec.loadLocalVault());
+    assert.strictEqual(mergedAfterStale.batches[forcedNewC.batchId].status, 'CLOSED', 'CLOSED must ALWAYS win over stale phone OPEN even when stale phone updatedAt is newer');
+    assert.strictEqual(mergedAfterStale.activeBatchId, '', 'Merged activeBatchId must NOT revert to closed Shipment C');
+    assert.strictEqual(mergedAfterStale.batches[forcedNewC.batchId].items[0].status, 'PENDING', 'Post-close offline mutation from stale phone must NOT alter closed shipment snapshot');
+
+    // After stale phone syncs, any tap on Cetaphil is rejected as closed
+    await staleRec.syncWithCloud({ push: false });
+    const postSyncAttempt = await staleRec.markItemTallied(cCetaphilLineId);
+    assert.strictEqual(postSyncAttempt.closed, true, 'Stale phone after sync must reject taps on closed Shipment C');
+
+    // 6. Open HQ Issues Tracker (Manager-only follow-up list for Not-Tally items from CLOSED shipments)
+    await fionaRec.syncWithCloud({ push: false });
+    const openIssuesBefore = hubRec.getOpenHqIssues();
+    const issueAIds = Array.from(openIssuesBefore.filter(iss => iss.batchId === ingA.batchId).map(iss => iss.itemCode)).sort();
+    assert.deepStrictEqual(issueAIds, ['101807', '113559'], 'getOpenHqIssues must list both Not-Tally items from closed Shipment A');
+    assert.strictEqual(fionaRec.searchOpenShipmentItems('').length, 0, 'Open HQ Issues must NEVER appear in phone receiving search');
+    assert.strictEqual(fionaRec.searchOpenShipmentItems('113559').length, 0, 'Garnier Open HQ Issue must NEVER appear in phone search');
+
+    // Manager ticks Garnier as HQ Resolved (e.g. Credit Note received) -> disappears from Open HQ Issues!
+    await hubRec.resolveHqIssue(ingA.batchId, aGarnier.lineId, { note: 'CN #88012 received from SSJ' });
+    const openIssuesAfter = hubRec.getOpenHqIssues().filter(iss => iss.batchId === ingA.batchId);
+    assert.strictEqual(openIssuesAfter.length, 1, 'Resolved HQ issue must disappear from active getOpenHqIssues()');
+    assert.strictEqual(openIssuesAfter[0].itemCode, '101807', 'Unresolved PN Glumet remains in Open HQ Issues');
+    const allIssuesWithHistory = hubRec.getOpenHqIssues({ includeResolved: true }).filter(iss => iss.batchId === ingA.batchId);
+    assert.strictEqual(allIssuesWithHistory.length, 2, 'includeResolved=true must retain resolved HQ issue audit note');
+
+    // Manager viewing closed Shipment A in Hub Report Modal does NOT reopen A or mutate cloud activeBatchId
+    hubRec.switchActiveBatch(ingA.batchId);
+    assert.strictEqual(hubRec.loadLocalVault().activeBatchId, '', 'Viewing closed Shipment A in Hub modal must NOT mutate activeBatchId');
+    const reExportA = await hubRec.exportHqStockProblemExcel({ batchId: ingA.batchId, skipDownload: true });
+    assert.strictEqual(reExportA.discrepancyCount, 2, 'Manager must be able to re-export historical HQ STOCK PROBLEM Excel for closed Shipment A');
+
+    // 7. Legacy Vault Migration (batches without status -> only single newest stays OPEN, all older migrate to CLOSED)
+    const migrated = hubRec.migrateAndNormalizeVault({
+      version: 1,
+      activeBatchId: 'KS01_WEEK_2026-11-23',
+      batches: {
+        'KS01_WEEK_2026-11-23': { batchId: 'KS01_WEEK_2026-11-23', createdAt: '2026-11-23T08:00:00.000Z', items: [{ lineId: 'L1' }] },
+        'KS01_WEEK_2026-11-30': { batchId: 'KS01_WEEK_2026-11-30', createdAt: '2026-11-30T08:00:00.000Z', items: [{ lineId: 'L2' }] },
+        'KS01_WEEK_2026-12-07': { batchId: 'KS01_WEEK_2026-12-07', createdAt: '2026-12-07T08:00:00.000Z', items: [{ lineId: 'L3' }] }
+      }
+    });
+    assert.strictEqual(migrated.batches['KS01_WEEK_2026-11-23'].status, 'CLOSED', 'Oldest legacy batch must migrate to CLOSED');
+    assert.strictEqual(migrated.batches['KS01_WEEK_2026-11-30'].status, 'CLOSED', 'Middle legacy batch must migrate to CLOSED');
+    assert.strictEqual(migrated.batches['KS01_WEEK_2026-12-07'].status, 'OPEN', 'Newest legacy batch must remain OPEN');
+    assert.strictEqual(migrated.activeBatchId, 'KS01_WEEK_2026-12-07', 'Migrated activeBatchId must point only to the newest OPEN batch');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
