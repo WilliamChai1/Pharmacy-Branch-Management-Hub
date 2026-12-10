@@ -133,7 +133,7 @@
       <div>
         <h1 class="text-base font-bold tracking-wide leading-tight flex items-center flex-wrap gap-1.5">
           <span>PMG Branch Operations &amp; Management Hub</span>
-          <span id="pmgAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50" title="Active PMG Hub build version">v77</span>
+          <span id="pmgAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50" title="Active PMG Hub build version">v78</span>
         </h1>
         <p class="text-blue-300 text-xs leading-tight hidden sm:block">Retail Pharmacy Operations Platform</p>
       </div>
@@ -1913,7 +1913,7 @@
           <div>
             <h3 class="text-base font-bold flex items-center gap-2">
               <span>Universal OneDrive Live Sync Engine</span>
-              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v77</span>
+              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v78</span>
             </h3>
             <p class="text-xs text-blue-200">Synchronizes Patient Care, Recruitment, Credit Notes, Pricing &amp; Expiries</p>
           </div>
@@ -2118,6 +2118,9 @@
         <p id="expiryKpiCleared" class="text-2xl font-black text-emerald-600 mt-1">0</p>
       </div>
     </div>
+
+    <!-- SSJ Weekly Stock Receiving & Personal-Phone Tally Checker Live Bar -->
+    <div id="ssjReceivingHubBar"></div>
 
     <!-- Ingestion & Action Zone -->
     <div class="grid grid-cols-1 md:grid-cols-3 gap-5 mb-5">
@@ -2405,19 +2408,30 @@
         </button>
       </div>
 
-      <div class="p-4 bg-blue-50/60 border-b border-blue-100 flex items-center justify-between gap-4 flex-wrap">
-        <div class="flex items-center gap-2 text-xs">
-          <input type="hidden" id="expiryOcrBranchSelect" value="Kota Sentosa">
-          <span class="text-xs font-bold text-blue-900 bg-white px-2.5 py-1 rounded border border-blue-200">
-            <i class="fa-solid fa-shop text-blue-600 mr-1"></i> PMG Kota Sentosa
-          </span>
-          <button type="button" onclick="autoRepairPageBreakShifts()" class="text-xs px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 rounded-lg font-semibold flex items-center gap-1.5 transition shadow-xs" title="Auto-align batches if an item was split across an invoice page break (e.g. Casprin in SSJ invoices)">
-            <i class="fa-solid fa-arrows-up-down text-amber-700"></i> Auto-Align Page Split
-          </button>
+      <div class="p-4 bg-blue-50/60 border-b border-blue-100 space-y-2.5">
+        <div class="flex items-center justify-between gap-4 flex-wrap">
+          <div class="flex items-center gap-2 text-xs flex-wrap">
+            <input type="hidden" id="expiryOcrBranchSelect" value="Kota Sentosa">
+            <span class="text-xs font-bold text-blue-900 bg-white px-2.5 py-1 rounded border border-blue-200">
+              <i class="fa-solid fa-shop text-blue-600 mr-1"></i> PMG Kota Sentosa
+            </span>
+            <button type="button" onclick="autoRepairPageBreakShifts()" class="text-xs px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 rounded-lg font-semibold flex items-center gap-1.5 transition shadow-xs" title="Auto-align batches if an item was split across an invoice page break">
+              <i class="fa-solid fa-arrows-up-down text-amber-700"></i> Auto-Align Page Split
+            </button>
+          </div>
+          <p class="text-xs text-gray-500">
+            Verify item details and dates before committing. Click fields to edit, or use <span class="font-bold text-indigo-700">▲</span> / <span class="font-bold text-indigo-700">▼</span> to shift batches.
+          </p>
         </div>
-        <p class="text-xs text-gray-500">
-          Verify item details and dates before committing. Click fields to edit, or use <span class="font-bold text-indigo-700">▲</span> / <span class="font-bold text-indigo-700">▼</span> to shift batches across page breaks.
-        </p>
+
+        <!-- Zero Double-Work Bridge: Publish All Billed SKUs (Expiry + Non-Expiry) to Teammates' Phone Checker (/receiving/) -->
+        <div class="bg-indigo-950 text-white rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap border border-indigo-700">
+          <label class="inline-flex items-center gap-2.5 cursor-pointer text-xs font-bold">
+            <input type="checkbox" id="expiryOcrPublishToReceiving" class="w-4 h-4 rounded text-teal-500 focus:ring-teal-400">
+            <span>📦 Also publish all billed SKUs (incl. non-expiry items) to SSJ Stock Receiving Phone Checker (<code class="text-amber-300">/receiving/</code>)</span>
+          </label>
+          <span id="expiryOcrReceivingSummaryBadge" class="hidden text-[11px] font-mono font-extrabold bg-teal-500/20 text-teal-200 border border-teal-400/40 px-2.5 py-0.5 rounded-full"></span>
+        </div>
       </div>
 
       <div class="flex-1 overflow-y-auto p-4">
@@ -2447,6 +2461,64 @@
           <i class="fa-solid fa-cloud-arrow-up"></i> Confirm & Save to Google Sheet
         </button>
       </div>
+    </div>
+  </div>
+
+  <!-- ─── MANAGER SSJ STOCK RECEIVING & TEAMMATE CHECKER REPORT MODAL ─────────── -->
+  <div id="ssjReceivingHubReportModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs hidden p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-6xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+      <div class="bg-gradient-to-r from-indigo-950 via-blue-950 to-slate-900 text-white px-6 py-4 flex items-center justify-between flex-wrap gap-3">
+        <div class="flex items-center gap-3">
+          <i class="fa-solid fa-clipboard-user text-amber-300 text-xl"></i>
+          <div>
+            <h3 class="font-extrabold text-base">SSJ Stock Receiving — Teammate Checker Report &amp; HQ Discrepancy Exporter</h3>
+            <p class="text-xs text-blue-200">Live updates from teammates' phones (<code class="text-amber-300">/receiving/</code>). Discrepancies &amp; phone expiry edits auto-sync to Stock Expiry Tracker.</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 flex-wrap">
+          <button type="button" onclick="window.pmgSsjReceiving.startNewReceivingBatchPrompt()" class="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-lg border border-white/20 transition cursor-pointer">
+            <i class="fa-solid fa-folder-plus mr-1 text-teal-300"></i> New Weekly Batch
+          </button>
+          <button type="button" onclick="window.pmgSsjReceiving.closeHubReportModal()" class="text-white/80 hover:text-white text-lg p-1 cursor-pointer">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+      </div>
+
+      <div class="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3 flex-wrap">
+        <div class="flex items-center gap-2 flex-wrap text-xs">
+          <select id="ssjHubBatchSelect" onchange="window.pmgSsjReceiving.switchActiveBatch(this.value)" class="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white font-bold text-slate-800 outline-none"></select>
+          <select id="ssjHubReportFilterStatus" onchange="window.pmgSsjReceiving.renderHubReportModalBody()" class="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white font-semibold outline-none">
+            <option value="all">All Statuses</option>
+            <option value="discrepancy">⚠️ Not Tally &amp; Partial Only</option>
+            <option value="NOT_TALLY">⚠️ Not Tally Only</option>
+            <option value="PARTIAL">📦 Partial (Multi-Box) Only</option>
+            <option value="TALLIED">✓ Tallied Only</option>
+            <option value="PENDING">⏳ Pending Check Only</option>
+          </select>
+          <select id="ssjHubReportFilterChecker" onchange="window.pmgSsjReceiving.renderHubReportModalBody()" class="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white font-semibold outline-none">
+            <option value="all">All Checkers</option>
+          </select>
+          <input type="text" id="ssjHubReportSearch" oninput="window.pmgSsjReceiving.renderHubReportModalBody()" placeholder="Search SKU, Invoice, Checker..." class="border border-slate-300 rounded-lg px-3 py-1.5 bg-white outline-none w-52">
+        </div>
+
+        <div class="flex items-center gap-2 flex-wrap">
+          <button type="button" onclick="window.pmgSsjReceiving.syncAndRefreshHub(true)" class="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold rounded-lg transition flex items-center gap-1.5 cursor-pointer">
+            <i class="fa-solid fa-arrows-rotate text-blue-700"></i> Refresh from Phones
+          </button>
+          <button type="button" onclick="window.pmgSsjReceiving.exportCheckerAuditExcel()" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-xs transition flex items-center gap-1.5 cursor-pointer">
+            <i class="fa-solid fa-user-check"></i> Checker Audit (.xlsx)
+          </button>
+          <button type="button" onclick="window.pmgSsjReceiving.openPrintableHqStockProblemReport()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold rounded-lg shadow-xs transition flex items-center gap-1.5 cursor-pointer">
+            <i class="fa-solid fa-print"></i> Print / PDF
+          </button>
+          <button type="button" onclick="window.pmgSsjReceiving.exportHqStockProblemExcel()" class="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold rounded-lg shadow transition flex items-center gap-1.5 cursor-pointer">
+            <i class="fa-solid fa-file-excel"></i> Export HQ STOCK PROBLEM (.xlsx)
+          </button>
+        </div>
+      </div>
+
+      <div id="ssjReceivingHubReportBody" class="flex-1 overflow-y-auto p-4"></div>
     </div>
   </div>
 
@@ -5024,17 +5096,18 @@ ItemCode,Description,Brand,Category,Cost,SellingPrice,Supplier
 
 <script src="js/data.js?v=20261122_shorturl_v1"></script>
 <script src="js/auth.js?v=20261110_clean_wa_v1"></script>
-<script src="js/fy2027-kpi-engine.js?v=20261204_post_meeting_v77"></script>
+<script src="js/fy2027-kpi-engine.js?v=20261204_post_meeting_v78"></script>
 <script src="js/inventory.js?v=20261121_full_audit_v4"></script>
 <script src="js/roster.js?v=20261121_full_audit_v4"></script>
-<script src="js/audit.js?v=20261204_post_meeting_v77"></script>
+<script src="js/audit.js?v=20261204_post_meeting_v78"></script>
 <script src="js/scheduler.js?v=20261121_full_audit_v4"></script>
 <script src="js/db.js?v=20261202_lab_viewer_v1"></script>
 <!-- Patient module extracted to standalone /patient/ webapp for zero-lag performance -->
 <script src="js/onedrive-sync.js?v=20261125_expiry_oom_fix_v1"></script>
 <script src="js/seed_expiry_data.js?v=20261029_actionplans_v8"></script>
 <script src="js/hq_return_policy.js?v=20261024_v7"></script>
-<script src="js/expiry.js?v=20261125_expiry_cloud_sync_v1"></script>
+<script src="js/expiry.js?v=20261210_receiving_v78"></script>
+<script src="js/ssj-receiving.js?v=20261210_receiving_v78"></script>
 <script src="js/returns-cn.js?v=20261202_returns_card_ui_v74"></script>
 <script src="js/pricing-intelligence.js?v=20261121_full_audit_v4"></script>
 <script src="js/recruitment.js?v=20261121_full_audit_v4"></script>
@@ -5063,6 +5136,9 @@ function switchTab(tab) {
   }
   if (tab === 'expiry' && typeof renderExpiryUI === 'function') {
     renderExpiryUI();
+    if (window.pmgSsjReceiving && typeof window.pmgSsjReceiving.syncAndRefreshHub === 'function') {
+      window.pmgSsjReceiving.syncAndRefreshHub(false).catch(() => {});
+    }
   }
   if (tab === 'returns' && window.pmgReturns) {
     if (typeof window.pmgReturns.render === 'function') window.pmgReturns.render();

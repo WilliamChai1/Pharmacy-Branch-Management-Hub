@@ -4066,6 +4066,279 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(sanitized.encounters, undefined, 'PDPA Guard MUST strictly strip encounters before any Google Cloud call');
   });
 
+  await testAsync('SSJ Stock Receiving & Phone Tally Webapp + Single-Upload Expiry Bridge (v78): Master Staff phone login, multi-box concurrent phone CRDT merge, auto Stock Expiry qty/date sync & HQ STOCK PROBLEM Excel round-trip', async () => {
+    const recHtml = fs.readFileSync(path.join(ROOT, 'receiving', 'index.html'), 'utf8');
+    const mainHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+    assert(recHtml.includes('id="recLoginScreen"') && recHtml.includes('id="recSkuListContainer"'), 'receiving/index.html must include Staff Login Gate and Mobile SKU List');
+    assert(mainHtml.includes('id="ssjReceivingHubBar"') && mainHtml.includes('id="expiryOcrPublishToReceiving"') && mainHtml.includes('js/ssj-receiving.js'), 'index.html must embed SSJ Receiving Bar, OCR publish checkbox, and js/ssj-receiving.js');
+    assert(swSrc.includes('./receiving/index.html') && swSrc.includes('./js/ssj-receiving.js') && swSrc.includes('pmg-hub-cache-v78'), 'sw.js must cache /receiving/ assets under v78');
+
+    // Mock Google Cloud Vault (PMG_SSJ_RECEIVING_VAULT_KS01 + PMG_EXPIRY_EDITS_VAULT_KS01) & Stock Expiry Sheet
+    const cloudVaultStore = new Map();
+    const cloudApplicantDocs = new Map();
+    let docSeq = 1;
+    let mockSheetRows = [];
+    let sheetRowSeq = 500;
+
+    const makeMockCloudFetch = () => async (url, opts = {}) => {
+      const u = String(url || '');
+      const method = String(opts.method || 'GET').toUpperCase();
+
+      const okJson = (obj) => ({
+        ok: true,
+        json: async () => obj,
+        text: async () => JSON.stringify(obj)
+      });
+
+      // Master Auth offline fallback test (simulate offline/timeout so local USERS is verified)
+      if (u.includes('AKfycbwhxfd5OQrDJw3bYPuzCd8DQqhWfOmtkQpQUTu7ke9s2bE_egFmvWeubaEtjMvBzADS')) {
+        throw new Error('simulated_offline_master_auth');
+      }
+
+      // Google Sheets Expiry Backend (PMG_EXPIRY_API_URL)
+      if (u.includes('AKfycbyp0uv8uw2ckUJ9eoq16o10Z0v-4c-ToQpuSwLXXwHpW9dnmw1OVll9gzhCmdwFaJIBTA')) {
+        if (method === 'GET') {
+          return okJson({ success: true, items: JSON.parse(JSON.stringify(mockSheetRows)) });
+        }
+        const body = JSON.parse(opts.body || '{}');
+        if (body.action === 'batch_insert' && Array.isArray(body.items)) {
+          body.items.forEach(it => {
+            mockSheetRows.push({ ...it, rowId: String(++sheetRowSeq) });
+          });
+          return okJson({ success: true });
+        }
+        if (body.action === 'update_qty' || body.action === 'mark_cleared') {
+          const idx = mockSheetRows.findIndex(r => String(r.rowId) === String(body.rowId));
+          if (idx >= 0) {
+            mockSheetRows[idx].quantity = body.action === 'mark_cleared' ? 0 : body.quantity;
+            mockSheetRows[idx].status = body.action === 'mark_cleared' ? 'DONE' : (body.status || 'Active');
+            if (body.expiryDate) mockSheetRows[idx].expiryDate = body.expiryDate;
+            if (body.batchNumber) mockSheetRows[idx].batchNumber = body.batchNumber;
+            mockSheetRows[idx].lastUpdated = body.lastUpdated || new Date().toISOString();
+          }
+          return okJson({ success: true });
+        }
+        return okJson({ success: true });
+      }
+
+      // Google Cloud Ecosystem Vault (PMG_SCHEDULE_API_URL)
+      if (method === 'GET') {
+        const parsedUrl = new URL(u);
+        if (parsedUrl.searchParams.get('action') === 'getApplicantDoc') {
+          const dId = parsedUrl.searchParams.get('docId');
+          const dObj = cloudApplicantDocs.get(dId);
+          return okJson(dObj ? { success: true, data: dObj.data } : { success: false });
+        }
+        const br = parsedUrl.searchParams.get('branch');
+        return okJson({ success: true, schedule: cloudVaultStore.get(br) || null });
+      }
+      const body = JSON.parse(opts.body || '{}');
+      if (body.action === 'uploadApplicantDoc') {
+        const dId = `DOC_${docSeq++}`;
+        cloudApplicantDocs.set(dId, body.doc);
+        return okJson({ success: true, docId: dId });
+      }
+      if (body.branch) {
+        cloudVaultStore.set(body.branch, body.schedule);
+        return okJson({ success: true });
+      }
+      return okJson({ success: true });
+    };
+
+    // Create Manager Hub PC Sandbox
+    const ExcelJSNode = require(path.join(ROOT, 'js', 'exceljs.min.js'));
+    const sbHub = createBrowserSandbox();
+    sbHub.ctx.fetch = makeMockCloudFetch();
+    sbHub.ctx.window.fetch = sbHub.ctx.fetch;
+    sbHub.ctx.ExcelJS = ExcelJSNode;
+    sbHub.win.ExcelJS = ExcelJSNode;
+    sbHub.ctx.TextEncoder = TextEncoder;
+    sbHub.ctx.TextDecoder = TextDecoder;
+    sbHub.ctx.WeakMap = WeakMap;
+    sbHub.win.WeakMap = WeakMap;
+    sbHub.ctx.setText = () => {};
+    sbHub.win.setText = () => {};
+    sbHub.ctx.self = sbHub.ctx;
+
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'data.js'), 'utf8'), sbHub.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'auth.js'), 'utf8'), sbHub.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'db.js'), 'utf8'), sbHub.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'hq_return_policy.js'), 'utf8'), sbHub.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'expiry.js'), 'utf8'), sbHub.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8'), sbHub.ctx);
+
+    // 1. Verify pairInvoiceRowsToItems extracts META + UOM while preserving v76 lot pairing
+    const paired = sbHub.ctx.window.pairInvoiceRowsToItems([
+      { type: 'meta', vendor: 'SSJ Pharma Sdn Bhd', invoiceNo: '450272', invoiceDate: '03/12/2026' },
+      { type: 'item', page: 1, lineNo: 10, itemCode: '113559', uom: 'UNIT', itemDescription: 'GARNIER HAIR COLOR 1 HITAM ALAMI G3467200', quantity: 2 },
+      { type: 'item', page: 1, lineNo: 11, itemCode: '101807', uom: 'BOX500', itemDescription: "PN GLUMET DC 500MG TAB 50X10'S", quantity: 3 },
+      { type: 'lot', page: 1, batchNumber: 'GL2601', expiryDate: '31/08/2028' },
+      { type: 'item', page: 1, lineNo: 12, itemCode: '999000', uom: 'BOX', itemDescription: 'KIV ZERO STOCK ITEM', quantity: 0 }
+    ]);
+    assert.strictEqual(paired.invoiceMeta.invoiceNo, '450272', 'pairInvoiceRowsToItems must capture invoiceNo from meta row');
+    assert.strictEqual(paired[0].uom, 'UNIT', 'Non-expiry Garnier item must retain UNIT uom');
+    assert.strictEqual(paired[0].expiryDate, '', 'Non-expiry Garnier item must NOT steal PN GLUMET expiry');
+    assert.strictEqual(paired[1].uom, 'BOX500', 'PN GLUMET must retain BOX500 uom');
+    assert.strictEqual(paired[1].batchNumber, 'GL2601', 'PN GLUMET must receive its own batch');
+
+    // 2. Simulate Single-Upload Commit on Manager Hub PC (2 SSJ invoices: 450335 & 450272)
+    vm.runInContext('expiryItems = [];', sbHub.ctx);
+    sbHub.ctx.window._pmgStagedReceivingByFile = {
+      'SSJ 450335 RM500 - DEC 2026 INV.pdf': {
+        sourceFile: 'SSJ 450335 RM500 - DEC 2026 INV.pdf',
+        vendor: 'SSJ Pharma Sdn Bhd',
+        invoiceNo: '450335',
+        invoiceDate: '03/12/2026',
+        isSsj: true,
+        items: [
+          { lineNo: 1, itemCode: '113559', uom: 'UNIT', itemDescription: 'GARNIER HAIR COLOR 1 HITAM ALAMI G3467200', invoicedQty: 2, batchNumber: '', expiryDate: '', hasExpiry: false }
+        ]
+      },
+      'SSJ 450272 RM1200 - DEC 2026 INV.pdf': {
+        sourceFile: 'SSJ 450272 RM1200 - DEC 2026 INV.pdf',
+        vendor: 'SSJ Pharma Sdn Bhd',
+        invoiceNo: '450272',
+        invoiceDate: '03/12/2026',
+        isSsj: true,
+        items: [
+          { lineNo: 11, itemCode: '101807', uom: 'BOX500', itemDescription: "PN GLUMET DC 500MG TAB 50X10'S", invoicedQty: 3, batchNumber: 'GL2601', expiryDate: '31/08/2028', hasExpiry: true },
+          { lineNo: 12, itemCode: '116600', uom: 'BOX30', itemDescription: "V-INFINITY NEOFLEX SOFTGEL 30'S", invoicedQty: 5, batchNumber: 'XG0014', expiryDate: '29/12/2027', hasExpiry: true }
+        ]
+      }
+    };
+
+    const pendingToCommit = [
+      {
+        rowId: 'pending_glumet', tempId: 'pending_glumet', branch: 'Kota Sentosa',
+        invoiceNo: '450272', invoiceLineNo: 11, itemCode: '101807', uom: 'BOX500',
+        itemDescription: "PN GLUMET DC 500MG TAB 50X10'S", batchNumber: 'GL2601', expiryDate: '31/08/2028',
+        quantity: 3, sourceFile: 'SSJ 450272 RM1200 - DEC 2026 INV.pdf', status: 'Active', selected: true
+      },
+      {
+        rowId: 'pending_neoflex', tempId: 'pending_neoflex', branch: 'Kota Sentosa',
+        invoiceNo: '450272', invoiceLineNo: 12, itemCode: '116600', uom: 'BOX30',
+        itemDescription: "V-INFINITY NEOFLEX SOFTGEL 30'S", batchNumber: 'XG0014', expiryDate: '29/12/2027',
+        quantity: 5, sourceFile: 'SSJ 450272 RM1200 - DEC 2026 INV.pdf', status: 'Active', selected: true
+      }
+    ];
+    await sbHub.ctx.confirmOcrBatchInsert(pendingToCommit);
+
+    const hubExpAfterUpload = vm.runInContext('expiryItems', sbHub.ctx);
+    assert.strictEqual(hubExpAfterUpload.length, 2, 'Stock Expiry must contain ONLY the 2 expiry-bearing SKUs (Garnier excluded)');
+    assert(cloudVaultStore.has('PMG_SSJ_RECEIVING_VAULT_KS01'), 'Single upload must publish SSJ Receiving Batch to PMG_SSJ_RECEIVING_VAULT_KS01');
+
+    // 3. Spin up TWO separate Teammate Personal Phones (Phone A = Fiona, Phone B = Penny)
+    const createPhoneSandbox = () => {
+      const sbPhone = createBrowserSandbox();
+      sbPhone.ctx.fetch = makeMockCloudFetch();
+      sbPhone.ctx.window.fetch = sbPhone.ctx.fetch;
+      sbPhone.ctx.TextEncoder = TextEncoder;
+      sbPhone.ctx.TextDecoder = TextDecoder;
+      vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'data.js'), 'utf8'), sbPhone.ctx);
+      vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8'), sbPhone.ctx);
+      return sbPhone;
+    };
+
+    const phoneFiona = createPhoneSandbox();
+    const phonePenny = createPhoneSandbox();
+
+    // Staff login on personal phones (role: 'Staff' allowed in /receiving/, isolated from pmg_session)
+    const loginFiona = await phoneFiona.ctx.window.pmgSsjReceiving.loginReceivingStaff('Fiona', '267524');
+    const loginPenny = await phonePenny.ctx.window.pmgSsjReceiving.loginReceivingStaff('Penny', '692692');
+    assert.strictEqual(loginFiona.success, true, 'Staff Fiona must be able to sign into /receiving/ on her phone');
+    assert.strictEqual(loginPenny.success, true, 'Staff Penny must be able to sign into /receiving/ on her phone');
+    assert.strictEqual(phoneFiona.win.localStorage.getItem('pmg_session'), null, '/receiving/ login must NOT set main Hub pmg_session');
+
+    // Both phones pull pre-staged weekly SSJ batch from Google Cloud
+    await phoneFiona.ctx.window.pmgSsjReceiving.syncWithCloud({ push: false });
+    await phonePenny.ctx.window.pmgSsjReceiving.syncWithCloud({ push: false });
+    const fionaBatch = phoneFiona.ctx.window.pmgSsjReceiving.getActiveBatch();
+    assert.strictEqual(fionaBatch.items.length, 3, 'Phone must receive all 3 billed SKUs (including non-expiry Garnier)');
+
+    const garnierLine = fionaBatch.items.find(i => i.itemCode === '113559');
+    const glumetLine = fionaBatch.items.find(i => i.itemCode === '101807');
+    const neoflexLine = fionaBatch.items.find(i => i.itemCode === '116600');
+
+    // Concurrent Multi-Box Tally: Fiona counts +2 Neoflex in Box 1, Penny counts +3 Neoflex in Box 4 simultaneously!
+    await phoneFiona.ctx.window.pmgSsjReceiving.addBoxQuantity(neoflexLine.lineId, 2, { boxLabel: 'Box 1', skipCloudSync: true });
+    await phonePenny.ctx.window.pmgSsjReceiving.addBoxQuantity(neoflexLine.lineId, 3, { boxLabel: 'Box 4', skipCloudSync: true });
+    await phoneFiona.ctx.window.pmgSsjReceiving.syncWithCloud({ push: true });
+    await phonePenny.ctx.window.pmgSsjReceiving.syncWithCloud({ push: true });
+    await phoneFiona.ctx.window.pmgSsjReceiving.syncWithCloud({ push: false });
+
+    const mergedNeoflex = phoneFiona.ctx.window.pmgSsjReceiving.getActiveBatch().items.find(i => i.itemCode === '116600');
+    assert.strictEqual(mergedNeoflex.status, 'TALLIED', 'Box 1 (+2) + Box 4 (+3) across two phones must auto-tally to 5/5');
+    assert.strictEqual(mergedNeoflex.physicalQty, 5, 'Physical qty must equal 5');
+    assert(mergedNeoflex.checkedBySummary.includes('Fiona') && mergedNeoflex.checkedBySummary.includes('Penny'), 'Both Fiona and Penny must be recorded as checkers');
+
+    // Discrepancy 1: Garnier Hair Color (non-expiry, billed 2 UNITS, received 0) recorded by Fiona
+    await phoneFiona.ctx.window.pmgSsjReceiving.markItemNotTally(garnierLine.lineId, 0);
+    await phoneFiona.ctx.window.pmgSsjReceiving.syncWithCloud({ push: true });
+
+    // Discrepancy 2: PN GLUMET (expiry SKU, billed 3 BOX500, received 2 BOX500) + Physical Expiry corrected on Penny's phone!
+    await phonePenny.ctx.window.pmgSsjReceiving.syncWithCloud({ push: false });
+    await phonePenny.ctx.window.pmgSsjReceiving.markItemNotTally(glumetLine.lineId, 2);
+    await phonePenny.ctx.window.pmgSsjReceiving.updateItemPhysicalBatchAndExpiry(glumetLine.lineId, 'GL2699', '30/11/2028');
+    await phonePenny.ctx.window.pmgSsjReceiving.syncWithCloud({ push: true });
+
+    // 4. Manager syncs Stock Expiry on PC — verify phone discrepancy & phone expiry edit auto-updated Hub Stock Expiry!
+    await sbHub.ctx.syncExpiryFromSheets(false);
+    // Run a second sync to prove strict idempotency (must NOT double-subtract!)
+    await sbHub.ctx.syncExpiryFromSheets(false);
+
+    const hubExpAfterPhoneChecks = vm.runInContext('expiryItems', sbHub.ctx);
+    const activeGlumet = hubExpAfterPhoneChecks.find(i => String(i.itemCode) === '101807' && i.status === 'Active');
+    assert(activeGlumet, 'Active PN GLUMET record must exist in Hub Stock Expiry after phone reconciliation');
+    assert.strictEqual(Number(activeGlumet.quantity), 2, 'Stock Expiry quantity for PN GLUMET must auto-adjust from 3 down to verified physical 2 (idempotently)');
+    assert.strictEqual(activeGlumet.expiryDate, '30/11/2028', 'Phone-edited physical expiry date (30/11/2028) must auto-update in Hub Stock Expiry');
+    assert.strictEqual(activeGlumet.batchNumber, 'GL2699', 'Phone-edited physical batch number (GL2699) must auto-update in Hub Stock Expiry');
+
+    // Verify Manager Checker Report Stats on PC
+    const hubStats = sbHub.ctx.window.pmgSsjReceiving.getBatchStats();
+    assert.strictEqual(hubStats.tallied, 1, '1 item (Neoflex) tallied');
+    assert.strictEqual(hubStats.notTally, 2, '2 items (Garnier & PN Glumet) flagged Not Tally');
+    assert(hubStats.checkerLeaderboard.length >= 2, 'Manager Checker Leaderboard must show both Fiona and Penny');
+
+    // 5. Verify Official HQ Excel (`STOCK PROBLEM - 03.12.2026.xlsx`) Round-Trip via ExcelJS
+    const { workbook, fileName, discrepancyCount } = await sbHub.ctx.window.pmgSsjReceiving.buildHqStockProblemWorkbook({
+      reportDate: new Date(2026, 11, 3)
+    });
+    assert.strictEqual(fileName, 'STOCK PROBLEM - 03.12.2026.xlsx', 'Filename must match exact HQ convention');
+    assert.strictEqual(discrepancyCount, 2, 'Workbook must contain both discrepancy items');
+
+    const xlsxBuf = await workbook.xlsx.writeBuffer();
+    const reloadWb = new sbHub.ctx.ExcelJS.Workbook();
+    await reloadWb.xlsx.load(xlsxBuf);
+    assert.strictEqual(reloadWb.worksheets.length, 1, 'HQ workbook must remain pure single-sheet (Sheet1)');
+    const ws = reloadWb.getWorksheet('Sheet1');
+    assert(ws, 'Worksheet must be named Sheet1');
+    assert.strictEqual(ws.getCell('D1').value, 'PMG PHARMACY KOTA SENTOSA');
+    assert.strictEqual(ws.getCell('D2').value, 'HANIESHA LOUNA');
+    assert.strictEqual(ws.getCell('D3').value, 'ABM');
+    assert.strictEqual(ws.getCell('B8').value, 'DATE OF COMPLAIN');
+    assert.strictEqual(ws.getCell('H8').value, 'PRODUCT DESCRIPTION');
+    assert.strictEqual(ws.getCell('L8').value, 'REASON OF COMPLAIN');
+    assert.strictEqual(ws.getCell('A9').value, 'EXAMPLE:');
+    assert.strictEqual(ws.getCell('H9').value, 'DICLORAN TAB');
+
+    // Row 10: Garnier (2 UNITS, received 0)
+    assert.strictEqual(ws.getCell('D10').value, 450335);
+    assert.strictEqual(ws.getCell('F10').value, 113559);
+    assert.strictEqual(ws.getCell('G10').value, 'UNIT');
+    assert.strictEqual(ws.getCell('L10').value, 'LACK OF SUPPLIED');
+    assert.strictEqual(ws.getCell('O10').value, '2 UNITS');
+    assert.strictEqual(ws.getCell('P10').value, 'BILL 2 UNITS BUT RECEIVED 0');
+
+    // Row 11: PN Glumet (3 BOX500, received 2)
+    assert.strictEqual(ws.getCell('D11').value, 450272);
+    assert.strictEqual(ws.getCell('F11').value, 101807);
+    assert.strictEqual(ws.getCell('G11').value, 'BOX500');
+    assert.strictEqual(ws.getCell('L11').value, 'LACK OF SUPPLIED');
+    assert.strictEqual(ws.getCell('O11').value, '3 BOX500');
+    assert.strictEqual(ws.getCell('P11').value, 'BILL 3 BOXES BUT RECEIVED 2 BOXES ONLY');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

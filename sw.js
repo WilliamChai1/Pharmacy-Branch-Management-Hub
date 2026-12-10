@@ -1,7 +1,7 @@
 // sw.js — Service Worker for PMG Branch Operations & Management Hub
 'use strict';
 
-const CACHE_NAME = 'pmg-hub-cache-v77';
+const CACHE_NAME = 'pmg-hub-cache-v78';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -20,6 +20,9 @@ const STATIC_ASSETS = [
   './js/returns-cn.js',
   './js/pricing-intelligence.js',
   './js/expiry.js',
+  './js/ssj-receiving.js',
+  './receiving/',
+  './receiving/index.html',
   './promo/',
   './promo/index.html',
   './promo/promo.js',
@@ -77,6 +80,9 @@ self.addEventListener('fetch', event => {
     }).catch(() => {
       return caches.match(event.request).then(cached => {
         if (cached) return cached;
+        if (url.pathname.includes('/receiving')) {
+          return caches.match('./receiving/index.html');
+        }
         if (event.request.mode === 'navigate' || url.pathname.endsWith('index.html') || url.pathname === '/') {
           return caches.match('./index.html');
         }

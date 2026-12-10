@@ -3068,6 +3068,14 @@ async function syncExpiryFromSheets(showPrompt = true) {
 
         saveLocalExpiryData({ skipHeal: true });
         window._lastExpirySheetsSyncTime = Date.now();
+        if (window.pmgSsjReceiving && typeof window.pmgSsjReceiving.syncWithCloud === 'function') {
+          try {
+            const recVault = await window.pmgSsjReceiving.syncWithCloud({ push: false });
+            await reconcileReceivingWithLocalExpiry(recVault);
+          } catch (recSyncErr) {
+            console.warn('[PMG Expiry] SSJ phone receiving reconcile notice:', recSyncErr);
+          }
+        }
         if (!document.getElementById('content-expiry')?.classList.contains('hidden')) {
           renderExpiryUI();
         }
@@ -3448,10 +3456,13 @@ You are an expert pharmaceutical invoice TRANSCRIBER for Malaysian pharmacy chai
 Read ALL pages of this invoice and output every printed row IN EXACT READING ORDER (page 1 top to bottom, then page 2 top to bottom, ...) as a flat JSON array.
 You must NOT decide which lot belongs to which item and you must NOT invent, copy or shift any value. Only transcribe what is printed.
 
-Two kinds of rows:
+Three kinds of row objects:
+0. META row (output ONCE as the very first element if visible in the invoice header):
+   {"type":"meta","vendor":"SSJ Pharma Sdn Bhd","invoiceNo":"446496","invoiceDate":"06/11/2026"}
 1. ITEM row (a numbered product line):
-   {"type":"item","page":1,"lineNo":55,"itemCode":"139141","itemDescription":"VICTORIA V5001-TR (3.00) 140MM/146MM TR90 FRAME READING GLASS - ANTI BLUE LIGHT","quantity":1}
+   {"type":"item","page":1,"lineNo":55,"itemCode":"139141","uom":"UNIT","itemDescription":"VICTORIA V5001-TR (3.00) 140MM/146MM TR90 FRAME READING GLASS - ANTI BLUE LIGHT","quantity":1}
    - Join a description that wraps over several lines into one string.
+   - "uom" = printed Unit of Measure next to Quantity (e.g. "UNIT", "BOX", "BOX30", "BOX500", "BOT", "BOT60", "PACK", "TUBE"). Default "UNIT" if blank.
    - "quantity" = the quantity actually DELIVERED / SENT / INVOICED to us. On Zuellig invoices (ORDERED / BACKORDER / SENT columns) use the SENT column, NOT Ordered. If it is printed as 0 (or a dash / KIV), output 0. NEVER change 0 to 1.
 2. LOT row (a sub-line like "Lot No. : XG0014 Expiration Date :29-12-27", or a BAT/LOT + EXP line):
    {"type":"lot","page":1,"batchNumber":"XG0014","expiryDate":"29/12/2027"}
@@ -3472,6 +3483,7 @@ Return ONLY a valid JSON array of these row objects. No markdown, no explanation
     EXPIRY_OCR_FALLBACK_MODEL
   ];
   let items = null;
+  let invoiceMeta = null;
   let successfulModel = '';
   let lastError = null;
 
@@ -3523,6 +3535,7 @@ Return ONLY a valid JSON array of these row objects. No markdown, no explanation
         let list = Array.isArray(parsed) ? parsed : (parsed.items || parsed.invoiceItems || parsed.data || null);
         if (Array.isArray(list) && list.length > 0) {
           items = pairInvoiceRowsToItems(list);
+          invoiceMeta = items.invoiceMeta || null;
           successfulModel = model;
           break;
         }
@@ -3540,22 +3553,69 @@ Return ONLY a valid JSON array of these row objects. No markdown, no explanation
     throw lastError || new Error(`No stock items were identified in ${file.name}.`);
   }
 
+  // Stage ALL qty > 0 billed items (BOTH expiry-bearing AND non-expiry items) for SSJ Stock Receiving Checker (/receiving/)
+  const parsedFn = parseInvoiceOrCnFilename(file.name);
+  const resolvedVendor = (invoiceMeta?.vendor || parsedFn.vendor || 'General').trim();
+  const resolvedInvoiceNo = (invoiceMeta?.invoiceNo || parsedFn.docNumber || file.name.replace(/\.[^/.]+$/, '')).trim();
+  const resolvedInvoiceDate = (invoiceMeta?.invoiceDate || '').trim();
+  const isSsjInvoice = /\bssj\b/i.test(resolvedVendor) || /\bssj\b/i.test(file.name);
+
   // Drop rows that must never enter shelf-expiry stock:
   //  - quantity 0 (KIV / backorder / not delivered)
   //  - items with no lot/expiry printed on the invoice (e.g. spectacles, devices)
   const droppedZeroQty = [];
   const droppedNoExpiry = [];
   const kept = [];
+  const receivingBilledItems = [];
+
   for (const it of items) {
-    if (it.quantityKnown && it.quantityNum <= 0) { droppedZeroQty.push(it.itemDescription || it.itemCode); continue; }
-    if (!parseExpiryDate(it.expiryDate || '')) { droppedNoExpiry.push(it.itemDescription || it.itemCode); continue; }
+    if (it.quantityKnown && it.quantityNum <= 0) {
+      droppedZeroQty.push(it.itemDescription || it.itemCode);
+      continue;
+    }
+    const parsedExpForStage = parseExpiryDate(it.expiryDate || '');
+    const formattedExpForStage = parsedExpForStage ? formatExpiryDateDisplay(parsedExpForStage) : '';
+    const billedQty = it.quantityKnown ? it.quantityNum : 1;
+
+    receivingBilledItems.push({
+      lineNo: it.invoiceLineNo || (receivingBilledItems.length + 1),
+      itemCode: cleanNumericFloatString(it.itemCode),
+      uom: String(it.uom || 'UNIT').trim().toUpperCase() || 'UNIT',
+      itemDescription: it.itemDescription || it.itemName || 'Item',
+      invoicedQty: billedQty,
+      batchNumber: formattedExpForStage ? cleanNumericFloatString(it.batchNumber) : '',
+      expiryDate: formattedExpForStage,
+      hasExpiry: Boolean(formattedExpForStage),
+      splitBatch: Boolean(it.splitBatch)
+    });
+
+    if (!parsedExpForStage) {
+      droppedNoExpiry.push(it.itemDescription || it.itemCode);
+      continue;
+    }
     kept.push(it);
   }
+
+  if (!window._pmgStagedReceivingByFile || typeof window._pmgStagedReceivingByFile !== 'object') {
+    window._pmgStagedReceivingByFile = {};
+  }
+  if (receivingBilledItems.length > 0) {
+    window._pmgStagedReceivingByFile[file.name] = {
+      sourceFile: file.name,
+      vendor: resolvedVendor,
+      invoiceNo: resolvedInvoiceNo,
+      invoiceDate: resolvedInvoiceDate,
+      amount: parsedFn.amount || '',
+      isSsj: isSsjInvoice,
+      items: receivingBilledItems
+    };
+  }
+
   if (droppedZeroQty.length || droppedNoExpiry.length) {
-    console.info(`[PMG Expiry] ${file.name}: removed ${droppedZeroQty.length} zero-qty (KIV) and ${droppedNoExpiry.length} no-expiry item(s)`, { droppedZeroQty, droppedNoExpiry });
+    console.info(`[PMG Expiry] ${file.name}: removed ${droppedZeroQty.length} zero-qty (KIV) and ${droppedNoExpiry.length} no-expiry item(s) from Expiry list`, { droppedZeroQty, droppedNoExpiry });
     window._pmgLastInvoiceDropped = { file: file.name, droppedZeroQty, droppedNoExpiry };
     if (typeof showExpiryToast === 'function') {
-      showExpiryToast(`ℹ️ ${file.name}: removed ${droppedZeroQty.length} zero-qty (KIV) & ${droppedNoExpiry.length} no-expiry item(s).`);
+      showExpiryToast(`ℹ️ ${file.name}: removed ${droppedZeroQty.length} zero-qty (KIV) & ${droppedNoExpiry.length} no-expiry item(s) from Expiry list.`);
     }
   }
 
@@ -3587,6 +3647,9 @@ Return ONLY a valid JSON array of these row objects. No markdown, no explanation
       branch: branch || 'Kota Sentosa',
       batchNumber: cleanNumericFloatString(it.batchNumber),
       itemCode: cleanNumericFloatString(it.itemCode),
+      uom: String(it.uom || 'UNIT').trim().toUpperCase() || 'UNIT',
+      invoiceNo: resolvedInvoiceNo,
+      invoiceLineNo: it.invoiceLineNo,
       itemDescription: it.itemDescription || it.itemName || 'Item',
       expiryDate: formattedExp,
       quantity: it.quantityKnown ? it.quantityNum : 1,
@@ -3670,6 +3733,7 @@ async function handleBatchInvoiceAndCnUpload(files, branch) {
     // If there are invoices that require OCR extraction
     if (invoicesToExtract.length > 0) {
       pendingOcrItems = [];
+      window._pmgStagedReceivingByFile = {};
       const sourceNames = [];
       const skippedOversized = [];
 
@@ -3720,7 +3784,18 @@ async function handleBatchInvoiceAndCnUpload(files, branch) {
         showExpiryToast(`✅ ${pendingOcrItems.length} line items ready for review!`);
         openOcrReviewModal(sourceNames.length === 1 ? sourceNames[0] : `${sourceNames.length} Invoices (${pendingOcrItems.length} Items)`);
       } else {
-        if (statusEl) {
+        // Check if an SSJ invoice consisted solely of non-expiry items (e.g. spectacles/accessories) — auto-publish to /receiving/!
+        const stagedAll = Object.values(window._pmgStagedReceivingByFile || {});
+        const ssjNonExpInvoices = stagedAll.filter(inv => inv && inv.isSsj && Array.isArray(inv.items) && inv.items.length > 0);
+        if (ssjNonExpInvoices.length > 0 && window.pmgSsjReceiving && typeof window.pmgSsjReceiving.ingestFromExpiryUpload === 'function') {
+          const ingestRes = await window.pmgSsjReceiving.ingestFromExpiryUpload(ssjNonExpInvoices, { branch: targetBranch });
+          window._pmgStagedReceivingByFile = {};
+          if (statusEl) {
+            statusEl.textContent = `✓ Filed to OneDrive & published ${ingestRes.ingestedLines} non-expiry SSJ SKU(s) to /receiving/ phone checker!`;
+            statusEl.className = 'text-xs text-emerald-700 font-semibold';
+          }
+          showExpiryToast(`📦 Published ${ingestRes.ingestedLines} non-expiry SSJ SKU(s) to /receiving/!`);
+        } else if (statusEl) {
           statusEl.textContent = skippedOversized.length > 0
             ? `Archived to OneDrive. ${skippedOversized.length} PDF(s) exceeded 20MB OCR limit — please compress/split for AI extraction.`
             : `Upload complete. ${cnCount} CN(s) & ${invCount} Invoice(s) filed to OneDrive. No inventory items extracted.`;
@@ -3776,6 +3851,25 @@ function openOcrReviewModal(fileName) {
   const titleEl = document.getElementById('expiryOcrFileName');
   if (titleEl) titleEl.textContent = fileName;
 
+  const stagedList = Object.values(window._pmgStagedReceivingByFile || {});
+  const hasSsj = stagedList.some(inv => inv && inv.isSsj);
+  const totalReceivingSkus = stagedList.reduce((acc, inv) => acc + ((inv && inv.items) ? inv.items.length : 0), 0);
+  const pubCheckbox = document.getElementById('expiryOcrPublishToReceiving');
+  const pubBadge = document.getElementById('expiryOcrReceivingSummaryBadge');
+  if (pubCheckbox) {
+    pubCheckbox.checked = hasSsj;
+    pubCheckbox._initializedByOcrModal = true;
+  }
+  if (pubBadge) {
+    if (stagedList.length > 0) {
+      const nonExpCount = Math.max(0, totalReceivingSkus - pendingOcrItems.length);
+      pubBadge.textContent = `${stagedList.length} Inv · ${totalReceivingSkus} Total SKUs${nonExpCount > 0 ? ` (incl. ${nonExpCount} non-expiry)` : ''}`;
+      pubBadge.classList.remove('hidden');
+    } else {
+      pubBadge.classList.add('hidden');
+    }
+  }
+
   renderOcrReviewRows();
   modal.classList.remove('hidden');
 }
@@ -3784,14 +3878,13 @@ function closeOcrReviewModal() {
   const modal = document.getElementById('expiryOcrModal');
   if (modal) modal.classList.add('hidden');
   pendingOcrItems = [];
+  window._pmgStagedReceivingByFile = {};
 }
 
 // ─── PAGE-BREAK BATCH REALIGNMENT ENGINE (SSJ / MALAYSIAN INVOICES) ───────────
 /**
- * Automatically inspects raw JSON items from Gemini.
- * If an item right before a page break or line step had its lot pushed to the top of the next page
- * (classic SSJ Pharma multi-page invoice bug, e.g. Line 17 CASPRIN VEGE CAP overflowing to top of Page 2),
- * shifts subsequent batches and expiries up by 1 row to re-align.
+ * Deterministically pairs transcribed LOT rows to their preceding ITEM row across page boundaries.
+ * Also captures optional header META row and item UOM for SSJ Stock Receiving Checker.
  */
 function pairInvoiceRowsToItems(rawRows) {
   if (!Array.isArray(rawRows)) return [];
@@ -3802,12 +3895,21 @@ function pairInvoiceRowsToItems(rawRows) {
   };
   const isBlank = (v) => !v || /^(n\/?a|-+)$/i.test(String(v).trim());
   const out = [];
+  let invoiceMeta = null;
   let current = null;       // last ITEM row in reading order (crosses page boundaries)
   let currentHasLot = false;
 
   for (const r of rawRows) {
     if (!r || typeof r !== 'object') continue;
     const type = String(r.type || '').toLowerCase();
+    if (type === 'meta') {
+      invoiceMeta = {
+        vendor: r.vendor ? String(r.vendor).trim() : '',
+        invoiceNo: r.invoiceNo ? String(r.invoiceNo).trim() : '',
+        invoiceDate: r.invoiceDate ? String(r.invoiceDate).trim() : ''
+      };
+      continue;
+    }
     if (type === 'lot') {
       if (!current) continue; // lot before any item: nothing to attach to
       if (isBlank(r.batchNumber) && isBlank(r.expiryDate)) continue;
@@ -3829,6 +3931,7 @@ function pairInvoiceRowsToItems(rawRows) {
       invoiceLineNo: r.lineNo || r.invoiceLineNo,
       pageNo: r.page || r.pageNo,
       itemCode: r.itemCode,
+      uom: r.uom ? String(r.uom).trim().toUpperCase() : 'UNIT',
       itemDescription: r.itemDescription || r.itemName,
       // legacy (pre-paired) rows keep their own batch/expiry; typed rows start blank and only a LOT row can fill them
       batchNumber: type === 'item' ? '' : (isBlank(r.batchNumber) ? '' : r.batchNumber),
@@ -3839,6 +3942,9 @@ function pairInvoiceRowsToItems(rawRows) {
     };
     currentHasLot = !!(current.batchNumber || current.expiryDate);
     out.push(current);
+  }
+  if (invoiceMeta) {
+    Object.defineProperty(out, 'invoiceMeta', { value: invoiceMeta, enumerable: false, configurable: true });
   }
   return out;
 }
@@ -4166,18 +4272,382 @@ async function confirmOcrBatchInsert(itemsToCommit = null) {
     ok = await pushBatchExpiryToSheets(itemsToInsert);
   }
 
+  // 4. Bridge to SSJ Stock Receiving & Phone Tally Checker (/receiving/) with zero double-upload
+  let receivingSummarySuffix = '';
+  try {
+    const stagedMap = window._pmgStagedReceivingByFile || {};
+    const stagedInvoices = Object.values(stagedMap).filter(inv => inv && Array.isArray(inv.items) && inv.items.length > 0);
+    const pubCheckbox = document.getElementById('expiryOcrPublishToReceiving');
+    const hasExplicitCheckbox = Boolean(pubCheckbox && pubCheckbox._initializedByOcrModal);
+    const shouldPublish = hasExplicitCheckbox ? Boolean(pubCheckbox.checked) : stagedInvoices.some(inv => inv.isSsj);
+
+    if (shouldPublish && stagedInvoices.length > 0 && window.pmgSsjReceiving && typeof window.pmgSsjReceiving.ingestFromExpiryUpload === 'function') {
+      const invoicesToSend = hasExplicitCheckbox ? stagedInvoices : stagedInvoices.filter(inv => inv.isSsj);
+      // Apply any manual edits made inside the OCR review modal back onto matching staged lines
+      invoicesToSend.forEach(inv => {
+        inv.items.forEach(stLine => {
+          if (!stLine.hasExpiry) return;
+          const editedMatch = selectedItems.find(sel =>
+            sel &&
+            (sel.sourceFile === inv.sourceFile || !sel.sourceFile) &&
+            (
+              (sel.invoiceLineNo && stLine.lineNo && Number(sel.invoiceLineNo) === Number(stLine.lineNo)) ||
+              (normalizeProductCode(sel.itemCode) && normalizeProductCode(sel.itemCode) === normalizeProductCode(stLine.itemCode))
+            )
+          );
+          if (editedMatch) {
+            stLine.batchNumber = cleanNumericFloatString(editedMatch.batchNumber);
+            stLine.expiryDate = formatExpiryDateDisplay(parseExpiryDate(editedMatch.expiryDate) || editedMatch.expiryDate);
+            stLine.invoicedQty = Number(editedMatch.quantity) || stLine.invoicedQty;
+            stLine.appliedExpiryQty = Number(editedMatch.quantity) || stLine.invoicedQty;
+          } else {
+            // Deselected in OCR modal -> 0 was added to Stock Expiry
+            stLine.appliedExpiryQty = 0;
+          }
+          // Link resolved expiryItems rowId if available
+          const matchedExpItem = findMatchingLocalExpiryRecord(targetBranch, stLine.itemCode, stLine.itemDescription, stLine.batchNumber, stLine.expiryDate);
+          if (matchedExpItem && matchedExpItem.rowId) {
+            stLine.expiryRowId = String(matchedExpItem.rowId);
+          }
+        });
+      });
+
+      const ingRes = await window.pmgSsjReceiving.ingestFromExpiryUpload(invoicesToSend, {
+        branch: targetBranch,
+        uploadedBy: userName
+      });
+      seedLocalReceivingExpiryLedgerFromBatch(window.pmgSsjReceiving.getActiveBatch(ingRes.batchId));
+      if (ingRes && ingRes.ingestedLines > 0) {
+        receivingSummarySuffix = ` 📦 Also published ${ingRes.ingestedLines} SKU(s) across ${invoicesToSend.length} invoice(s) to /receiving/ phone checker!`;
+      }
+    }
+  } catch (recBridgeErr) {
+    console.warn('[PMG Expiry] SSJ Receiving bridge warning:', recBridgeErr);
+  }
+
   if (commitBtn) {
     commitBtn.disabled = false;
     commitBtn.innerHTML = `<i class="fa-solid fa-cloud-arrow-up mr-1.5"></i>Confirm & Save to Google Sheet`;
   }
 
   closeOcrReviewModal();
-  const summaryMsg = `✅ Saved ${consolidated.length} line(s) (${itemsToUpdateInSheets.length} merged into existing stock, ${itemsToInsert.length} new items added)! All stock (including far-dated items like 2028/2029) are tracked—search by name or choose "All Monitored Stock" to view.`;
+  const summaryMsg = `✅ Saved ${consolidated.length} line(s) (${itemsToUpdateInSheets.length} merged into existing stock, ${itemsToInsert.length} new items added)!${receivingSummarySuffix}`;
   showExpiryToast(summaryMsg, 6000);
 
   // Trigger immediate background sync with Google Sheets to reconcile newly appended cloud row IDs
   syncExpiryFromSheets(false).catch(console.warn);
 }
+
+// ─── SSJ PHONE RECEIVING ↔ LOCAL & GOOGLE SHEETS STOCK EXPIRY RECONCILIATION ─
+const SSJ_LOCAL_EXPIRY_LEDGER_KEY = 'pmg_ssj_local_expiry_ledger_v1';
+
+function loadLocalReceivingExpiryLedger() {
+  try {
+    const raw = localStorage.getItem(SSJ_LOCAL_EXPIRY_LEDGER_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return (parsed && typeof parsed === 'object') ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveLocalReceivingExpiryLedger(ledger) {
+  try {
+    localStorage.setItem(SSJ_LOCAL_EXPIRY_LEDGER_KEY, JSON.stringify(ledger || {}));
+  } catch (_) {}
+}
+
+function seedLocalReceivingExpiryLedgerFromBatch(batch) {
+  if (!batch || !Array.isArray(batch.items)) return;
+  const ledger = loadLocalReceivingExpiryLedger();
+  batch.items.forEach(line => {
+    if (!line || !line.lineId) return;
+    ledger[line.lineId] = {
+      qty: Number(line.appliedExpiryQty) || 0,
+      batchNumber: normalizeBatchNumber(line.appliedExpiryBatch || line.batchNumber),
+      expiryDate: getCanonicalExpiryDate(line.appliedExpiryDate || line.expiryDate)
+    };
+  });
+  saveLocalReceivingExpiryLedger(ledger);
+}
+
+function findMatchingLocalExpiryRecord(branch, itemCode, itemDescription, batchNumber, expiryDate, rowIdHint = '') {
+  if (!Array.isArray(expiryItems) || expiryItems.length === 0) return null;
+  if (rowIdHint) {
+    const byId = findExpiryItemById(rowIdHint);
+    if (byId && areExpiryItemsSameProduct(byId, { itemCode, itemDescription })) {
+      const expHintCanon = getCanonicalExpiryDate(expiryDate);
+      if (!expHintCanon || getCanonicalExpiryDate(byId.expiryDate) === expHintCanon) {
+        return byId;
+      }
+    }
+  }
+  const bTarget = normalizeBranchCode(branch || 'Kota Sentosa').toLowerCase();
+  const cTarget = normalizeProductCode(itemCode);
+  const dTarget = normalizeProductDesc(itemDescription);
+  const btTarget = normalizeBatchNumber(batchNumber);
+  const expTarget = getCanonicalExpiryDate(expiryDate);
+  if (!expTarget || expTarget === 'NOEXP') return null;
+
+  return expiryItems.find(ex => {
+    if (!ex) return false;
+    if (getItemBranchNorm(ex) !== bTarget) return false;
+    if (getCanonicalExpiryDate(ex.expiryDate) !== expTarget) return false;
+    const btEx = normalizeBatchNumber(ex.batchNumber);
+    if (btTarget && btTarget !== 'NOBATCH' && btEx && btEx !== 'NOBATCH' && btTarget !== btEx) return false;
+    const cEx = normalizeProductCode(ex.itemCode);
+    if (cTarget && cEx) return cTarget === cEx;
+    return dTarget && normalizeProductDesc(ex.itemDescription) === dTarget;
+  }) || null;
+}
+
+async function applyReceivingAdjustmentToLocalAndSheets(adj, options = {}) {
+  if (!adj) return { applied: false };
+  const pushSheets = options.pushSheets !== false;
+  const branch = adj.branch || 'Kota Sentosa';
+  const nowIso = new Date().toISOString();
+  const updatedBy = adj.updatedBy || 'SSJ Receiving Checker';
+
+  const prevExpParsed = parseExpiryDate(adj.prevExpiryDate || '');
+  const prevExpDisp = prevExpParsed ? formatExpiryDateDisplay(prevExpParsed) : '';
+  const prevBatchClean = cleanNumericFloatString(adj.prevBatch) || 'N/A';
+  const prevQty = Math.max(0, Number(adj.prevQty) || 0);
+
+  const newExpParsed = parseExpiryDate(adj.newExpiryDate || '');
+  const newExpDisp = newExpParsed ? formatExpiryDateDisplay(newExpParsed) : '';
+  const newBatchClean = cleanNumericFloatString(adj.newBatch) || 'N/A';
+  const newQty = Math.max(0, Number(adj.newQty) || 0);
+
+  const sameBucket =
+    getCanonicalExpiryDate(prevExpDisp) === getCanonicalExpiryDate(newExpDisp) &&
+    normalizeBatchNumber(prevBatchClean) === normalizeBatchNumber(newBatchClean);
+
+  let touchedItems = [];
+  let insertedItems = [];
+  let resolvedRowId = adj.rowIdHint || '';
+
+  if (sameBucket && newExpDisp) {
+    const delta = newQty - prevQty;
+    if (delta === 0) return { applied: true, delta: 0, rowId: resolvedRowId };
+
+    let target = findMatchingLocalExpiryRecord(branch, adj.itemCode, adj.itemDescription, newBatchClean, newExpDisp, adj.rowIdHint);
+    if (target) {
+      const updatedQty = Math.max(0, (Number(target.quantity) || 0) + delta);
+      target.quantity = updatedQty;
+      target.remainingQty = updatedQty;
+      target.lastUpdated = nowIso;
+      target.updatedBy = updatedBy;
+      if (updatedQty <= 0) {
+        target.status = 'DONE';
+        target.clearedAt = nowIso;
+        addClearedExpiryKey(String(target.rowId));
+        const k = getExpiryItemKey(target);
+        if (k) addClearedExpiryKey(k);
+      } else {
+        target.status = 'Active';
+        delete target.clearedAt;
+        removeClearedExpiryKey(target.rowId);
+        const k = getExpiryItemKey(target);
+        if (k) removeClearedExpiryKey(k);
+      }
+      recordUserEdit(target, { quantity: target.quantity, status: target.status, clearedAt: target.clearedAt });
+      touchedItems.push(target);
+      resolvedRowId = String(target.rowId);
+    } else if (newQty > 0) {
+      const fresh = {
+        rowId: `ssj_rec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        branch,
+        batchNumber: newBatchClean,
+        itemCode: cleanNumericFloatString(adj.itemCode) || 'N/A',
+        itemDescription: adj.itemDescription || 'Item',
+        expiryDate: newExpDisp,
+        quantity: newQty,
+        sourceFile: adj.sourceFile || `SSJ ${adj.invoiceNo || ''}`.trim(),
+        status: 'Active',
+        lastUpdated: nowIso,
+        updatedBy
+      };
+      expiryItems.unshift(fresh);
+      insertedItems.push(fresh);
+      resolvedRowId = fresh.rowId;
+    }
+  } else {
+    // Physical Batch or Expiry Date was changed / newly keyed on teammate's phone!
+    if (prevExpDisp && prevQty > 0) {
+      const oldRec = findMatchingLocalExpiryRecord(branch, adj.itemCode, adj.itemDescription, prevBatchClean, prevExpDisp, adj.rowIdHint);
+      if (oldRec) {
+        const remQty = Math.max(0, (Number(oldRec.quantity) || 0) - prevQty);
+        oldRec.quantity = remQty;
+        oldRec.remainingQty = remQty;
+        oldRec.lastUpdated = nowIso;
+        oldRec.updatedBy = updatedBy;
+        if (remQty <= 0) {
+          oldRec.status = 'DONE';
+          oldRec.clearedAt = nowIso;
+          addClearedExpiryKey(String(oldRec.rowId));
+          const k = getExpiryItemKey(oldRec);
+          if (k) addClearedExpiryKey(k);
+        }
+        recordUserEdit(oldRec, { quantity: oldRec.quantity, status: oldRec.status, clearedAt: oldRec.clearedAt });
+        touchedItems.push(oldRec);
+      }
+    }
+    if (newExpDisp && newQty > 0) {
+      const existingNew = findMatchingLocalExpiryRecord(branch, adj.itemCode, adj.itemDescription, newBatchClean, newExpDisp);
+      if (existingNew) {
+        existingNew.quantity = Math.max(0, (Number(existingNew.quantity) || 0) + newQty);
+        existingNew.remainingQty = existingNew.quantity;
+        existingNew.status = 'Active';
+        delete existingNew.clearedAt;
+        removeClearedExpiryKey(existingNew.rowId);
+        const k = getExpiryItemKey(existingNew);
+        if (k) removeClearedExpiryKey(k);
+        existingNew.lastUpdated = nowIso;
+        existingNew.updatedBy = updatedBy;
+        recordUserEdit(existingNew, { quantity: existingNew.quantity, status: 'Active' });
+        touchedItems.push(existingNew);
+        resolvedRowId = String(existingNew.rowId);
+      } else {
+        const created = {
+          rowId: `ssj_rec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          branch,
+          batchNumber: newBatchClean,
+          itemCode: cleanNumericFloatString(adj.itemCode) || 'N/A',
+          itemDescription: adj.itemDescription || 'Item',
+          expiryDate: newExpDisp,
+          quantity: newQty,
+          sourceFile: adj.sourceFile || `SSJ ${adj.invoiceNo || ''}`.trim(),
+          status: 'Active',
+          lastUpdated: nowIso,
+          updatedBy
+        };
+        expiryItems.unshift(created);
+        insertedItems.push(created);
+        resolvedRowId = created.rowId;
+      }
+    }
+  }
+
+  if (touchedItems.length > 0 || insertedItems.length > 0) {
+    expiryItems = ensureUniqueExpiryRowIds(expiryItems);
+    saveLocalExpiryData({ skipHeal: true });
+    if (!document.getElementById('content-expiry')?.classList.contains('hidden')) {
+      renderExpiryUI();
+    }
+    if (pushSheets) {
+      for (const up of touchedItems) {
+        await pushExpiryUpdateToSheets(up.rowId, up.quantity, up.status, up.expiryDate, {
+          branch: up.branch,
+          batchNumber: up.batchNumber,
+          itemCode: up.itemCode,
+          itemDescription: up.itemDescription
+        }).catch(console.warn);
+      }
+      if (insertedItems.length > 0) {
+        await pushBatchExpiryToSheets(insertedItems).catch(console.warn);
+      }
+    }
+  }
+
+  return { applied: true, rowId: resolvedRowId, touchedCount: touchedItems.length, insertedCount: insertedItems.length };
+}
+
+async function reconcileReceivingWithLocalExpiry(receivingVault) {
+  const recApi = window.pmgSsjReceiving;
+  if (!recApi) return { reconciledCount: 0 };
+  const vault = receivingVault || recApi.loadLocalVault();
+  const batch = vault?.batches?.[vault.activeBatchId];
+  if (!batch || !Array.isArray(batch.items) || batch.items.length === 0) return { reconciledCount: 0 };
+
+  const ledger = loadLocalReceivingExpiryLedger();
+  let ledgerChanged = false;
+  let vaultChanged = false;
+  let reconciledCount = 0;
+
+  for (const line of batch.items) {
+    if (!line || !line.lineId) continue;
+    const targetExpParsed = parseExpiryDate(line.expiryDate || '');
+    const targetExpDisp = targetExpParsed ? formatExpiryDateDisplay(targetExpParsed) : '';
+    const targetBatchNorm = normalizeBatchNumber(line.batchNumber);
+    const targetExpCanon = getCanonicalExpiryDate(targetExpDisp);
+    const targetQty = recApi.getTargetExpiryQuantityForLine(line);
+
+    const sheetAppliedQty = Number.isFinite(Number(line.appliedExpiryQty)) ? Number(line.appliedExpiryQty) : 0;
+    const sheetAppliedBatchNorm = normalizeBatchNumber(line.appliedExpiryBatch);
+    const sheetAppliedExpCanon = getCanonicalExpiryDate(line.appliedExpiryDate);
+    const sheetNeedsPush =
+      sheetAppliedQty !== targetQty ||
+      (targetExpDisp ? (sheetAppliedExpCanon !== targetExpCanon || sheetAppliedBatchNorm !== targetBatchNorm) : Boolean(line.appliedExpiryDate));
+
+    const prevLocal = ledger[line.lineId] || {
+      qty: sheetAppliedQty,
+      batchNumber: sheetAppliedBatchNorm,
+      expiryDate: sheetAppliedExpCanon
+    };
+
+    const localNeedsUpdate =
+      prevLocal.qty !== targetQty ||
+      (targetExpDisp ? (prevLocal.expiryDate !== targetExpCanon || prevLocal.batchNumber !== targetBatchNorm) : (prevLocal.qty > 0));
+
+    if (!sheetNeedsPush && !localNeedsUpdate) continue;
+
+    // If phone ALREADY pushed the adjustment to Google Sheets (`!sheetNeedsPush`), only adjust local dataset if local still holds pre-adjustment qty!
+    let shouldAdjustLocal = true;
+    if (!sheetNeedsPush && targetExpDisp) {
+      const locMatch = findMatchingLocalExpiryRecord('Kota Sentosa', line.itemCode, line.itemDescription, line.batchNumber, targetExpDisp, line.appliedExpiryRowId);
+      if (locMatch && Number(locMatch.quantity) === targetQty) {
+        shouldAdjustLocal = false;
+      }
+    }
+
+    if (shouldAdjustLocal || sheetNeedsPush) {
+      const adjRes = await applyReceivingAdjustmentToLocalAndSheets({
+        branch: 'Kota Sentosa',
+        itemCode: line.itemCode,
+        itemDescription: line.itemDescription,
+        invoiceNo: line.invoiceNo,
+        sourceFile: line.sourceFile,
+        prevBatch: sheetNeedsPush ? (line.appliedExpiryBatch || '') : (line.invoiceBatchNumber || line.batchNumber || ''),
+        prevExpiryDate: sheetNeedsPush ? (line.appliedExpiryDate || '') : (line.appliedExpiryDate || line.invoiceExpiryDate || line.expiryDate || ''),
+        prevQty: sheetNeedsPush ? sheetAppliedQty : prevLocal.qty,
+        newBatch: targetExpDisp ? (line.batchNumber || 'N/A') : '',
+        newExpiryDate: targetExpDisp,
+        newQty: targetExpDisp ? targetQty : 0,
+        rowIdHint: line.appliedExpiryRowId || '',
+        updatedBy: line.lastCheckedBy || line.expiryUpdatedBy || 'Phone Receiving Sync'
+      }, { pushSheets: sheetNeedsPush });
+
+      if (sheetNeedsPush && adjRes && adjRes.applied) {
+        line.appliedExpiryQty = targetExpDisp ? targetQty : 0;
+        line.appliedExpiryBatch = targetExpDisp ? (cleanNumericFloatString(line.batchNumber) || 'N/A') : '';
+        line.appliedExpiryDate = targetExpDisp;
+        if (adjRes.rowId) line.appliedExpiryRowId = String(adjRes.rowId);
+        line.appliedExpiryRevision = Number(line.appliedExpiryRevision || 0) + 1;
+        vaultChanged = true;
+      }
+      reconciledCount++;
+    }
+
+    ledger[line.lineId] = {
+      qty: targetExpDisp ? targetQty : 0,
+      batchNumber: targetExpDisp ? targetBatchNorm : '',
+      expiryDate: targetExpDisp ? targetExpCanon : ''
+    };
+    ledgerChanged = true;
+  }
+
+  if (ledgerChanged) saveLocalReceivingExpiryLedger(ledger);
+  if (vaultChanged) {
+    vault.updatedAt = new Date().toISOString();
+    recApi.saveLocalVault(vault);
+    recApi.writeReceivingCloudVault(vault).catch(() => {});
+  }
+
+  return { reconciledCount };
+}
+
+window.applyReceivingAdjustmentToLocalAndSheets = applyReceivingAdjustmentToLocalAndSheets;
+window.reconcileReceivingWithLocalExpiry = reconcileReceivingWithLocalExpiry;
 
 // ─── EXPIRY DATE & QUANTITY EDITING & CLEARANCE ─────────────────────────────
 /**

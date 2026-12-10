@@ -1,0 +1,1024 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>PMG Kota Sentosa — SSJ Stock Receiving &amp; Tally Checker</title>
+  <meta name="description" content="Mobile-first SSJ Weekly Invoice Stock Receiving, Multi-Box Tally Checker, Stock Expiry Auto-Sync & Official HQ STOCK PROBLEM Excel Generator for PMG Pharmacy Kota Sentosa.">
+  <meta name="theme-color" content="#1e1b4b">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- ExcelJS for Official HQ STOCK PROBLEM - DD.MM.YYYY.xlsx Export -->
+  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
+  <script>window.ExcelJS || document.write('<script src="../js/exceljs.min.js"><\/script>')</script>
+
+  <!-- Font Awesome Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+
+  <style>
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: #f1f5f9; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    button, input, select { touch-action: manipulation; }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900 antialiased min-h-screen flex flex-col font-sans">
+
+  <!-- ═══════════════════════════════════════════════════════════════════════════
+       1. STAFF LOGIN GATE (PMG MASTER STAFF AUTH + OFFLINE FALLBACK)
+  ══════════════════════════════════════════════════════════════════════════════ -->
+  <section id="recLoginScreen" class="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-indigo-950 via-blue-950 to-slate-900">
+    <div class="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 sm:p-8 space-y-5 border border-indigo-100">
+      <div class="text-center space-y-2">
+        <div class="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-indigo-600 to-blue-700 text-white flex items-center justify-center shadow-lg">
+          <i class="fa-solid fa-boxes-packing text-2xl"></i>
+        </div>
+        <div class="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-extrabold">
+          <span>PMG PHARMACY KOTA SENTOSA</span>
+          <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">v78</span>
+        </div>
+        <h1 class="text-xl font-black text-slate-900 leading-tight">SSJ Stock Receiving &amp; Tally Checker</h1>
+        <p class="text-xs text-slate-500 leading-relaxed">
+          Sign in with your PMG Staff username &amp; password. Every SKU you tally or count is automatically recorded under your name and synced to Stock Expiry &amp; HQ Report.
+        </p>
+      </div>
+
+      <div id="recLoginError" class="hidden bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold rounded-xl p-3"></div>
+
+      <form id="recLoginForm" onsubmit="handleReceivingLogin(event)" class="space-y-3.5">
+        <div>
+          <label class="block text-xs font-extrabold text-slate-700 mb-1">Staff Username</label>
+          <div class="relative">
+            <i class="fa-solid fa-user text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+            <input type="text" id="recLoginUsername" autocomplete="username" required placeholder="e.g. Fiona, Penny, Louna..."
+              class="w-full pl-9 pr-3.5 py-3 rounded-xl border border-slate-300 text-sm font-semibold outline-none focus:ring-2 focus:ring-indigo-500">
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-extrabold text-slate-700 mb-1">Password / PIN</label>
+          <div class="relative">
+            <i class="fa-solid fa-lock text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+            <input type="password" id="recLoginPassword" autocomplete="current-password" required placeholder="Enter your PMG password"
+              class="w-full pl-9 pr-3.5 py-3 rounded-xl border border-slate-300 text-sm font-semibold outline-none focus:ring-2 focus:ring-indigo-500">
+          </div>
+        </div>
+        <button type="submit" id="recLoginBtn"
+          class="w-full py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white font-extrabold text-sm shadow-md transition flex items-center justify-center gap-2 cursor-pointer">
+          <i class="fa-solid fa-right-to-bracket"></i>
+          <span>Sign In to Start Checking Stock</span>
+        </button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════════
+       2. MAIN MOBILE STOCK RECEIVING APP
+  ══════════════════════════════════════════════════════════════════════════════ -->
+  <div id="recAppShell" class="hidden flex-1 flex flex-col">
+
+    <!-- Sticky Top Checker & Cloud Sync Header -->
+    <header class="sticky top-0 z-30 bg-gradient-to-r from-indigo-950 via-blue-950 to-slate-900 text-white shadow-lg">
+      <div class="max-w-3xl mx-auto px-3.5 py-2.5 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <div class="w-8 h-8 rounded-xl bg-indigo-500/30 border border-indigo-400/40 flex items-center justify-center shrink-0">
+              <i class="fa-solid fa-boxes-packing text-indigo-200 text-sm"></i>
+            </div>
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5">
+                <h1 class="text-sm font-extrabold truncate">SSJ Stock Tally</h1>
+                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">v78</span>
+              </div>
+              <p class="text-[11px] text-teal-200 font-semibold truncate">
+                <i class="fa-solid fa-user-check mr-1"></i>Checker: <span id="recActiveCheckerName">—</span>
+              </p>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" id="recSyncStatusBtn" onclick="manualCloudRefresh()"
+              class="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer"
+              title="Tap to sync live with Google Cloud">
+              <span id="recSyncDot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+              <span id="recSyncLabel">Synced</span>
+            </button>
+            <button type="button" onclick="openHqReportDrawer()"
+              class="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-extrabold shadow flex items-center gap-1 transition cursor-pointer">
+              <i class="fa-solid fa-file-excel"></i>
+              <span>HQ Report</span>
+              <span id="recHeaderIssueBadge" class="px-1.5 py-0.2 rounded-full bg-white text-rose-700 text-[10px] font-black">0</span>
+            </button>
+            <button type="button" onclick="handleReceivingLogout()"
+              class="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-blue-200 hover:text-white text-xs transition cursor-pointer"
+              title="Switch Checker / Logout">
+              <i class="fa-solid fa-right-from-bracket"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Sticky Search Input -->
+        <div class="relative">
+          <i class="fa-solid fa-magnifying-glass text-slate-400 text-sm absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+          <input type="search" id="recSearchInput" oninput="onSearchInput(this.value)"
+            placeholder="Search Item Code, Product Name, or Invoice #..."
+            class="w-full pl-10 pr-10 py-2.5 rounded-xl bg-white text-slate-900 placeholder:text-slate-400 text-sm font-semibold shadow-inner outline-none focus:ring-2 focus:ring-teal-400">
+          <button type="button" id="recSearchClearBtn" onclick="clearSearchInput()"
+            class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-slate-200 hover:bg-slate-300 text-slate-600 text-xs flex items-center justify-center cursor-pointer">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+
+        <!-- Status Filter Pills -->
+        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 text-xs font-bold">
+          <button type="button" onclick="setStatusFilter('ALL')" id="recTab_ALL" class="px-3 py-1 rounded-full whitespace-nowrap bg-white text-indigo-950 shadow-xs cursor-pointer">All (<span id="cnt_ALL">0</span>)</button>
+          <button type="button" onclick="setStatusFilter('PENDING')" id="recTab_PENDING" class="px-3 py-1 rounded-full whitespace-nowrap bg-white/15 text-blue-100 cursor-pointer">Pending (<span id="cnt_PENDING">0</span>)</button>
+          <button type="button" onclick="setStatusFilter('PARTIAL')" id="recTab_PARTIAL" class="px-3 py-1 rounded-full whitespace-nowrap bg-white/15 text-amber-200 cursor-pointer">Multi-Box (<span id="cnt_PARTIAL">0</span>)</button>
+          <button type="button" onclick="setStatusFilter('NOT_TALLY')" id="recTab_NOT_TALLY" class="px-3 py-1 rounded-full whitespace-nowrap bg-white/15 text-rose-200 cursor-pointer">Not Tally (<span id="cnt_NOT_TALLY">0</span>)</button>
+          <button type="button" onclick="setStatusFilter('TALLIED')" id="recTab_TALLIED" class="px-3 py-1 rounded-full whitespace-nowrap bg-white/15 text-emerald-200 cursor-pointer">Tallied ✓ (<span id="cnt_TALLIED">0</span>)</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Batch & Invoice Sub-Filter Bar -->
+    <div class="bg-white border-b border-slate-200 shadow-2xs">
+      <div class="max-w-3xl mx-auto px-3.5 py-2 flex items-center justify-between gap-2 flex-wrap">
+        <div class="flex items-center gap-2 flex-1 min-w-[200px]">
+          <select id="recBatchSelector" onchange="onBatchChange(this.value)"
+            class="text-xs font-extrabold text-slate-800 bg-slate-100 border border-slate-300 rounded-lg px-2.5 py-1.5 outline-none max-w-[210px] truncate"></select>
+          <select id="recInvoiceFilter" onchange="onInvoiceFilterChange(this.value)"
+            class="text-xs font-bold text-indigo-900 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1.5 outline-none flex-1 max-w-[200px] truncate">
+            <option value="ALL">All Invoices</option>
+          </select>
+        </div>
+        <div class="flex items-center gap-2 text-[11px] font-extrabold text-slate-600">
+          <span id="recProgressText">0% Checked</span>
+          <a id="recBackToHubLink" href="../index.html" class="hidden text-indigo-600 hover:underline font-bold">
+            <i class="fa-solid fa-desktop mr-0.5"></i> PMG Hub
+          </a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main SKU List Container -->
+    <main class="flex-1 max-w-3xl w-full mx-auto px-3.5 py-3.5 space-y-2.5 pb-20" id="recSkuListContainer"></main>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════════
+       MODAL A: + ADD BOX QUANTITY (MULTI-CARTON ACCUMULATOR)
+  ══════════════════════════════════════════════════════════════════════════════ -->
+  <div id="recAddBoxModal" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl w-full max-w-md p-5 space-y-4">
+      <div class="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+        <div>
+          <span class="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-100 text-indigo-800">Multi-Box Counter</span>
+          <h3 id="boxModalTitle" class="text-sm font-black text-slate-900 mt-1 leading-snug">SKU</h3>
+          <p id="boxModalSub" class="text-xs text-slate-500 font-mono"></p>
+        </div>
+        <button type="button" onclick="closeAddBoxModal()" class="text-slate-400 hover:text-slate-600 p-1 text-lg"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3 flex items-center justify-between text-xs">
+        <div>
+          <span class="text-slate-500 block">Already Counted</span>
+          <span id="boxModalAlready" class="text-base font-black text-indigo-700">0</span>
+        </div>
+        <div class="text-right">
+          <span class="text-slate-500 block">Invoice Target</span>
+          <span id="boxModalTarget" class="text-base font-black text-slate-900">0</span>
+        </div>
+      </div>
+
+      <div>
+        <label class="block text-xs font-extrabold text-slate-700 mb-1.5">How many units are in THIS box?</label>
+        <div class="grid grid-cols-5 gap-1.5 mb-2">
+          <button type="button" onclick="setQuickBoxQty(1)" class="py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-extrabold text-xs border border-indigo-200">+1</button>
+          <button type="button" onclick="setQuickBoxQty(2)" class="py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-extrabold text-xs border border-indigo-200">+2</button>
+          <button type="button" onclick="setQuickBoxQty(3)" class="py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-extrabold text-xs border border-indigo-200">+3</button>
+          <button type="button" onclick="setQuickBoxQty(6)" class="py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-extrabold text-xs border border-indigo-200">+6</button>
+          <button type="button" onclick="setQuickBoxRemaining()" id="boxModalRemBtn" class="py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-extrabold text-xs border border-emerald-300">Rest</button>
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          <div class="col-span-2">
+            <input type="number" id="boxModalQtyInput" min="1" step="1" placeholder="Enter qty in this box"
+              class="w-full border-2 border-indigo-300 rounded-xl px-3.5 py-2.5 text-base font-black text-center outline-none focus:ring-2 focus:ring-indigo-500">
+          </div>
+          <div>
+            <input type="text" id="boxModalLabelInput" placeholder="Box # (opt)"
+              class="w-full border border-slate-300 rounded-xl px-2.5 py-2.5 text-xs font-bold text-center outline-none">
+          </div>
+        </div>
+      </div>
+
+      <div class="flex gap-2 pt-1">
+        <button type="button" onclick="closeAddBoxModal()" class="flex-1 py-3 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">Cancel</button>
+        <button type="button" onclick="confirmAddBoxQty()" class="flex-[2] py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs shadow-md flex items-center justify-center gap-1.5 cursor-pointer">
+          <i class="fa-solid fa-plus-circle"></i> Add Box Count
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════════
+       MODAL B: ⚠️ NOT TALLY / DISCREPANCY ENTRY
+  ══════════════════════════════════════════════════════════════════════════════ -->
+  <div id="recNotTallyModal" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl w-full max-w-md p-5 space-y-3.5">
+      <div class="flex items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
+        <div>
+          <span class="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded bg-rose-100 text-rose-800">Stock Discrepancy (Not Tally)</span>
+          <h3 id="ntModalTitle" class="text-sm font-black text-slate-900 mt-1 leading-snug">SKU</h3>
+          <p id="ntModalSub" class="text-xs text-slate-500 font-mono"></p>
+        </div>
+        <button type="button" onclick="closeNotTallyModal()" class="text-slate-400 hover:text-slate-600 p-1 text-lg"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <div>
+        <label class="block text-xs font-extrabold text-slate-700 mb-1">Total Physical Quantity Received</label>
+        <input type="number" id="ntModalPhysQty" min="0" step="1" oninput="updateNotTallyPreview()"
+          class="w-full border-2 border-rose-300 rounded-xl px-3.5 py-2.5 text-lg font-black text-center text-rose-700 outline-none focus:ring-2 focus:ring-rose-500">
+        <p class="text-[11px] text-slate-500 mt-1 text-center">Enter <b>0</b> if completely missing from all boxes. Stock Expiry quantity will auto-adjust.</p>
+      </div>
+
+      <div>
+        <label class="block text-xs font-extrabold text-slate-700 mb-1">Reason of Complain (HQ Column L)</label>
+        <input type="text" id="ntModalReason" value="LACK OF SUPPLIED" oninput="updateNotTallyPreview()"
+          class="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold uppercase outline-none focus:ring-2 focus:ring-rose-500">
+      </div>
+
+      <div>
+        <label class="block text-xs font-extrabold text-slate-700 mb-1">Custom Remark (Optional — leave blank for auto HQ format)</label>
+        <input type="text" id="ntModalRemark" placeholder="Auto-generated below..." oninput="updateNotTallyPreview()"
+          class="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono uppercase outline-none focus:ring-2 focus:ring-rose-500">
+        <div class="mt-1.5 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 text-[11px]">
+          <span class="text-rose-600 font-bold block">HQ Excel Remark Preview:</span>
+          <span id="ntModalPreview" class="font-mono font-extrabold text-rose-950">—</span>
+        </div>
+      </div>
+
+      <div class="flex gap-2 pt-1">
+        <button type="button" onclick="closeNotTallyModal()" class="flex-1 py-3 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">Cancel</button>
+        <button type="button" onclick="confirmNotTally()" class="flex-[2] py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs shadow-md flex items-center justify-center gap-1.5 cursor-pointer">
+          <i class="fa-solid fa-triangle-exclamation"></i> Save Discrepancy &amp; Sync
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════════
+       MODAL C: 📅 EDIT / ENTER PHYSICAL BATCH & EXPIRY DATE ON PHONE
+  ══════════════════════════════════════════════════════════════════════════════ -->
+  <div id="recExpiryEditModal" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl w-full max-w-md p-5 space-y-3.5">
+      <div class="flex items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
+        <div>
+          <span class="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded bg-blue-100 text-blue-800">Auto-Syncs to Stock Expiry Tracker</span>
+          <h3 id="expEditTitle" class="text-sm font-black text-slate-900 mt-1 leading-snug">Update Physical Batch &amp; Expiry</h3>
+        </div>
+        <button type="button" onclick="closeExpiryEditModal()" class="text-slate-400 hover:text-slate-600 p-1 text-lg"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <div>
+        <label class="block text-xs font-extrabold text-slate-700 mb-1">Batch / Lot No.</label>
+        <input type="text" id="expEditBatchInput" placeholder="e.g. XG0014"
+          class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-mono font-bold uppercase outline-none focus:ring-2 focus:ring-blue-500">
+      </div>
+      <div>
+        <label class="block text-xs font-extrabold text-slate-700 mb-1">Physical Expiry Date (DD/MM/YYYY or MM/YYYY)</label>
+        <input type="text" id="expEditDateInput" placeholder="e.g. 31/08/2028"
+          class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-mono font-bold outline-none focus:ring-2 focus:ring-blue-500">
+        <p class="text-[11px] text-slate-500 mt-1">Saving here automatically uploads &amp; updates this SKU inside PMG Management Hub → Stock Expiry Tracker.</p>
+      </div>
+
+      <div class="flex gap-2 pt-1">
+        <button type="button" onclick="closeExpiryEditModal()" class="flex-1 py-3 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">Cancel</button>
+        <button type="button" onclick="confirmExpiryEdit()" class="flex-[2] py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs shadow-md flex items-center justify-center gap-1.5 cursor-pointer">
+          <i class="fa-solid fa-cloud-arrow-up"></i> Save &amp; Sync Expiry
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════════
+       MODAL D: HQ STOCK PROBLEM REPORT & CHECKER AUDIT DRAWER
+  ══════════════════════════════════════════════════════════════════════════════ -->
+  <div id="recHqReportModal" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs hidden flex items-center justify-center p-3 sm:p-5">
+    <div class="bg-white rounded-3xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden">
+      <div class="bg-gradient-to-r from-indigo-950 via-blue-950 to-slate-900 text-white px-5 py-4 flex items-center justify-between">
+        <div>
+          <h3 class="text-sm sm:text-base font-extrabold flex items-center gap-2">
+            <i class="fa-solid fa-file-excel text-emerald-300"></i>
+            <span>HQ Stock Problem Report &amp; Checker Summary</span>
+          </h3>
+          <p class="text-[11px] text-blue-200 mt-0.5">Official format: <code>STOCK PROBLEM - DD.MM.YYYY.xlsx</code></p>
+        </div>
+        <button type="button" onclick="closeHqReportDrawer()" class="text-white/80 hover:text-white p-1 text-lg"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <div class="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+        <!-- Checker Accountability Leaderboard -->
+        <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2">
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <h4 class="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+              <i class="fa-solid fa-users-viewfinder text-indigo-600"></i> Teammate Checker Accountability
+            </h4>
+            <button type="button" onclick="window.pmgSsjReceiving.exportCheckerAuditExcel()"
+              class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer">
+              <i class="fa-solid fa-download"></i> Export Full Checker Audit (.xlsx)
+            </button>
+          </div>
+          <div id="recCheckerLeaderboard" class="flex flex-wrap gap-1.5"></div>
+        </div>
+
+        <!-- Remaining Partial Warning -->
+        <div id="recRemainingPartialsBanner" class="hidden bg-amber-50 border border-amber-300 rounded-2xl p-3.5 flex items-center justify-between gap-3 flex-wrap">
+          <div class="text-xs text-amber-950">
+            <p class="font-extrabold"><i class="fa-solid fa-box-open mr-1 text-amber-600"></i> <span id="recPartialBannerCount">0</span> Multi-Box item(s) are still marked Partial.</p>
+            <p class="text-[11px] text-amber-800 mt-0.5">Once all cartons are opened, tap to confirm remaining partial counts as Short-Supplied.</p>
+          </div>
+          <button type="button" onclick="confirmAllPartialsAsShort()"
+            class="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold shadow-xs cursor-pointer">
+            Confirm Partials as Short
+          </button>
+        </div>
+
+        <!-- HQ Complainant Header Fields -->
+        <div class="border border-slate-200 rounded-2xl p-3.5 space-y-2.5">
+          <h4 class="text-xs font-extrabold text-slate-800 uppercase tracking-wider">HQ Form Complainant Header (Sheet1 Rows 1–6)</h4>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+            <div>
+              <label class="block font-bold text-slate-600 mb-0.5">Full Name of Complainant</label>
+              <input type="text" id="hqHdrName" class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 font-bold uppercase">
+            </div>
+            <div>
+              <label class="block font-bold text-slate-600 mb-0.5">Position</label>
+              <input type="text" id="hqHdrPosition" class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 font-bold uppercase">
+            </div>
+            <div>
+              <label class="block font-bold text-slate-600 mb-0.5">Tel Contact</label>
+              <input type="text" id="hqHdrTel" class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 font-bold">
+            </div>
+            <div>
+              <label class="block font-bold text-slate-600 mb-0.5">Email of Complainant</label>
+              <input type="email" id="hqHdrEmail" class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 font-semibold">
+            </div>
+          </div>
+        </div>
+
+        <!-- Discrepancy Items Table -->
+        <div class="space-y-2">
+          <h4 class="text-xs font-extrabold text-rose-800 uppercase tracking-wider">Discrepancy Items Included in HQ Report</h4>
+          <div id="recDiscrepancyPreviewList" class="space-y-2"></div>
+        </div>
+      </div>
+
+      <div class="bg-slate-50 border-t border-slate-200 px-5 py-3.5 flex items-center justify-between gap-2 flex-wrap">
+        <button type="button" onclick="printHqReportFromDrawer()"
+          class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer">
+          <i class="fa-solid fa-print"></i> Print / Save PDF
+        </button>
+        <button type="button" onclick="downloadHqExcelFromDrawer()"
+          class="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-md flex items-center gap-2 cursor-pointer">
+          <i class="fa-solid fa-file-excel"></i> Download STOCK PROBLEM (.xlsx)
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="recToast" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 hidden bg-slate-900 text-white text-xs font-bold px-4 py-2.5 rounded-2xl shadow-xl border border-slate-700 max-w-sm text-center"></div>
+
+  <!-- Scripts -->
+  <script src="../js/data.js?v=20261210_receiving_v78"></script>
+  <script src="../js/ssj-receiving.js?v=20261210_receiving_v78"></script>
+
+  <script>
+    let activeStatusFilter = 'ALL';
+    let activeInvoiceFilter = 'ALL';
+    let activeSearchQuery = '';
+    let modalTargetLineId = '';
+    let toastTimer = null;
+
+    function esc(s) {
+      if (s === null || s === undefined) return '';
+      return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('recToast');
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
+    }
+
+    async function handleReceivingLogin(e) {
+      e.preventDefault();
+      const u = document.getElementById('recLoginUsername').value;
+      const p = document.getElementById('recLoginPassword').value;
+      const btn = document.getElementById('recLoginBtn');
+      const errEl = document.getElementById('recLoginError');
+      errEl.classList.add('hidden');
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Signing in...';
+
+      const res = await window.pmgSsjReceiving.loginReceivingStaff(u, p);
+      btn.disabled = false;
+      btn.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i><span>Sign In to Start Checking Stock</span>';
+
+      if (!res.success) {
+        errEl.textContent = res.message || 'Sign in failed.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      bootAuthenticatedShell();
+    }
+
+    function handleReceivingLogout() {
+      if (!confirm('Switch checker / sign out of Stock Receiving?')) return;
+      window.pmgSsjReceiving.logoutReceivingStaff();
+      window.pmgSsjReceiving.stopAutoPolling();
+      document.getElementById('recAppShell').classList.add('hidden');
+      document.getElementById('recLoginScreen').classList.remove('hidden');
+      document.getElementById('recLoginPassword').value = '';
+    }
+
+    async function bootAuthenticatedShell() {
+      const sess = window.pmgSsjReceiving.getReceivingSession();
+      if (!sess) {
+        document.getElementById('recLoginScreen').classList.remove('hidden');
+        document.getElementById('recAppShell').classList.add('hidden');
+        return;
+      }
+
+      document.getElementById('recLoginScreen').classList.add('hidden');
+      document.getElementById('recAppShell').classList.remove('hidden');
+      document.getElementById('recActiveCheckerName').textContent =
+        `${sess.displayName}${sess.empId ? ' (' + sess.empId + ')' : ''}`;
+
+      const hubLink = document.getElementById('recBackToHubLink');
+      if (hubLink) {
+        if (window.pmgSsjReceiving.isManagerReceivingRole(sess)) hubLink.classList.remove('hidden');
+        else hubLink.classList.add('hidden');
+      }
+
+      window.pmgSsjReceiving.subscribe(updateSyncBadgeAndRender);
+      renderAll();
+      await window.pmgSsjReceiving.syncWithCloud({ push: false });
+      renderAll();
+      window.pmgSsjReceiving.startAutoPolling(20000);
+    }
+
+    function updateSyncBadgeAndRender(status) {
+      const dot = document.getElementById('recSyncDot');
+      const lbl = document.getElementById('recSyncLabel');
+      if (dot && lbl && status) {
+        if (status.state === 'syncing') {
+          dot.className = 'w-2 h-2 rounded-full bg-sky-400 animate-ping';
+          lbl.textContent = 'Syncing…';
+        } else if (status.pendingOps > 0 || status.state === 'offline_queued') {
+          dot.className = 'w-2 h-2 rounded-full bg-amber-400';
+          lbl.textContent = `Queued (${status.pendingOps})`;
+        } else {
+          dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+          lbl.textContent = 'Cloud Synced';
+        }
+      }
+      renderAll();
+    }
+
+    async function manualCloudRefresh() {
+      showToast('🔄 Syncing latest checks from Google Cloud…');
+      await window.pmgSsjReceiving.syncWithCloud({ push: false });
+      renderAll();
+      showToast('✅ Cloud synced!');
+    }
+
+    function onSearchInput(val) {
+      activeSearchQuery = val || '';
+      const clr = document.getElementById('recSearchClearBtn');
+      if (clr) {
+        if (activeSearchQuery) clr.classList.remove('hidden');
+        else clr.classList.add('hidden');
+      }
+      renderSkuList();
+    }
+
+    function clearSearchInput() {
+      const inp = document.getElementById('recSearchInput');
+      if (inp) {
+        inp.value = '';
+        inp.focus();
+      }
+      onSearchInput('');
+    }
+
+    function setStatusFilter(st) {
+      activeStatusFilter = st;
+      renderAll();
+    }
+
+    function onBatchChange(bId) {
+      window.pmgSsjReceiving.switchActiveBatch(bId);
+      activeInvoiceFilter = 'ALL';
+      renderAll();
+    }
+
+    function onInvoiceFilterChange(invNo) {
+      activeInvoiceFilter = invNo || 'ALL';
+      renderAll();
+    }
+
+    function renderAll() {
+      const vault = window.pmgSsjReceiving.loadLocalVault();
+      const batchIds = Object.keys(vault.batches || {}).sort().reverse();
+      const batch = window.pmgSsjReceiving.getActiveBatch();
+      const stats = window.pmgSsjReceiving.getBatchStats();
+
+      // Batch selector
+      const bSel = document.getElementById('recBatchSelector');
+      if (bSel) {
+        if (batchIds.length === 0) {
+          bSel.innerHTML = '<option value="">No Active Shipment</option>';
+        } else {
+          bSel.innerHTML = batchIds.map(id => {
+            const b = vault.batches[id];
+            return `<option value="${esc(id)}" ${batch && id === batch.batchId ? 'selected' : ''}>${esc(b.title || id)}</option>`;
+          }).join('');
+        }
+      }
+
+      // Invoice selector
+      const invSel = document.getElementById('recInvoiceFilter');
+      if (invSel && batch) {
+        const invoices = Object.values(batch.invoices || {});
+        const cur = activeInvoiceFilter;
+        invSel.innerHTML = `<option value="ALL">All Invoices (${invoices.length})</option>` +
+          invoices.map(inv => {
+            const invItems = (batch.items || []).filter(i => i.invoiceNo === inv.invoiceNo);
+            const doneCnt = invItems.filter(i => i.status === 'TALLIED' || i.status === 'NOT_TALLY').length;
+            return `<option value="${esc(inv.invoiceNo)}" ${inv.invoiceNo === cur ? 'selected' : ''}>#${esc(inv.invoiceNo)} (${doneCnt}/${invItems.length})</option>`;
+          }).join('');
+      }
+
+      // Counts & tabs
+      const items = (batch && Array.isArray(batch.items))
+        ? batch.items.filter(it => activeInvoiceFilter === 'ALL' || it.invoiceNo === activeInvoiceFilter)
+        : [];
+      const counts = {
+        ALL: items.length,
+        PENDING: items.filter(i => i.status === 'PENDING').length,
+        PARTIAL: items.filter(i => i.status === 'PARTIAL').length,
+        NOT_TALLY: items.filter(i => i.status === 'NOT_TALLY').length,
+        TALLIED: items.filter(i => i.status === 'TALLIED').length
+      };
+      ['ALL', 'PENDING', 'PARTIAL', 'NOT_TALLY', 'TALLIED'].forEach(k => {
+        const cEl = document.getElementById(`cnt_${k}`);
+        if (cEl) cEl.textContent = counts[k];
+        const btn = document.getElementById(`recTab_${k}`);
+        if (btn) {
+          btn.className = activeStatusFilter === k
+            ? 'px-3 py-1 rounded-full whitespace-nowrap bg-white text-indigo-950 shadow-xs cursor-pointer'
+            : 'px-3 py-1 rounded-full whitespace-nowrap bg-white/15 text-blue-100 hover:bg-white/25 cursor-pointer';
+        }
+      });
+
+      const issueBadge = document.getElementById('recHeaderIssueBadge');
+      if (issueBadge) issueBadge.textContent = stats.notTally + stats.partial;
+
+      const progEl = document.getElementById('recProgressText');
+      if (progEl) progEl.textContent = `${stats.progressPct}% Checked (${stats.tallied + stats.notTally}/${stats.totalLines})`;
+
+      renderSkuList();
+    }
+
+    function renderSkuList() {
+      const container = document.getElementById('recSkuListContainer');
+      if (!container) return;
+
+      const batch = window.pmgSsjReceiving.getActiveBatch();
+      if (!batch || !Array.isArray(batch.items) || batch.items.length === 0) {
+        container.innerHTML = `
+          <div class="bg-white rounded-3xl border border-slate-200 p-8 text-center space-y-2.5 shadow-2xs mt-4">
+            <div class="w-14 h-14 mx-auto rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center text-2xl">
+              <i class="fa-solid fa-file-invoice"></i>
+            </div>
+            <h2 class="text-base font-extrabold text-slate-900">No Pre-Staged SSJ Invoices Yet</h2>
+            <p class="text-xs text-slate-500 leading-relaxed max-w-sm mx-auto">
+              Once the Pharmacist / ABM uploads this week's SSJ Pharma Invoice PDFs in <b>PMG Management Hub → Stock Expiry Tracker</b>, all SKUs will appear here automatically.
+            </p>
+            <button type="button" onclick="manualCloudRefresh()" class="mt-2 px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-extrabold shadow-xs cursor-pointer">
+              <i class="fa-solid fa-arrows-rotate mr-1"></i> Check Cloud Again
+            </button>
+          </div>
+        `;
+        return;
+      }
+
+      const q = activeSearchQuery.trim().toLowerCase();
+      const filtered = batch.items.filter(it => {
+        if (!it) return false;
+        if (activeInvoiceFilter !== 'ALL' && it.invoiceNo !== activeInvoiceFilter) return false;
+        if (activeStatusFilter !== 'ALL' && it.status !== activeStatusFilter) return false;
+        if (q) {
+          const hay = `${it.itemCode} ${it.itemDescription} ${it.invoiceNo} ${it.batchNumber || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        container.innerHTML = `
+          <div class="bg-white rounded-2xl border border-slate-200 p-6 text-center text-xs text-slate-500">
+            No SKU matches <b>${esc(activeSearchQuery || activeStatusFilter)}</b>.
+          </div>
+        `;
+        return;
+      }
+
+      container.innerHTML = filtered.map(it => {
+        const isTallied = it.status === 'TALLIED';
+        const isNotTally = it.status === 'NOT_TALLY';
+        const isPartial = it.status === 'PARTIAL';
+
+        const cardBorder = isTallied
+          ? 'border-emerald-300 bg-emerald-50/30'
+          : isNotTally
+          ? 'border-rose-300 bg-rose-50/40'
+          : isPartial
+          ? 'border-amber-300 bg-amber-50/40'
+          : 'border-slate-200 bg-white';
+
+        const statusPill = isTallied
+          ? '<span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-extrabold"><i class="fa-solid fa-check mr-1"></i>Tallied</span>'
+          : isNotTally
+          ? `<span class="px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300 text-[11px] font-extrabold"><i class="fa-solid fa-triangle-exclamation mr-1"></i>Physical: ${it.physicalQty} / ${it.invoicedQty}</span>`
+          : isPartial
+          ? `<span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-extrabold"><i class="fa-solid fa-boxes-stacked mr-1"></i>Counted: ${it.physicalQty} / ${it.invoicedQty}</span>`
+          : '<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">Pending</span>';
+
+        const activeBoxes = (it.boxCounts || []).filter(b => b && !b.deleted);
+        const boxChipsHtml = activeBoxes.length > 0 ? `
+          <div class="flex flex-wrap gap-1.5 pt-1">
+            ${activeBoxes.map(b => `
+              <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 text-[11px] font-bold">
+                <span>${esc(b.boxLabel || 'Box')}: +${b.qty} (${esc(b.checkerName)})</span>
+                <button type="button" onclick="removeSingleBox('${esc(it.lineId)}', '${esc(b.id)}')" class="text-indigo-400 hover:text-rose-600 ml-0.5 cursor-pointer" title="Remove this box entry">
+                  <i class="fa-solid fa-circle-xmark"></i>
+                </button>
+              </span>
+            `).join('')}
+          </div>
+        ` : '';
+
+        const remarkHtml = isNotTally ? `
+          <div class="text-[11px] font-mono font-bold text-rose-900 bg-rose-100/80 border border-rose-200 rounded-xl px-2.5 py-1.5">
+            HQ Report: ${esc(window.pmgSsjReceiving.formatHqDiscrepancyRemark(it.invoicedQty, Number(it.physicalQty) || 0, it.uom, it.customRemark))}
+          </div>
+        ` : '';
+
+        return `
+          <div class="rounded-2xl border-2 ${cardBorder} p-3.5 shadow-2xs space-y-2.5 transition">
+            <!-- Top Row: Invoice Badge, Code, Status -->
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="px-2 py-0.5 rounded-md bg-indigo-950 text-white font-mono text-[11px] font-extrabold">INV #${esc(it.invoiceNo)}</span>
+                <span class="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-300 text-slate-800 font-mono text-xs font-black">${esc(it.itemCode)}</span>
+                <span class="text-[11px] text-slate-400 font-bold">L#${esc(it.lineNo)}</span>
+              </div>
+              ${statusPill}
+            </div>
+
+            <!-- Product Description & Invoiced Target -->
+            <div class="flex items-start justify-between gap-3">
+              <div class="space-y-1 min-w-0">
+                <h3 class="text-sm font-black text-slate-900 leading-snug">${esc(it.itemDescription)}</h3>
+                <div class="flex items-center gap-2 flex-wrap text-[11px]">
+                  <button type="button" onclick="openExpiryEditModal('${esc(it.lineId)}')"
+                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border ${it.expiryDate ? 'bg-blue-50 border-blue-200 text-blue-800' : 'bg-slate-50 border-dashed border-slate-300 text-slate-500'} font-mono font-bold cursor-pointer">
+                    <i class="fa-regular fa-calendar-check text-[10px]"></i>
+                    ${it.expiryDate ? `Lot: ${esc(it.batchNumber || 'N/A')} · Exp: ${esc(it.expiryDate)}` : '+ Add Physical Expiry'}
+                    <i class="fa-solid fa-pen text-[9px] opacity-60 ml-0.5"></i>
+                  </button>
+                  ${it.checkedBySummary ? `<span class="text-teal-800 font-bold"><i class="fa-solid fa-user-check mr-1 text-teal-600"></i>${esc(it.checkedBySummary)}</span>` : ''}
+                </div>
+              </div>
+
+              <div class="text-right shrink-0 bg-slate-100 border border-slate-200 rounded-xl px-3 py-1.5">
+                <span class="text-[10px] font-bold text-slate-500 uppercase block">Invoice Qty</span>
+                <span class="text-base font-black text-slate-900">${it.invoicedQty} <span class="text-xs font-bold text-slate-600">${esc(it.uom)}</span></span>
+              </div>
+            </div>
+
+            ${boxChipsHtml}
+            ${remarkHtml}
+
+            <!-- Thumb-Friendly Floor Action Bar -->
+            <div class="grid ${isPartial ? 'grid-cols-4' : 'grid-cols-3'} gap-2 pt-1">
+              <button type="button" onclick="tapTally('${esc(it.lineId)}')"
+                class="py-2.5 px-2 rounded-xl ${isTallied ? 'bg-emerald-700 text-white' : 'bg-emerald-600 hover:bg-emerald-700 text-white'} font-extrabold text-xs shadow-xs flex items-center justify-center gap-1 active:scale-95 transition cursor-pointer">
+                <i class="fa-solid fa-check"></i>
+                <span>Tally (${it.invoicedQty})</span>
+              </button>
+
+              <button type="button" onclick="openAddBoxModal('${esc(it.lineId)}')"
+                class="py-2.5 px-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs shadow-xs flex items-center justify-center gap-1 active:scale-95 transition cursor-pointer">
+                <i class="fa-solid fa-box-open"></i>
+                <span>+ Box</span>
+              </button>
+
+              ${isPartial ? `
+                <button type="button" onclick="confirmPartialShortNow('${esc(it.lineId)}', ${Number(it.physicalQty) || 0})"
+                  class="py-2.5 px-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs shadow-xs flex items-center justify-center gap-1 active:scale-95 transition cursor-pointer">
+                  <i class="fa-solid fa-flag"></i>
+                  <span>Short (${it.physicalQty})</span>
+                </button>
+              ` : ''}
+
+              <button type="button" onclick="openNotTallyModal('${esc(it.lineId)}')"
+                class="py-2.5 px-2 rounded-xl ${isNotTally ? 'bg-rose-700 text-white' : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300'} font-extrabold text-xs flex items-center justify-center gap-1 active:scale-95 transition cursor-pointer">
+                <i class="fa-solid fa-triangle-exclamation"></i>
+                <span>Not Tally</span>
+              </button>
+            </div>
+
+            ${it.status !== 'PENDING' ? `
+              <div class="flex justify-end">
+                <button type="button" onclick="tapReset('${esc(it.lineId)}')" class="text-[11px] font-bold text-slate-400 hover:text-slate-600 cursor-pointer">
+                  <i class="fa-solid fa-rotate-left mr-0.5"></i> Reset Check
+                </button>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }).join('');
+    }
+
+    // ─── FLOOR ACTIONS ──────────────────────────────────────────────────────────
+    async function tapTally(lineId) {
+      const res = await window.pmgSsjReceiving.markItemTallied(lineId);
+      if (res.success) {
+        showToast(`✓ Tallied: ${res.line.itemDescription} (${res.line.invoicedQty} ${res.line.uom})`);
+        renderAll();
+      }
+    }
+
+    async function tapReset(lineId) {
+      if (!confirm('Reset physical check for this SKU back to Pending?')) return;
+      await window.pmgSsjReceiving.resetItemCheck(lineId);
+      renderAll();
+    }
+
+    async function removeSingleBox(lineId, boxId) {
+      await window.pmgSsjReceiving.removeBoxEntry(lineId, boxId);
+      renderAll();
+    }
+
+    async function confirmPartialShortNow(lineId, countedSoFar) {
+      const res = await window.pmgSsjReceiving.markItemNotTally(lineId, countedSoFar);
+      if (res.success) {
+        showToast(`⚠️ Recorded Short-Supply (${countedSoFar}/${res.line.invoicedQty}) & synced Stock Expiry`);
+        renderAll();
+      }
+    }
+
+    // ─── ADD BOX MODAL ──────────────────────────────────────────────────────────
+    function findLine(lineId) {
+      const b = window.pmgSsjReceiving.getActiveBatch();
+      return (b && b.items) ? b.items.find(i => i.lineId === lineId) : null;
+    }
+
+    function openAddBoxModal(lineId) {
+      const line = findLine(lineId);
+      if (!line) return;
+      modalTargetLineId = lineId;
+      const already = line.status === 'PARTIAL' ? (Number(line.physicalQty) || 0) : 0;
+      const rem = Math.max(1, (Number(line.invoicedQty) || 0) - already);
+      document.getElementById('boxModalTitle').textContent = line.itemDescription;
+      document.getElementById('boxModalSub').textContent = `INV #${line.invoiceNo} · Code ${line.itemCode}`;
+      document.getElementById('boxModalAlready').textContent = `${already} ${line.uom}`;
+      document.getElementById('boxModalTarget').textContent = `${line.invoicedQty} ${line.uom}`;
+      document.getElementById('boxModalRemBtn').textContent = `+${rem} (Rest)`;
+      document.getElementById('boxModalQtyInput').value = '';
+      document.getElementById('boxModalLabelInput').value = '';
+      document.getElementById('recAddBoxModal').classList.remove('hidden');
+      setTimeout(() => document.getElementById('boxModalQtyInput').focus(), 60);
+    }
+
+    function closeAddBoxModal() {
+      document.getElementById('recAddBoxModal').classList.add('hidden');
+    }
+
+    function setQuickBoxQty(n) {
+      document.getElementById('boxModalQtyInput').value = n;
+    }
+
+    function setQuickBoxRemaining() {
+      const line = findLine(modalTargetLineId);
+      if (!line) return;
+      const already = line.status === 'PARTIAL' ? (Number(line.physicalQty) || 0) : 0;
+      document.getElementById('boxModalQtyInput').value = Math.max(1, (Number(line.invoicedQty) || 0) - already);
+    }
+
+    async function confirmAddBoxQty() {
+      const qty = parseFloat(document.getElementById('boxModalQtyInput').value);
+      const lbl = document.getElementById('boxModalLabelInput').value;
+      const res = await window.pmgSsjReceiving.addBoxQuantity(modalTargetLineId, qty, { boxLabel: lbl });
+      if (!res.success) {
+        alert(res.message || 'Invalid quantity.');
+        return;
+      }
+      closeAddBoxModal();
+      if (res.line.status === 'TALLIED') {
+        showToast(`🎉 Multi-box complete! ${res.line.itemDescription} Tallied (${res.line.physicalQty}/${res.line.invoicedQty})`);
+      } else {
+        showToast(`📦 Added +${qty} (${res.line.physicalQty}/${res.line.invoicedQty} counted so far)`);
+      }
+      renderAll();
+    }
+
+    // ─── NOT TALLY MODAL ────────────────────────────────────────────────────────
+    function openNotTallyModal(lineId) {
+      const line = findLine(lineId);
+      if (!line) return;
+      modalTargetLineId = lineId;
+      document.getElementById('ntModalTitle').textContent = line.itemDescription;
+      document.getElementById('ntModalSub').textContent = `INV #${line.invoiceNo} · Code ${line.itemCode} · Invoiced: ${line.invoicedQty} ${line.uom}`;
+      const defaultPhys = (line.physicalQty !== null && line.physicalQty !== undefined && line.status !== 'TALLIED')
+        ? line.physicalQty
+        : 0;
+      document.getElementById('ntModalPhysQty').value = defaultPhys;
+      document.getElementById('ntModalReason').value = line.complainReason || 'LACK OF SUPPLIED';
+      document.getElementById('ntModalRemark').value = line.customRemark || '';
+      updateNotTallyPreview();
+      document.getElementById('recNotTallyModal').classList.remove('hidden');
+      setTimeout(() => document.getElementById('ntModalPhysQty').select(), 60);
+    }
+
+    function closeNotTallyModal() {
+      document.getElementById('recNotTallyModal').classList.add('hidden');
+    }
+
+    function updateNotTallyPreview() {
+      const line = findLine(modalTargetLineId);
+      if (!line) return;
+      const phys = parseFloat(document.getElementById('ntModalPhysQty').value);
+      const cleanPhys = Number.isFinite(phys) ? phys : 0;
+      const custom = document.getElementById('ntModalRemark').value;
+      const reasonInput = document.getElementById('ntModalReason');
+      if (reasonInput && (reasonInput.value === 'LACK OF SUPPLIED' || reasonInput.value === 'EXTRA SUPPLIED')) {
+        reasonInput.value = cleanPhys > line.invoicedQty ? 'EXTRA SUPPLIED' : 'LACK OF SUPPLIED';
+      }
+      document.getElementById('ntModalPreview').textContent =
+        window.pmgSsjReceiving.formatHqDiscrepancyRemark(line.invoicedQty, cleanPhys, line.uom, custom);
+    }
+
+    async function confirmNotTally() {
+      const phys = parseFloat(document.getElementById('ntModalPhysQty').value);
+      const reason = document.getElementById('ntModalReason').value;
+      const remark = document.getElementById('ntModalRemark').value;
+      const res = await window.pmgSsjReceiving.markItemNotTally(modalTargetLineId, phys, {
+        complainReason: reason,
+        customRemark: remark
+      });
+      if (!res.success) {
+        alert(res.message || 'Please enter a valid quantity.');
+        return;
+      }
+      closeNotTallyModal();
+      showToast(res.line.status === 'TALLIED'
+        ? `✓ Quantity matches invoice — marked Tallied!`
+        : `⚠️ Discrepancy saved & Stock Expiry auto-adjusted!`);
+      renderAll();
+    }
+
+    // ─── PHYSICAL BATCH & EXPIRY EDIT MODAL ─────────────────────────────────────
+    function openExpiryEditModal(lineId) {
+      const line = findLine(lineId);
+      if (!line) return;
+      modalTargetLineId = lineId;
+      document.getElementById('expEditTitle').textContent = line.itemDescription;
+      document.getElementById('expEditBatchInput').value = line.batchNumber || '';
+      document.getElementById('expEditDateInput').value = line.expiryDate || '';
+      document.getElementById('recExpiryEditModal').classList.remove('hidden');
+    }
+
+    function closeExpiryEditModal() {
+      document.getElementById('recExpiryEditModal').classList.add('hidden');
+    }
+
+    async function confirmExpiryEdit() {
+      const bVal = document.getElementById('expEditBatchInput').value;
+      const eVal = document.getElementById('expEditDateInput').value;
+      const res = await window.pmgSsjReceiving.updateItemPhysicalBatchAndExpiry(modalTargetLineId, bVal, eVal);
+      if (!res.success) {
+        alert(res.message || 'Invalid expiry date.');
+        return;
+      }
+      closeExpiryEditModal();
+      showToast('📅 Batch & Expiry updated and synced to Stock Expiry Tracker!');
+      renderAll();
+    }
+
+    // ─── HQ STOCK PROBLEM REPORT & CHECKER AUDIT DRAWER ─────────────────────────
+    function openHqReportDrawer() {
+      const prefs = window.pmgSsjReceiving.getComplainantHeaderPrefs();
+      document.getElementById('hqHdrName').value = prefs.complainantName || 'HANIESHA LOUNA';
+      document.getElementById('hqHdrPosition').value = prefs.position || 'ABM';
+      document.getElementById('hqHdrTel').value = prefs.telContact || '60108972639';
+      document.getElementById('hqHdrEmail').value = prefs.email || 'pmgpharmacykotasentosa@pmg2u.com';
+      renderHqDrawerContents();
+      document.getElementById('recHqReportModal').classList.remove('hidden');
+    }
+
+    function closeHqReportDrawer() {
+      document.getElementById('recHqReportModal').classList.add('hidden');
+    }
+
+    function renderHqDrawerContents() {
+      const stats = window.pmgSsjReceiving.getBatchStats();
+      const batch = window.pmgSsjReceiving.getActiveBatch();
+      const lbEl = document.getElementById('recCheckerLeaderboard');
+      if (lbEl) {
+        lbEl.innerHTML = stats.checkerLeaderboard.length
+          ? stats.checkerLeaderboard.map(c => `<span class="px-2.5 py-1 rounded-xl bg-white border border-slate-200 text-xs font-extrabold text-slate-800"><i class="fa-solid fa-user-check text-teal-600 mr-1"></i>${esc(c.name)}: <span class="text-indigo-700">${c.skuCount} SKUs</span></span>`).join('')
+          : '<span class="text-xs text-slate-400 italic">No items checked yet.</span>';
+      }
+
+      const pBanner = document.getElementById('recRemainingPartialsBanner');
+      if (pBanner) {
+        if (stats.partial > 0) {
+          document.getElementById('recPartialBannerCount').textContent = stats.partial;
+          pBanner.classList.remove('hidden');
+        } else {
+          pBanner.classList.add('hidden');
+        }
+      }
+
+      const listEl = document.getElementById('recDiscrepancyPreviewList');
+      const issues = (batch && batch.items) ? batch.items.filter(i => i.status === 'NOT_TALLY' || i.status === 'PARTIAL') : [];
+      if (listEl) {
+        if (issues.length === 0) {
+          listEl.innerHTML = '<div class="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold text-center"><i class="fa-solid fa-circle-check mr-1"></i> Zero discrepancies! All checked SKUs tallied so far.</div>';
+        } else {
+          listEl.innerHTML = issues.map((it, idx) => {
+            const phys = Number.isFinite(Number(it.physicalQty)) ? Number(it.physicalQty) : 0;
+            const remark = window.pmgSsjReceiving.formatHqDiscrepancyRemark(it.invoicedQty, phys, it.uom, it.customRemark);
+            return `
+              <div class="p-3 rounded-xl border border-rose-200 bg-rose-50/50 text-xs space-y-1">
+                <div class="flex items-center justify-between font-bold">
+                  <span class="text-rose-950">${idx + 1}. INV #${esc(it.invoiceNo)} · ${esc(it.itemCode)} · ${esc(it.itemDescription)}</span>
+                  <span class="font-mono text-rose-700">${phys} / ${it.invoicedQty} ${esc(it.uom)}</span>
+                </div>
+                <div class="font-mono text-[11px] text-rose-800">${esc(remark)} <span class="text-slate-500 font-sans">· Checked by ${esc(it.checkedBySummary || 'Staff')}</span></div>
+              </div>
+            `;
+          }).join('');
+        }
+      }
+    }
+
+    async function confirmAllPartialsAsShort() {
+      const res = await window.pmgSsjReceiving.finalizeAllRemainingPartialsAsDiscrepancy();
+      showToast(`✅ Confirmed ${res.finalizedCount} partial item(s) as Short-Supplied!`);
+      renderHqDrawerContents();
+      renderAll();
+    }
+
+    function readAndSaveComplainantInputs() {
+      return window.pmgSsjReceiving.saveComplainantHeaderPrefs({
+        complainantName: document.getElementById('hqHdrName').value.trim(),
+        position: document.getElementById('hqHdrPosition').value.trim(),
+        telContact: document.getElementById('hqHdrTel').value.trim(),
+        email: document.getElementById('hqHdrEmail').value.trim()
+      });
+    }
+
+    async function downloadHqExcelFromDrawer() {
+      const header = readAndSaveComplainantInputs();
+      const res = await window.pmgSsjReceiving.exportHqStockProblemExcel({ header });
+      showToast(`📥 Downloaded ${res.fileName} (${res.discrepancyCount} row(s))!`);
+    }
+
+    function printHqReportFromDrawer() {
+      const header = readAndSaveComplainantInputs();
+      window.pmgSsjReceiving.openPrintableHqStockProblemReport({ header });
+    }
+
+    // Boot
+    document.addEventListener('DOMContentLoaded', () => {
+      bootAuthenticatedShell();
+    });
+  </script>
+</body>
+</html>

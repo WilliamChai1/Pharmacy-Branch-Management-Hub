@@ -1,0 +1,2269 @@
+// js/ssj-receiving.js — SSJ Weekly Invoice Stock Receiving, Multi-Box Tally, Personal-Phone Cloud Sync & HQ STOCK PROBLEM Excel Engine (v78)
+'use strict';
+
+(function () {
+  // ─── CLOUD ENDPOINTS & STORAGE KEYS (100% NON-PATIENT OPERATIONAL INVENTORY — PDPA SAFE) ───
+  const RECEIVING_CLOUD_API_URL =
+    (typeof window !== 'undefined' && window.PMG_SCHEDULE_API_URL) ||
+    'https://script.google.com/macros/s/AKfycbyYfM2i7OXo6WojdLv7KwohWD4qnPfwsq-dCH6ECoEhtPnfKJnM8jKCzOC_dB9hSljVdQ/exec';
+
+  const RECEIVING_EXPIRY_SHEET_API_URL =
+    (typeof window !== 'undefined' && window.PMG_EXPIRY_API_URL) ||
+    'https://script.google.com/macros/s/AKfycbyp0uv8uw2ckUJ9eoq16o10Z0v-4c-ToQpuSwLXXwHpW9dnmw1OVll9gzhCmdwFaJIBTA/exec';
+
+  const RECEIVING_MASTER_AUTH_URL =
+    'https://script.google.com/macros/s/AKfycbwhxfd5OQrDJw3bYPuzCd8DQqhWfOmtkQpQUTu7ke9s2bE_egFmvWeubaEtjMvBzADS/exec';
+
+  const RECEIVING_CLOUD_VAULT_KEY = 'PMG_SSJ_RECEIVING_VAULT_KS01';
+  const RECEIVING_LOCAL_STORAGE_KEY = 'pmg_ssj_receiving_vault_v1';
+  const RECEIVING_PENDING_OPS_KEY = 'pmg_ssj_pending_phone_ops_v1';
+  const RECEIVING_SESSION_KEY = 'pmg_receiving_session';
+  const RECEIVING_COMPLAINANT_PREFS_KEY = 'pmg_ssj_complainant_prefs_ks01';
+
+  const DEFAULT_COMPLAINANT_HEADER = {
+    pharmacyName: 'PMG PHARMACY KOTA SENTOSA',
+    complainantName: 'HANIESHA LOUNA',
+    position: 'ABM',
+    telContact: '60108972639',
+    address: 'G/F, NO.7, LOT 39, BLOCK 233, KNDL, 7TH MILE BAZAAR, Jalan Penrissen, ROAD, 93250 Kuching, Sarawak',
+    email: 'pmgpharmacykotasentosa@pmg2u.com'
+  };
+
+  // ─── IN-MEMORY STATE ──────────────────────────────────────────────────────────
+  let _vaultState = null;
+  let _syncInFlight = null;
+  let _pushQueued = false;
+  let _pollTimer = null;
+  let _lastSyncStatus = { state: 'idle', pendingOps: 0, lastSyncedAt: null, error: '' };
+  const _listeners = new Set();
+
+  // ─── UTF-8 BASE64 HELPERS FOR >38KB CHUNKED GOOGLE CLOUD VAULT ────────────────
+  function encodeUtf8Base64(str) {
+    if (typeof Buffer !== 'undefined' && typeof window === 'undefined') {
+      return Buffer.from(str, 'utf8').toString('base64');
+    }
+    if (typeof TextEncoder !== 'undefined' && typeof btoa === 'function') {
+      const bytes = new TextEncoder().encode(str);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      }
+      return btoa(bin);
+    }
+    return btoa(unescape(encodeURIComponent(str)));
+  }
+
+  function decodeBase64Utf8(b64) {
+    const clean = String(b64 || '').replace(/^data:[^;]+;base64,/, '');
+    if (typeof Buffer !== 'undefined' && typeof window === 'undefined') {
+      return Buffer.from(clean, 'base64').toString('utf8');
+    }
+    if (typeof TextDecoder !== 'undefined' && typeof atob === 'function') {
+      const bin = atob(clean);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder('utf-8').decode(bytes);
+    }
+    return decodeURIComponent(escape(atob(clean)));
+  }
+
+  function escHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function normalizeCode(code) {
+    if (!code) return '';
+    const s = String(code).trim().toUpperCase().replace(/\.0+$/, '');
+    return (!s || s === 'N/A' || s === 'NA' || s === '-') ? '' : s;
+  }
+
+  function normalizeBatch(batch) {
+    if (!batch) return '';
+    const s = String(batch).trim().toUpperCase().replace(/\.0+$/, '');
+    return (!s || s === 'N/A' || s === 'NA' || s === '-') ? '' : s;
+  }
+
+  function normalizeExpiryDisplay(raw) {
+    if (!raw) return '';
+    const str = String(raw).trim();
+    if (!str || /^(n\/?a|-+)$/i.test(str)) return '';
+    if (typeof window !== 'undefined' && typeof window.parseExpiryDate === 'function' && typeof window.formatExpiryDateDisplay === 'function') {
+      const parsed = window.parseExpiryDate(str);
+      return parsed ? window.formatExpiryDateDisplay(parsed) : '';
+    }
+    // Standalone date parser (DD/MM/YYYY, DD-MM-YY, YYYY-MM-DD, MM/YYYY)
+    const iso = str.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+    if (iso) {
+      const y = parseInt(iso[1], 10);
+      const m = parseInt(iso[2], 10);
+      const d = parseInt(iso[3], 10);
+      if (y >= 2024 && y <= 2040 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`;
+      }
+    }
+    const dmy = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
+    if (dmy) {
+      const d = parseInt(dmy[1], 10);
+      const m = parseInt(dmy[2], 10);
+      let y = parseInt(dmy[3], 10);
+      if (y < 100) y += 2000;
+      if (y >= 2024 && y <= 2040 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`;
+      }
+    }
+    const my = str.match(/^(\d{1,2})[-/.](\d{2,4})$/);
+    if (my) {
+      const m = parseInt(my[1], 10);
+      let y = parseInt(my[2], 10);
+      if (y < 100) y += 2000;
+      if (y >= 2024 && y <= 2040 && m >= 1 && m <= 12) {
+        const lastDay = new Date(y, m, 0).getDate();
+        return `${String(lastDay).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`;
+      }
+    }
+    return '';
+  }
+
+  function canonicalExpiryIso(raw) {
+    const disp = normalizeExpiryDisplay(raw);
+    if (!disp) return '';
+    const parts = disp.split('/');
+    if (parts.length !== 3) return '';
+    return `${parts[2]}-${parts[1]}-${parts[0]}`;
+  }
+
+  function getWeekBatchId(dateObj) {
+    const d = (dateObj && typeof dateObj.getTime === 'function' && !isNaN(dateObj.getTime())) ? new Date(dateObj.getTime()) : new Date();
+    // Monday-anchored week key (e.g. "2026-W50 · Week of 07 Dec 2026")
+    const day = d.getDay();
+    const diffToMon = (day === 0 ? -6 : 1 - day);
+    const mon = new Date(d.getFullYear(), d.getMonth(), d.getDate() + diffToMon);
+    const yyyy = mon.getFullYear();
+    const mm = String(mon.getMonth() + 1).padStart(2, '0');
+    const dd = String(mon.getDate()).padStart(2, '0');
+    return `KS01_WEEK_${yyyy}-${mm}-${dd}`;
+  }
+
+  function formatWeekBatchTitle(batchId) {
+    const m = String(batchId || '').match(/(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return batchId || 'Current SSJ Shipment';
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const monIdx = Math.max(0, Math.min(11, parseInt(m[2], 10) - 1));
+    return `Week of ${m[3]} ${months[monIdx]} ${m[1]}`;
+  }
+
+  // ─── UOM & EXACT HQ REMARK FORMATTERS (VERIFIED AGAINST STOCK_PROBLEM_-_03.12.2026.xlsx) ───
+  function normalizeUom(uom) {
+    const clean = String(uom || '').trim().toUpperCase();
+    return clean || 'UNIT';
+  }
+
+  function extractBaseUomWord(uom) {
+    const u = normalizeUom(uom);
+    // e.g. "101807 - BOX500" -> "BOX500", "BOX30" -> "BOX", "BOT60" -> "BOT"
+    const tail = u.includes('-') ? u.split('-').pop().trim() : u;
+    const alphaMatch = tail.match(/^([A-Z]+)/);
+    const base = alphaMatch ? alphaMatch[1] : tail;
+    return base || 'UNIT';
+  }
+
+  function pluralizeUomWord(baseWord, qty) {
+    const w = String(baseWord || 'UNIT').toUpperCase();
+    const n = Number(qty);
+    if (n === 1) {
+      if (w === 'BOXES') return 'BOX';
+      if (w === 'UNITS') return 'UNIT';
+      if (w === 'PACKS') return 'PACK';
+      if (w === 'BOTS' || w === 'BOTTLES') return w === 'BOTTLES' ? 'BOTTLE' : 'BOT';
+      return w;
+    }
+    if (w === 'BOX') return 'BOXES';
+    if (w === 'UNIT') return 'UNITS';
+    if (w === 'PACK') return 'PACKS';
+    if (w === 'BOT') return 'BOTS';
+    if (w === 'BOTTLE') return 'BOTTLES';
+    if (w === 'TUBE') return 'TUBES';
+    if (w === 'TIN') return 'TINS';
+    if (w === 'STRIP') return 'STRIPS';
+    if (w === 'SACHET') return 'SACHETS';
+    if (w === 'SET') return 'SETS';
+    if (w.endsWith('S')) return w;
+    return `${w}S`;
+  }
+
+  function formatHqQuantityInInvoice(invoicedQty, uom) {
+    const q = Number(invoicedQty) || 0;
+    const rawUom = normalizeUom(uom);
+    const cleanToken = rawUom.includes('-') ? rawUom.split('-').pop().trim() : rawUom;
+    // If UOM carries pack count digits (e.g. BOX500, BOX30, BOT60), HQ writes "3 BOX500"
+    if (/\d/.test(cleanToken)) {
+      return `${q} ${cleanToken}`;
+    }
+    // Otherwise pluralize clean base word (e.g. "2 UNITS", "1 UNIT", "4 BOXES")
+    return `${q} ${pluralizeUomWord(cleanToken, q)}`;
+  }
+
+  function formatHqDiscrepancyRemark(invoicedQty, physicalQty, uom, customRemark) {
+    if (customRemark && String(customRemark).trim()) {
+      return String(customRemark).trim().toUpperCase();
+    }
+    const inv = Number(invoicedQty) || 0;
+    const rec = Math.max(0, Number(physicalQty) || 0);
+    const base = extractBaseUomWord(uom);
+    const invLabel = pluralizeUomWord(base, inv);
+    const recLabel = pluralizeUomWord(base, rec);
+
+    if (rec <= 0) {
+      return `BILL ${inv} ${invLabel} BUT RECEIVED 0`;
+    }
+    if (rec < inv) {
+      return `BILL ${inv} ${invLabel} BUT RECEIVED ${rec} ${recLabel} ONLY`;
+    }
+    if (rec > inv) {
+      return `BILL ${inv} ${invLabel} BUT RECEIVED ${rec} ${recLabel} (EXTRA ${rec - inv})`;
+    }
+    return 'TALLIED';
+  }
+
+  function defaultComplainReason(invoicedQty, physicalQty, existingReason) {
+    if (existingReason && String(existingReason).trim()) {
+      return String(existingReason).trim().toUpperCase();
+    }
+    const inv = Number(invoicedQty) || 0;
+    const rec = Number(physicalQty) || 0;
+    if (rec < inv) return 'LACK OF SUPPLIED';
+    if (rec > inv) return 'EXTRA SUPPLIED';
+    return '';
+  }
+
+  // ─── STAFF AUTHENTICATION FOR STANDALONE /receiving/ WEBAPP ───────────────────
+  // Authenticates all branch teammates (including role='Staff' assistants) against live
+  // PMG_MASTER_AUTH_URL + offline USERS fallback, storing session strictly under
+  // `pmg_receiving_session` so normal Staff remain blocked from main Management Hub (`pmg_session`).
+  function getReceivingSession() {
+    try {
+      const raw = localStorage.getItem(RECEIVING_SESSION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.username) return parsed;
+      }
+      // Also honor an already-authenticated Manager / Pharmacist session on the same device
+      const hubRaw = localStorage.getItem('pmg_session');
+      if (hubRaw) {
+        const hubSession = JSON.parse(hubRaw);
+        if (hubSession && hubSession.username) {
+          return {
+            username: hubSession.username,
+            displayName: cleanStaffDisplayName(hubSession.displayName || hubSession.username),
+            branch: hubSession.branch || 'Kota Sentosa',
+            role: hubSession.role || 'Pharmacist',
+            position: hubSession.position || hubSession.role || 'Pharmacist',
+            empId: hubSession.empId || hubSession.empNo || '',
+            fromHubSession: true
+          };
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function cleanStaffDisplayName(name, usernameHint = '', empIdHint = '') {
+    const base = String(name || '')
+      .replace(/\s*\((?:Staff|Pharmacist|ABM|BM|AM|Area Manager|PIC|PRP)\)\s*/gi, '')
+      .trim() || 'Staff';
+    let nick = '';
+    const staffMapList = (typeof STAFF_MAP !== 'undefined' && Array.isArray(STAFF_MAP))
+      ? STAFF_MAP
+      : (typeof window !== 'undefined' && Array.isArray(window.STAFF_MAP) ? window.STAFF_MAP : []);
+    if (empIdHint && staffMapList.length > 0) {
+      const sm = staffMapList.find(s => s && String(s.empNo || '').toUpperCase() === String(empIdHint).toUpperCase());
+      if (sm && sm.nickname) nick = String(sm.nickname).trim();
+    }
+    if (!nick && usernameHint && !/^(am|ks0\d|br0\d)$/i.test(usernameHint)) {
+      nick = String(usernameHint).trim();
+    }
+    if (nick && !base.toLowerCase().includes(nick.toLowerCase())) {
+      const prettyNick = nick.charAt(0).toUpperCase() + nick.slice(1).toLowerCase();
+      return `${base} (${prettyNick})`;
+    }
+    return base;
+  }
+
+  function isManagerReceivingRole(session) {
+    if (!session) return false;
+    const r = String(session.role || session.position || '').toLowerCase();
+    return r === 'am' || r === 'pic' || r === 'bm' || r === 'abm' || r.includes('manager') || r.includes('pharmacist');
+  }
+
+  async function loginReceivingStaff(usernameInput, passwordInput) {
+    const username = String(usernameInput || '').trim();
+    const password = String(passwordInput || '').trim();
+    if (!username || !password) {
+      return { success: false, message: 'Please enter both username and password.' };
+    }
+
+    let matchedUser = null;
+    let explicitDeny = '';
+
+    // 1. Live authentication via PMG Master Staff Cloud Relay
+    if (typeof fetch === 'function') {
+      try {
+        const resp = await Promise.race([
+          fetch(RECEIVING_MASTER_AUTH_URL, {
+            method: 'POST',
+            redirect: 'follow',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'login', username, password })
+          }),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 7000))
+        ]);
+        if (resp && resp.ok) {
+          const result = await resp.json().catch(() => null);
+          if (result && result.success && result.user) {
+            const u = result.user;
+            const rawRole = String(u.position || u.role || 'Staff').trim();
+            matchedUser = {
+              username: u.username || username,
+              displayName: cleanStaffDisplayName(u.name || u.displayName || u.username, u.username || username, u.empId || u.empNo || ''),
+              branch: u.branch || 'Kota Sentosa',
+              role: rawRole,
+              position: rawRole,
+              empId: u.empId || u.empNo || '',
+              loggedInAt: new Date().toISOString()
+            };
+          } else if (result && result.message) {
+            const msgL = String(result.message).toLowerCase();
+            if (msgL.includes('pending') || msgL.includes('inactive')) {
+              explicitDeny = result.message;
+            }
+          }
+        }
+      } catch (err) {
+        // Offline or timeout -> fall back to local USERS array
+      }
+    }
+
+    if (explicitDeny) {
+      return { success: false, message: explicitDeny };
+    }
+
+    // 2. Offline fallback against USERS in js/data.js (allows Staff, ABM, BM, Pharmacist, AM)
+    if (!matchedUser) {
+      const usersList = (typeof USERS !== 'undefined' && Array.isArray(USERS))
+        ? USERS
+        : (typeof window !== 'undefined' && Array.isArray(window.USERS) ? window.USERS : []);
+      const found = usersList.find(u =>
+        u &&
+        String(u.username || '').toLowerCase() === username.toLowerCase() &&
+        String(u.password || '').trim() === password
+      );
+      if (found) {
+        const rawRole = String(found.position || found.role || 'Staff').trim();
+        matchedUser = {
+          username: found.username,
+          displayName: cleanStaffDisplayName(found.displayName || found.username, found.username, found.empNo || found.empId || ''),
+          branch: found.branch === 'ALL' ? 'Kota Sentosa' : (found.branch || 'Kota Sentosa'),
+          role: rawRole,
+          position: rawRole,
+          empId: found.empNo || found.empId || '',
+          loggedInAt: new Date().toISOString()
+        };
+      }
+    }
+
+    if (!matchedUser) {
+      return {
+        success: false,
+        message: 'Invalid username or password. Please use your PMG Sales / Master Staff login.'
+      };
+    }
+
+    try {
+      localStorage.setItem(RECEIVING_SESSION_KEY, JSON.stringify(matchedUser));
+    } catch (_) {}
+
+    return { success: true, user: matchedUser };
+  }
+
+  function logoutReceivingStaff() {
+    try {
+      localStorage.removeItem(RECEIVING_SESSION_KEY);
+    } catch (_) {}
+  }
+
+  // ─── VAULT PERSISTENCE & MULTI-PHONE CRDT MERGE ENGINE ────────────────────────
+  function createEmptyVault() {
+    return {
+      version: 1,
+      branch: 'Kota Sentosa',
+      activeBatchId: '',
+      updatedAt: new Date(0).toISOString(),
+      batches: {}
+    };
+  }
+
+  function loadLocalVault() {
+    if (_vaultState) return _vaultState;
+    try {
+      const raw = localStorage.getItem(RECEIVING_LOCAL_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && parsed.batches) {
+          _vaultState = parsed;
+          return _vaultState;
+        }
+      }
+    } catch (_) {}
+    _vaultState = createEmptyVault();
+    return _vaultState;
+  }
+
+  function saveLocalVault(vault) {
+    _vaultState = vault || createEmptyVault();
+    try {
+      localStorage.setItem(RECEIVING_LOCAL_STORAGE_KEY, JSON.stringify(_vaultState));
+    } catch (err) {
+      console.warn('[PMG SSJ Receiving] LocalStorage save warning:', err);
+    }
+    notifyListeners();
+  }
+
+  function loadPendingOpsQueue() {
+    try {
+      const raw = localStorage.getItem(RECEIVING_PENDING_OPS_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function savePendingOpsQueue(ops) {
+    const clean = Array.isArray(ops) ? ops : [];
+    try {
+      if (clean.length === 0) localStorage.removeItem(RECEIVING_PENDING_OPS_KEY);
+      else localStorage.setItem(RECEIVING_PENDING_OPS_KEY, JSON.stringify(clean));
+    } catch (_) {}
+    _lastSyncStatus.pendingOps = clean.length;
+    notifyListeners();
+  }
+
+  function enqueuePendingOp(op) {
+    const ops = loadPendingOpsQueue();
+    ops.push({ ...op, queuedAt: new Date().toISOString() });
+    savePendingOpsQueue(ops);
+  }
+
+  function recomputeLineFromBoxCountsAndAction(line) {
+    if (!line) return line;
+    const boxes = Array.isArray(line.boxCounts) ? line.boxCounts.filter(b => b && !b.deleted) : [];
+    boxes.sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')));
+    line.boxCounts = boxes;
+
+    // Build human-readable checker summary
+    const checkerParts = [];
+    const seenCheckers = new Map();
+    boxes.forEach(b => {
+      const cName = b.checkerName || 'Staff';
+      const prev = seenCheckers.get(cName) || 0;
+      seenCheckers.set(cName, prev + (Number(b.qty) || 0));
+    });
+    if (seenCheckers.size > 0) {
+      seenCheckers.forEach((qtySum, name) => {
+        checkerParts.push(seenCheckers.size > 1 || boxes.length > 1 ? `${name} (+${qtySum})` : name);
+      });
+      line.checkedBySummary = checkerParts.join(', ');
+    } else if (line.lastCheckedBy) {
+      line.checkedBySummary = line.lastCheckedBy;
+    } else {
+      line.checkedBySummary = '';
+    }
+
+    // If mode is 'BOX_ACCUM' (multi-box counting in progress), derive physicalQty & status from boxCounts sum!
+    if (line.countMode === 'BOX_ACCUM') {
+      const sum = boxes.reduce((acc, b) => acc + (Number(b.qty) || 0), 0);
+      line.physicalQty = sum;
+      if (boxes.length === 0) {
+        line.status = 'PENDING';
+        line.physicalQty = null;
+      } else if (sum === Number(line.invoicedQty)) {
+        line.status = 'TALLIED';
+        line.complainReason = '';
+      } else {
+        line.status = 'PARTIAL';
+      }
+      const lastBox = boxes[boxes.length - 1];
+      if (lastBox) {
+        line.lastCheckedBy = lastBox.checkerName || line.lastCheckedBy || '';
+        line.lastCheckedByEmpId = lastBox.checkerEmpId || line.lastCheckedByEmpId || '';
+        line.lastCheckedAt = lastBox.timestamp || line.lastCheckedAt || '';
+      }
+    }
+    return line;
+  }
+
+  function mergeTwoReceivingLines(lineA, lineB) {
+    if (!lineA) return JSON.parse(JSON.stringify(lineB));
+    if (!lineB) return JSON.parse(JSON.stringify(lineA));
+
+    const tA = new Date(lineA.updatedAt || 0).getTime();
+    const tB = new Date(lineB.updatedAt || 0).getTime();
+    const newer = tB >= tA ? lineB : lineA;
+    const older = tB >= tA ? lineA : lineB;
+
+    const merged = {
+      ...JSON.parse(JSON.stringify(older)),
+      ...JSON.parse(JSON.stringify(newer))
+    };
+
+    // Union boxCounts by box entry id so two phones adding Box 1 (+2) and Box 4 (+3) concurrently NEVER lose either box!
+    const boxMap = new Map();
+    [...(older.boxCounts || []), ...(newer.boxCounts || [])].forEach(b => {
+      if (!b || !b.id) return;
+      const existing = boxMap.get(b.id);
+      if (!existing) {
+        boxMap.set(b.id, { ...b });
+      } else {
+        const btA = new Date(existing.timestamp || 0).getTime();
+        const btB = new Date(b.timestamp || 0).getTime();
+        boxMap.set(b.id, btB >= btA ? { ...existing, ...b } : { ...b, ...existing });
+      }
+    });
+    merged.boxCounts = Array.from(boxMap.values());
+
+    // Preserve most recent physical batch/expiry override if edited on phone
+    const expTimeA = new Date(lineA.expiryUpdatedAt || 0).getTime();
+    const expTimeB = new Date(lineB.expiryUpdatedAt || 0).getTime();
+    const newerExpSrc = expTimeB > expTimeA ? lineB : (expTimeA > expTimeB ? lineA : newer);
+    merged.batchNumber = newerExpSrc.batchNumber;
+    merged.expiryDate = newerExpSrc.expiryDate;
+    merged.hasExpiry = Boolean(normalizeExpiryDisplay(merged.expiryDate));
+    merged.expiryUpdatedAt = newerExpSrc.expiryUpdatedAt || merged.expiryUpdatedAt;
+    merged.expiryUpdatedBy = newerExpSrc.expiryUpdatedBy || merged.expiryUpdatedBy;
+
+    // Preserve latest applied expiry ledger state (revision-based so sheet adjustments stay strictly idempotent)
+    const revA = Number(lineA.appliedExpiryRevision || 0);
+    const revB = Number(lineB.appliedExpiryRevision || 0);
+    const ledgerSrc = revB > revA ? lineB : (revA > revB ? lineA : newer);
+    merged.appliedExpiryQty = ledgerSrc.appliedExpiryQty;
+    merged.appliedExpiryBatch = ledgerSrc.appliedExpiryBatch;
+    merged.appliedExpiryDate = ledgerSrc.appliedExpiryDate;
+    merged.appliedExpiryRowId = ledgerSrc.appliedExpiryRowId || older.appliedExpiryRowId || newer.appliedExpiryRowId || '';
+    merged.appliedExpiryRevision = Math.max(revA, revB);
+
+    // If neither side placed a terminal override ('DIRECT_TALLY' or 'DIRECT_DISCREPANCY' or 'RESET') newer than a box addition,
+    // recompute multi-box sum so concurrent Box 1 + Box 2 additions auto-tally cleanly!
+    const latestBoxTs = merged.boxCounts.reduce((mx, b) => Math.max(mx, new Date(b.timestamp || 0).getTime()), 0);
+    const terminalTs = new Date(newer.directDecisionAt || 0).getTime();
+    if (merged.boxCounts.length > 0 && latestBoxTs > terminalTs) {
+      merged.countMode = 'BOX_ACCUM';
+    }
+
+    recomputeLineFromBoxCountsAndAction(merged);
+    return merged;
+  }
+
+  function mergeReceivingVaults(localVault, remoteVault) {
+    if (!localVault && !remoteVault) return createEmptyVault();
+    if (!localVault) return JSON.parse(JSON.stringify(remoteVault));
+    if (!remoteVault) return JSON.parse(JSON.stringify(localVault));
+
+    const out = createEmptyVault();
+    const tLoc = new Date(localVault.updatedAt || 0).getTime();
+    const tRem = new Date(remoteVault.updatedAt || 0).getTime();
+    out.activeBatchId = (tRem >= tLoc ? remoteVault.activeBatchId : localVault.activeBatchId)
+      || remoteVault.activeBatchId || localVault.activeBatchId || '';
+    out.updatedAt = new Date(Math.max(tLoc, tRem, Date.now())).toISOString();
+
+    const batchIds = new Set([
+      ...Object.keys(localVault.batches || {}),
+      ...Object.keys(remoteVault.batches || {})
+    ]);
+
+    batchIds.forEach(bId => {
+      const bLoc = localVault.batches?.[bId];
+      const bRem = remoteVault.batches?.[bId];
+      if (!bLoc) {
+        out.batches[bId] = JSON.parse(JSON.stringify(bRem));
+        return;
+      }
+      if (!bRem) {
+        out.batches[bId] = JSON.parse(JSON.stringify(bLoc));
+        return;
+      }
+
+      const btL = new Date(bLoc.updatedAt || 0).getTime();
+      const btR = new Date(bRem.updatedAt || 0).getTime();
+      const mergedBatch = {
+        ...(btR >= btL ? bLoc : bRem),
+        ...(btR >= btL ? bRem : bLoc),
+        invoices: { ...(bLoc.invoices || {}), ...(bRem.invoices || {}) },
+        items: []
+      };
+
+      const itemMap = new Map();
+      const orderKeys = [];
+      (bLoc.items || []).forEach(it => {
+        if (!it || !it.lineId) return;
+        itemMap.set(it.lineId, it);
+        orderKeys.push(it.lineId);
+      });
+      (bRem.items || []).forEach(it => {
+        if (!it || !it.lineId) return;
+        if (itemMap.has(it.lineId)) {
+          itemMap.set(it.lineId, mergeTwoReceivingLines(itemMap.get(it.lineId), it));
+        } else {
+          itemMap.set(it.lineId, JSON.parse(JSON.stringify(it)));
+          orderKeys.push(it.lineId);
+        }
+      });
+
+      mergedBatch.items = orderKeys.map(k => itemMap.get(k)).filter(Boolean);
+      mergedBatch.updatedAt = new Date(Math.max(btL, btR)).toISOString();
+      out.batches[bId] = mergedBatch;
+    });
+
+    if (!out.activeBatchId || !out.batches[out.activeBatchId]) {
+      const sortedIds = Object.keys(out.batches).sort().reverse();
+      out.activeBatchId = sortedIds[0] || '';
+    }
+
+    return out;
+  }
+
+  // ─── GOOGLE CLOUD VAULT READ / WRITE (CHUNKED >38KB SAFE) ────────────────────
+  async function readReceivingCloudVault() {
+    if (!RECEIVING_CLOUD_API_URL || typeof fetch !== 'function') return null;
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
+      const res = await fetch(
+        `${RECEIVING_CLOUD_API_URL}?branch=${encodeURIComponent(RECEIVING_CLOUD_VAULT_KEY)}&_t=${Date.now()}`,
+        controller ? { method: 'GET', signal: controller.signal } : { method: 'GET' }
+      );
+      if (timer) clearTimeout(timer);
+      if (!res || !res.ok) return null;
+      const data = await res.json().catch(() => null);
+      const raw = (data && data.schedule && typeof data.schedule === 'object') ? data.schedule : null;
+      if (!raw) return null;
+
+      if (raw.chunkedDocId) {
+        const docRes = await fetch(
+          `${RECEIVING_CLOUD_API_URL}?action=getApplicantDoc&docId=${encodeURIComponent(raw.chunkedDocId)}&_t=${Date.now()}`
+        );
+        if (!docRes || !docRes.ok) return null;
+        const docJson = await docRes.json().catch(() => null);
+        const rawB64 = docJson && (docJson.data || docJson.base64Data);
+        if (!rawB64) return null;
+        const decoded = decodeBase64Utf8(rawB64);
+        const parsed = JSON.parse(decoded);
+        return (parsed && typeof parsed === 'object' && parsed.batches) ? parsed : null;
+      }
+      return raw.batches ? raw : null;
+    } catch (err) {
+      console.warn('[PMG SSJ Receiving] Cloud vault read notice:', err?.message || err);
+      return null;
+    }
+  }
+
+  async function writeReceivingCloudVault(vaultObj) {
+    if (!RECEIVING_CLOUD_API_URL || typeof fetch !== 'function' || !vaultObj) return false;
+    try {
+      const sess = getReceivingSession();
+      const updatedBy = sess?.displayName || 'Kota Sentosa Receiving';
+      const jsonStr = JSON.stringify(vaultObj);
+
+      if (jsonStr.length > 38000) {
+        const b64 = encodeUtf8Base64(jsonStr);
+        const upRes = await fetch(RECEIVING_CLOUD_API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'uploadApplicantDoc',
+            appId: RECEIVING_CLOUD_VAULT_KEY,
+            doc: {
+              field: 'ssjReceivingVault',
+              name: 'ssj_receiving_vault_ks01.json',
+              type: 'application/json',
+              size: jsonStr.length,
+              data: `data:application/json;base64,${b64}`
+            }
+          }),
+          redirect: 'follow'
+        });
+        const upJson = upRes && upRes.ok ? await upRes.json().catch(() => null) : null;
+        if (!upJson || !upJson.success || !upJson.docId) return false;
+
+        const pointer = {
+          chunkedDocId: upJson.docId,
+          version: vaultObj.version || 1,
+          activeBatchId: vaultObj.activeBatchId || '',
+          updatedAt: vaultObj.updatedAt || new Date().toISOString()
+        };
+        const ptrRes = await fetch(RECEIVING_CLOUD_API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            branch: RECEIVING_CLOUD_VAULT_KEY,
+            schedule: pointer,
+            updatedBy
+          }),
+          redirect: 'follow'
+        });
+        return Boolean(ptrRes && ptrRes.ok);
+      }
+
+      const res = await fetch(RECEIVING_CLOUD_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          branch: RECEIVING_CLOUD_VAULT_KEY,
+          schedule: vaultObj,
+          updatedBy
+        }),
+        redirect: 'follow'
+      });
+      return Boolean(res && res.ok);
+    } catch (err) {
+      console.warn('[PMG SSJ Receiving] Cloud vault write failed:', err?.message || err);
+      return false;
+    }
+  }
+
+  async function syncWithCloud(options = {}) {
+    const pushChanges = Boolean(options.push);
+    if (_syncInFlight) {
+      if (pushChanges) _pushQueued = true;
+      return _syncInFlight;
+    }
+
+    _lastSyncStatus.state = 'syncing';
+    notifyListeners();
+
+    _syncInFlight = (async () => {
+      try {
+        const local = loadLocalVault();
+        const remote = await readReceivingCloudVault();
+        let merged = local;
+        if (remote) {
+          merged = mergeReceivingVaults(local, remote);
+          saveLocalVault(merged);
+        }
+
+        const pendingOps = loadPendingOpsQueue();
+        const shouldWrite = pushChanges || pendingOps.length > 0 || (!remote && Object.keys(merged.batches || {}).length > 0);
+        if (shouldWrite) {
+          const ok = await writeReceivingCloudVault(merged);
+          if (ok) {
+            savePendingOpsQueue([]);
+            _lastSyncStatus = {
+              state: 'synced',
+              pendingOps: 0,
+              lastSyncedAt: new Date().toISOString(),
+              error: ''
+            };
+          } else {
+            _lastSyncStatus = {
+              state: 'offline_queued',
+              pendingOps: Math.max(1, loadPendingOpsQueue().length),
+              lastSyncedAt: _lastSyncStatus.lastSyncedAt,
+              error: 'Cloud unreachable — saved on phone & queued for auto-retry'
+            };
+          }
+        } else {
+          _lastSyncStatus = {
+            state: remote ? 'synced' : 'local',
+            pendingOps: pendingOps.length,
+            lastSyncedAt: new Date().toISOString(),
+            error: ''
+          };
+        }
+
+        // If running inside PMG Management Hub where js/expiry.js is loaded, auto-reconcile Stock Expiry!
+        if (typeof window !== 'undefined' && typeof window.reconcileReceivingWithLocalExpiry === 'function') {
+          try {
+            await window.reconcileReceivingWithLocalExpiry(merged);
+          } catch (recErr) {
+            console.warn('[PMG SSJ Receiving] Local expiry reconciliation notice:', recErr);
+          }
+        }
+
+        return merged;
+      } finally {
+        _syncInFlight = null;
+        notifyListeners();
+        if (_pushQueued) {
+          _pushQueued = false;
+          syncWithCloud({ push: true }).catch(() => {});
+        }
+      }
+    })();
+
+    return _syncInFlight;
+  }
+
+  // ─── DIRECT PHONE → GOOGLE SHEETS STOCK EXPIRY SYNC (IDEMPOTENT DELTA & EXPIRY EDIT) ───
+  // Calculates exact target quantity that SHOULD be in Stock Expiry for this invoice line:
+  // • Before physical check ('PENDING' or 'PARTIAL'): holds invoicedQty (since items were added upon PDF upload per SOP).
+  // • Once marked 'TALLIED': physicalQty (= invoicedQty).
+  // • Once marked 'NOT_TALLY': physicalQty (e.g. billed 3, received 2 -> target = 2, delta = -1; received 0 -> target = 0, delta = -3).
+  function getTargetExpiryQuantityForLine(line) {
+    if (!line) return 0;
+    const expDisp = normalizeExpiryDisplay(line.expiryDate);
+    if (!expDisp) return 0;
+    if (line.status === 'NOT_TALLY' || line.status === 'TALLIED') {
+      const pQty = Number(line.physicalQty);
+      return Number.isFinite(pQty) ? Math.max(0, pQty) : Math.max(0, Number(line.invoicedQty) || 0);
+    }
+    return Math.max(0, Number(line.invoicedQty) || 0);
+  }
+
+  async function syncLineExpiryAdjustmentToCloudAndHub(line, checkerName) {
+    if (!line) return { adjusted: false };
+
+    const targetExp = normalizeExpiryDisplay(line.expiryDate);
+    const targetBatch = normalizeBatch(line.batchNumber) || 'N/A';
+    const targetQty = getTargetExpiryQuantityForLine(line);
+
+    const prevExp = normalizeExpiryDisplay(line.appliedExpiryDate);
+    const prevBatch = normalizeBatch(line.appliedExpiryBatch) || 'N/A';
+    const prevQty = Number.isFinite(Number(line.appliedExpiryQty)) ? Number(line.appliedExpiryQty) : 0;
+
+    const sameBatchAndExp = (canonicalExpiryIso(targetExp) === canonicalExpiryIso(prevExp)) && (targetBatch === prevBatch);
+    if (sameBatchAndExp && targetQty === prevQty) {
+      return { adjusted: false, delta: 0 };
+    }
+
+    // 1. If running inside PMG Hub where js/expiry.js is active, apply directly via Hub's local + Sheets helper!
+    if (typeof window !== 'undefined' && typeof window.applyReceivingAdjustmentToLocalAndSheets === 'function') {
+      const res = await window.applyReceivingAdjustmentToLocalAndSheets({
+        branch: 'Kota Sentosa',
+        itemCode: line.itemCode,
+        itemDescription: line.itemDescription,
+        invoiceNo: line.invoiceNo,
+        sourceFile: line.sourceFile || `SSJ ${line.invoiceNo}`,
+        prevBatch: prevExp ? prevBatch : '',
+        prevExpiryDate: prevExp,
+        prevQty: prevExp ? prevQty : 0,
+        newBatch: targetExp ? targetBatch : '',
+        newExpiryDate: targetExp,
+        newQty: targetExp ? targetQty : 0,
+        rowIdHint: line.appliedExpiryRowId || '',
+        updatedBy: checkerName || 'Receiving Checker'
+      });
+      if (res && res.applied) {
+        line.appliedExpiryQty = targetExp ? targetQty : 0;
+        line.appliedExpiryBatch = targetExp ? targetBatch : '';
+        line.appliedExpiryDate = targetExp || '';
+        if (res.rowId) line.appliedExpiryRowId = String(res.rowId);
+        line.appliedExpiryRevision = Number(line.appliedExpiryRevision || 0) + 1;
+        return { adjusted: true, via: 'hub', ...res };
+      }
+    }
+
+    // 2. Running on Teammate's Personal Phone (/receiving/): update live Stock Expiry Google Sheet directly!
+    if (!RECEIVING_EXPIRY_SHEET_API_URL || typeof fetch !== 'function') {
+      return { adjusted: false, deferredToHub: true };
+    }
+
+    try {
+      const getRes = await fetch(`${RECEIVING_EXPIRY_SHEET_API_URL}?action=getExpiry&branch=all&_t=${Date.now()}`);
+      const getData = getRes && getRes.ok ? await getRes.json().catch(() => null) : null;
+      const sheetItems = (getData && getData.success && Array.isArray(getData.items)) ? getData.items : null;
+      if (!sheetItems) {
+        return { adjusted: false, deferredToHub: true };
+      }
+
+      const matchSheetRow = (code, desc, bth, expDisp) => {
+        const cNorm = normalizeCode(code);
+        const bNorm = normalizeBatch(bth);
+        const eIso = canonicalExpiryIso(expDisp);
+        if (!eIso) return null;
+        return sheetItems.find(it => {
+          if (!it) return false;
+          const br = String(it.branch || 'Kota Sentosa').toUpperCase();
+          if (!br.includes('SENTOSA') && !br.includes('KS01')) return false;
+          const itExpIso = canonicalExpiryIso(it.expiryDate);
+          if (itExpIso !== eIso) return false;
+          const itBatch = normalizeBatch(it.batchNumber);
+          if (bNorm && itBatch && bNorm !== itBatch) return false;
+          const itCode = normalizeCode(it.itemCode);
+          if (cNorm && itCode) return cNorm === itCode;
+          return String(it.itemDescription || '').trim().toUpperCase() === String(desc || '').trim().toUpperCase();
+        }) || null;
+      };
+
+      const nowIso = new Date().toISOString();
+
+      if (sameBatchAndExp && targetExp) {
+        const delta = targetQty - prevQty;
+        const row = matchSheetRow(line.itemCode, line.itemDescription, targetBatch, targetExp);
+        if (row && /^\d+$/.test(String(row.rowId || '').trim())) {
+          const newSheetQty = Math.max(0, (Number(row.quantity) || 0) + delta);
+          const isCleared = newSheetQty <= 0;
+          await fetch(RECEIVING_EXPIRY_SHEET_API_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: isCleared ? 'mark_cleared' : 'update_qty',
+              subAction: isCleared ? 'mark_cleared' : 'update_qty',
+              rowId: parseInt(String(row.rowId).trim(), 10),
+              branch: 'Kota Sentosa',
+              itemCode: line.itemCode || '',
+              itemDescription: line.itemDescription || '',
+              batchNumber: targetBatch,
+              quantity: newSheetQty,
+              status: isCleared ? 'DONE' : 'Active',
+              expiryDate: targetExp,
+              lastUpdated: nowIso,
+              updatedBy: checkerName || 'Phone Receiving',
+              skipDistribution: true
+            }),
+            redirect: 'follow'
+          });
+          line.appliedExpiryQty = targetQty;
+          line.appliedExpiryBatch = targetBatch;
+          line.appliedExpiryDate = targetExp;
+          line.appliedExpiryRowId = String(row.rowId);
+          line.appliedExpiryRevision = Number(line.appliedExpiryRevision || 0) + 1;
+          return { adjusted: true, via: 'phone_sheet', delta, newSheetQty };
+        }
+      } else {
+        // Batch or Expiry Date was changed/added on phone!
+        // Step A: Subtract prevQty from old batch row if prevExp existed
+        if (prevExp && prevQty > 0) {
+          const oldRow = matchSheetRow(line.itemCode, line.itemDescription, prevBatch, prevExp);
+          if (oldRow && /^\d+$/.test(String(oldRow.rowId || '').trim())) {
+            const reducedQty = Math.max(0, (Number(oldRow.quantity) || 0) - prevQty);
+            const oldCleared = reducedQty <= 0;
+            await fetch(RECEIVING_EXPIRY_SHEET_API_URL, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: oldCleared ? 'mark_cleared' : 'update_qty',
+                subAction: oldCleared ? 'mark_cleared' : 'update_qty',
+                rowId: parseInt(String(oldRow.rowId).trim(), 10),
+                branch: 'Kota Sentosa',
+                itemCode: line.itemCode || '',
+                itemDescription: line.itemDescription || '',
+                batchNumber: prevBatch,
+                quantity: reducedQty,
+                status: oldCleared ? 'DONE' : 'Active',
+                expiryDate: prevExp,
+                lastUpdated: nowIso,
+                updatedBy: checkerName || 'Phone Receiving',
+                skipDistribution: true
+              }),
+              redirect: 'follow'
+            });
+          }
+        }
+        // Step B: Add targetQty to new batch/expiry row (update existing or batch_insert new!)
+        if (targetExp && targetQty > 0) {
+          const existingNewRow = matchSheetRow(line.itemCode, line.itemDescription, targetBatch, targetExp);
+          if (existingNewRow && /^\d+$/.test(String(existingNewRow.rowId || '').trim())) {
+            const combinedQty = Math.max(0, (Number(existingNewRow.quantity) || 0) + targetQty);
+            await fetch(RECEIVING_EXPIRY_SHEET_API_URL, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: 'update_qty',
+                subAction: 'update_qty',
+                rowId: parseInt(String(existingNewRow.rowId).trim(), 10),
+                branch: 'Kota Sentosa',
+                itemCode: line.itemCode || '',
+                itemDescription: line.itemDescription || '',
+                batchNumber: targetBatch,
+                quantity: combinedQty,
+                status: 'Active',
+                expiryDate: targetExp,
+                lastUpdated: nowIso,
+                updatedBy: checkerName || 'Phone Receiving',
+                skipDistribution: true
+              }),
+              redirect: 'follow'
+            });
+            line.appliedExpiryRowId = String(existingNewRow.rowId);
+          } else {
+            await fetch(RECEIVING_EXPIRY_SHEET_API_URL, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: 'batch_insert',
+                subAction: 'batch_insert',
+                items: [{
+                  rowId: `ssj_phone_${Date.now()}`,
+                  branch: 'Kota Sentosa',
+                  batchNumber: targetBatch,
+                  itemCode: line.itemCode || 'N/A',
+                  itemDescription: line.itemDescription || 'Item',
+                  expiryDate: targetExp,
+                  quantity: targetQty,
+                  sourceFile: line.sourceFile || `SSJ ${line.invoiceNo}`,
+                  status: 'Active',
+                  lastUpdated: nowIso,
+                  updatedBy: checkerName || 'Phone Receiving'
+                }]
+              }),
+              redirect: 'follow'
+            });
+          }
+        }
+        line.appliedExpiryQty = targetExp ? targetQty : 0;
+        line.appliedExpiryBatch = targetExp ? targetBatch : '';
+        line.appliedExpiryDate = targetExp || '';
+        line.appliedExpiryRevision = Number(line.appliedExpiryRevision || 0) + 1;
+        return { adjusted: true, via: 'phone_sheet_rebatch' };
+      }
+    } catch (err) {
+      console.warn('[PMG SSJ Receiving] Phone sheet expiry sync deferred to Hub:', err?.message || err);
+    }
+
+    return { adjusted: false, deferredToHub: true };
+  }
+
+  // ─── INGESTION FROM SINGLE-PASS INVOICE UPLOAD (js/expiry.js BRIDGE) ──────────
+  async function ingestFromExpiryUpload(invoicePayloads, options = {}) {
+    if (!Array.isArray(invoicePayloads) || invoicePayloads.length === 0) {
+      return { ingestedInvoices: 0, ingestedLines: 0 };
+    }
+
+    const vault = loadLocalVault();
+    const batchId = options.batchId || vault.activeBatchId || getWeekBatchId(new Date());
+    const nowIso = new Date().toISOString();
+    const uploader = options.uploadedBy || getReceivingSession()?.displayName || 'Pharmacist';
+
+    if (!vault.batches[batchId]) {
+      vault.batches[batchId] = {
+        batchId,
+        title: options.batchTitle || `SSJ Shipment · ${formatWeekBatchTitle(batchId)}`,
+        branch: options.branch || 'Kota Sentosa',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        createdBy: uploader,
+        invoices: {},
+        items: []
+      };
+    }
+
+    const batch = vault.batches[batchId];
+    const existingById = new Map((batch.items || []).map(it => [it.lineId, it]));
+    let addedLines = 0;
+    let addedInvoices = 0;
+
+    invoicePayloads.forEach((inv, invIdx) => {
+      if (!inv || !Array.isArray(inv.items) || inv.items.length === 0) return;
+      const cleanInvNo = String(inv.invoiceNo || inv.docNumber || `INV-${invIdx + 1}`).trim().toUpperCase();
+      const vendorName = String(inv.vendor || 'SSJ Pharma Sdn Bhd').trim();
+
+      if (!batch.invoices[cleanInvNo]) addedInvoices++;
+      batch.invoices[cleanInvNo] = {
+        invoiceNo: cleanInvNo,
+        vendor: vendorName,
+        invoiceDate: inv.invoiceDate || '',
+        amount: inv.amount || '',
+        sourceFile: inv.sourceFile || '',
+        uploadedAt: nowIso,
+        uploadedBy: uploader,
+        lineCount: inv.items.length
+      };
+
+      inv.items.forEach((rawIt, idx) => {
+        const qty = Number(rawIt.invoicedQty !== undefined ? rawIt.invoicedQty : rawIt.quantity);
+        if (!Number.isFinite(qty) || qty <= 0) return; // Skip 0-qty KIV rows
+
+        const code = normalizeCode(rawIt.itemCode);
+        const lineNo = rawIt.lineNo || rawIt.invoiceLineNo || (idx + 1);
+        const expDisp = normalizeExpiryDisplay(rawIt.expiryDate);
+        const bth = normalizeBatch(rawIt.batchNumber);
+        const splitSuffix = rawIt.splitBatch ? `_${bth || idx}` : '';
+        const lineId = `SSJ_${cleanInvNo}_L${lineNo}_${code || idx}${splitSuffix}`.replace(/[^A-Z0-9_-]/gi, '_');
+
+        const hasExp = Boolean(expDisp);
+        const appliedQty = hasExp
+          ? (rawIt.appliedExpiryQty !== undefined ? Number(rawIt.appliedExpiryQty) : qty)
+          : 0;
+
+        if (existingById.has(lineId)) {
+          // Re-uploading same invoice updates metadata without wiping any teammate physical counts already done!
+          const cur = existingById.get(lineId);
+          cur.uom = normalizeUom(rawIt.uom || cur.uom);
+          cur.itemDescription = rawIt.itemDescription || cur.itemDescription;
+          cur.invoicedQty = qty;
+          if (!cur.expiryUpdatedBy && expDisp) {
+            cur.batchNumber = bth;
+            cur.expiryDate = expDisp;
+            cur.hasExpiry = true;
+          }
+          if (cur.appliedExpiryQty === undefined) {
+            cur.appliedExpiryQty = appliedQty;
+            cur.appliedExpiryBatch = hasExp ? (bth || 'N/A') : '';
+            cur.appliedExpiryDate = expDisp;
+          }
+          if (rawIt.expiryRowId) cur.appliedExpiryRowId = String(rawIt.expiryRowId);
+        } else {
+          const newLine = {
+            lineId,
+            invoiceNo: cleanInvNo,
+            vendor: vendorName,
+            invoiceDate: inv.invoiceDate || '',
+            sourceFile: inv.sourceFile || '',
+            lineNo,
+            itemCode: code || 'N/A',
+            uom: normalizeUom(rawIt.uom),
+            itemDescription: String(rawIt.itemDescription || 'Item').trim(),
+            invoicedQty: qty,
+            invoiceBatchNumber: bth,
+            invoiceExpiryDate: expDisp,
+            batchNumber: bth,
+            expiryDate: expDisp,
+            hasExpiry: hasExp,
+            appliedExpiryQty: appliedQty,
+            appliedExpiryBatch: hasExp ? (bth || 'N/A') : '',
+            appliedExpiryDate: expDisp,
+            appliedExpiryRowId: rawIt.expiryRowId ? String(rawIt.expiryRowId) : '',
+            appliedExpiryRevision: hasExp ? 1 : 0,
+            status: 'PENDING', // 'PENDING' | 'PARTIAL' | 'TALLIED' | 'NOT_TALLY'
+            countMode: 'NONE',
+            physicalQty: null,
+            boxCounts: [],
+            checkedBySummary: '',
+            lastCheckedBy: '',
+            lastCheckedByEmpId: '',
+            lastCheckedAt: '',
+            complainReason: '',
+            customRemark: '',
+            updatedAt: nowIso
+          };
+          batch.items.push(newLine);
+          existingById.set(lineId, newLine);
+          addedLines++;
+        }
+      });
+    });
+
+    batch.updatedAt = nowIso;
+    vault.activeBatchId = batchId;
+    vault.updatedAt = nowIso;
+    saveLocalVault(vault);
+    enqueuePendingOp({ type: 'ingest', batchId, count: addedLines });
+
+    if (!options.skipCloudSync) {
+      await syncWithCloud({ push: true });
+    }
+
+    return { batchId, ingestedInvoices: addedInvoices || invoicePayloads.length, ingestedLines: addedLines };
+  }
+
+  // ─── TEAMMATE FLOOR ACTIONS (TALLY / MULTI-BOX ADD / NOT TALLY / EXPIRY EDIT) ──
+  function requireCheckerIdentity(overrideChecker) {
+    if (overrideChecker && overrideChecker.displayName) return overrideChecker;
+    const sess = getReceivingSession();
+    if (sess && sess.displayName) return sess;
+    return { username: 'staff', displayName: 'Kota Sentosa Staff', empId: '', role: 'Staff' };
+  }
+
+  function findLineInVault(vault, batchId, lineId) {
+    const bId = batchId || vault.activeBatchId;
+    const batch = vault.batches?.[bId];
+    if (!batch || !Array.isArray(batch.items)) return { batch: null, line: null };
+    const line = batch.items.find(it => it && it.lineId === lineId) || null;
+    return { batch, line };
+  }
+
+  async function markItemTallied(lineId, options = {}) {
+    const vault = loadLocalVault();
+    const checker = requireCheckerIdentity(options.checker);
+    const { batch, line } = findLineInVault(vault, options.batchId, lineId);
+    if (!batch || !line) return { success: false, message: 'SKU line not found.' };
+
+    const nowIso = new Date().toISOString();
+    line.countMode = 'DIRECT_TALLY';
+    line.directDecisionAt = nowIso;
+    line.status = 'TALLIED';
+    line.physicalQty = Number(line.invoicedQty) || 0;
+    line.complainReason = '';
+    line.customRemark = '';
+    line.lastCheckedBy = checker.displayName;
+    line.lastCheckedByEmpId = checker.empId || '';
+    line.lastCheckedAt = nowIso;
+    line.updatedAt = nowIso;
+    recomputeLineFromBoxCountsAndAction(line);
+    if (!line.checkedBySummary) line.checkedBySummary = checker.displayName;
+
+    batch.updatedAt = nowIso;
+    vault.updatedAt = nowIso;
+
+    await syncLineExpiryAdjustmentToCloudAndHub(line, checker.displayName);
+    saveLocalVault(vault);
+    enqueuePendingOp({ type: 'tally', lineId, by: checker.displayName });
+    if (!options.skipCloudSync) {
+      syncWithCloud({ push: true }).catch(() => {});
+    }
+    return { success: true, line };
+  }
+
+  async function addBoxQuantity(lineId, addedQtyInput, options = {}) {
+    const addQty = Number(addedQtyInput);
+    if (!Number.isFinite(addQty) || addQty <= 0) {
+      return { success: false, message: 'Please enter a box quantity greater than 0.' };
+    }
+
+    const vault = loadLocalVault();
+    const checker = requireCheckerIdentity(options.checker);
+    const { batch, line } = findLineInVault(vault, options.batchId, lineId);
+    if (!batch || !line) return { success: false, message: 'SKU line not found.' };
+
+    const nowIso = new Date().toISOString();
+    if (!Array.isArray(line.boxCounts)) line.boxCounts = [];
+    const boxEntry = {
+      id: `bx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      qty: addQty,
+      boxLabel: String(options.boxLabel || `Box #${line.boxCounts.filter(b => !b.deleted).length + 1}`).trim(),
+      checkerName: checker.displayName,
+      checkerEmpId: checker.empId || '',
+      timestamp: nowIso
+    };
+    line.boxCounts.push(boxEntry);
+    line.countMode = 'BOX_ACCUM';
+    line.updatedAt = nowIso;
+    recomputeLineFromBoxCountsAndAction(line);
+
+    // If multi-box accumulation exceeds invoicedQty, flag as NOT_TALLY (EXTRA SUPPLIED) so teammate/manager sees over-shipment
+    if (Number(line.physicalQty) > Number(line.invoicedQty)) {
+      line.status = 'NOT_TALLY';
+      line.countMode = 'DIRECT_DISCREPANCY';
+      line.directDecisionAt = nowIso;
+      line.complainReason = 'EXTRA SUPPLIED';
+    }
+
+    batch.updatedAt = nowIso;
+    vault.updatedAt = nowIso;
+
+    if (line.status === 'TALLIED' || line.status === 'NOT_TALLY') {
+      await syncLineExpiryAdjustmentToCloudAndHub(line, checker.displayName);
+    }
+
+    saveLocalVault(vault);
+    enqueuePendingOp({ type: 'add_box', lineId, qty: addQty, by: checker.displayName });
+    if (!options.skipCloudSync) {
+      syncWithCloud({ push: true }).catch(() => {});
+    }
+    return { success: true, line, boxEntry };
+  }
+
+  async function removeBoxEntry(lineId, boxEntryId, options = {}) {
+    const vault = loadLocalVault();
+    const checker = requireCheckerIdentity(options.checker);
+    const { batch, line } = findLineInVault(vault, options.batchId, lineId);
+    if (!batch || !line) return { success: false };
+
+    const nowIso = new Date().toISOString();
+    if (Array.isArray(line.boxCounts)) {
+      const target = line.boxCounts.find(b => b && b.id === boxEntryId);
+      if (target) {
+        target.deleted = true;
+        target.timestamp = nowIso;
+      }
+    }
+    line.countMode = 'BOX_ACCUM';
+    line.updatedAt = nowIso;
+    recomputeLineFromBoxCountsAndAction(line);
+
+    batch.updatedAt = nowIso;
+    vault.updatedAt = nowIso;
+    saveLocalVault(vault);
+    enqueuePendingOp({ type: 'remove_box', lineId, boxEntryId, by: checker.displayName });
+    if (!options.skipCloudSync) {
+      syncWithCloud({ push: true }).catch(() => {});
+    }
+    return { success: true, line };
+  }
+
+  async function markItemNotTally(lineId, physicalQtyInput, options = {}) {
+    const physQty = Number(physicalQtyInput);
+    if (!Number.isFinite(physQty) || physQty < 0) {
+      return { success: false, message: 'Please enter a valid physical quantity (0 or more).' };
+    }
+
+    const vault = loadLocalVault();
+    const checker = requireCheckerIdentity(options.checker);
+    const { batch, line } = findLineInVault(vault, options.batchId, lineId);
+    if (!batch || !line) return { success: false, message: 'SKU line not found.' };
+
+    // If physicalQty actually equals invoicedQty, treat as Tallied!
+    if (physQty === Number(line.invoicedQty) && !options.forceDiscrepancy) {
+      return markItemTallied(lineId, options);
+    }
+
+    const nowIso = new Date().toISOString();
+    line.countMode = 'DIRECT_DISCREPANCY';
+    line.directDecisionAt = nowIso;
+    line.status = 'NOT_TALLY';
+    line.physicalQty = physQty;
+    line.complainReason = defaultComplainReason(line.invoicedQty, physQty, options.complainReason);
+    line.customRemark = options.customRemark !== undefined ? String(options.customRemark).trim() : '';
+    line.lastCheckedBy = checker.displayName;
+    line.lastCheckedByEmpId = checker.empId || '';
+    line.lastCheckedAt = nowIso;
+    line.updatedAt = nowIso;
+    recomputeLineFromBoxCountsAndAction(line);
+    if (!line.checkedBySummary) line.checkedBySummary = checker.displayName;
+
+    batch.updatedAt = nowIso;
+    vault.updatedAt = nowIso;
+
+    // Automatically adjust Stock Expiry Tracker quantity to match verified physical received stock!
+    await syncLineExpiryAdjustmentToCloudAndHub(line, checker.displayName);
+
+    saveLocalVault(vault);
+    enqueuePendingOp({ type: 'not_tally', lineId, physicalQty: physQty, by: checker.displayName });
+    if (!options.skipCloudSync) {
+      syncWithCloud({ push: true }).catch(() => {});
+    }
+    return { success: true, line };
+  }
+
+  async function finalizeAllRemainingPartialsAsDiscrepancy(options = {}) {
+    const vault = loadLocalVault();
+    const bId = options.batchId || vault.activeBatchId;
+    const batch = vault.batches?.[bId];
+    if (!batch || !Array.isArray(batch.items)) return { finalizedCount: 0 };
+
+    const partials = batch.items.filter(it => it && it.status === 'PARTIAL');
+    let count = 0;
+    for (const it of partials) {
+      const pQty = Number.isFinite(Number(it.physicalQty)) ? Number(it.physicalQty) : 0;
+      await markItemNotTally(it.lineId, pQty, { ...options, batchId: bId, skipCloudSync: true });
+      count++;
+    }
+    if (count > 0 && !options.skipCloudSync) {
+      await syncWithCloud({ push: true });
+    }
+    return { finalizedCount: count };
+  }
+
+  async function resetItemCheck(lineId, options = {}) {
+    const vault = loadLocalVault();
+    const checker = requireCheckerIdentity(options.checker);
+    const { batch, line } = findLineInVault(vault, options.batchId, lineId);
+    if (!batch || !line) return { success: false };
+
+    const nowIso = new Date().toISOString();
+    if (Array.isArray(line.boxCounts)) {
+      line.boxCounts.forEach(b => { b.deleted = true; b.timestamp = nowIso; });
+    }
+    line.countMode = 'RESET';
+    line.directDecisionAt = nowIso;
+    line.status = 'PENDING';
+    line.physicalQty = null;
+    line.complainReason = '';
+    line.customRemark = '';
+    line.checkedBySummary = '';
+    line.lastCheckedBy = '';
+    line.lastCheckedAt = '';
+    line.updatedAt = nowIso;
+
+    batch.updatedAt = nowIso;
+    vault.updatedAt = nowIso;
+
+    await syncLineExpiryAdjustmentToCloudAndHub(line, checker.displayName);
+    saveLocalVault(vault);
+    enqueuePendingOp({ type: 'reset', lineId, by: checker.displayName });
+    if (!options.skipCloudSync) {
+      syncWithCloud({ push: true }).catch(() => {});
+    }
+    return { success: true, line };
+  }
+
+  async function updateItemPhysicalBatchAndExpiry(lineId, newBatchInput, newExpiryInput, options = {}) {
+    const vault = loadLocalVault();
+    const checker = requireCheckerIdentity(options.checker);
+    const { batch, line } = findLineInVault(vault, options.batchId, lineId);
+    if (!batch || !line) return { success: false, message: 'SKU line not found.' };
+
+    const rawExpStr = String(newExpiryInput || '').trim();
+    const normExp = rawExpStr ? normalizeExpiryDisplay(rawExpStr) : '';
+    if (rawExpStr && !normExp) {
+      return { success: false, message: 'Invalid expiry date format. Please use DD/MM/YYYY or MM/YYYY.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    line.batchNumber = normalizeBatch(newBatchInput);
+    line.expiryDate = normExp;
+    line.hasExpiry = Boolean(normExp);
+    line.expiryUpdatedAt = nowIso;
+    line.expiryUpdatedBy = checker.displayName;
+    line.updatedAt = nowIso;
+
+    batch.updatedAt = nowIso;
+    vault.updatedAt = nowIso;
+
+    // Immediately push updated Batch & Expiry Date to Stock Expiry Google Sheet / PMG Hub!
+    await syncLineExpiryAdjustmentToCloudAndHub(line, checker.displayName);
+
+    saveLocalVault(vault);
+    enqueuePendingOp({ type: 'edit_expiry', lineId, expiryDate: normExp, batchNumber: line.batchNumber, by: checker.displayName });
+    if (!options.skipCloudSync) {
+      syncWithCloud({ push: true }).catch(() => {});
+    }
+    return { success: true, line };
+  }
+
+  // ─── ANALYTICS & WHO-CHECKED-WHAT REPORT SUMMARIES ────────────────────────────
+  function getActiveBatch(batchId) {
+    const vault = loadLocalVault();
+    const id = batchId || vault.activeBatchId;
+    return (id && vault.batches?.[id]) ? vault.batches[id] : null;
+  }
+
+  function getBatchStats(batchId) {
+    const batch = getActiveBatch(batchId);
+    if (!batch || !Array.isArray(batch.items)) {
+      return {
+        batchId: '',
+        title: 'No Active SSJ Shipment',
+        invoiceCount: 0,
+        totalLines: 0,
+        pending: 0,
+        partial: 0,
+        tallied: 0,
+        notTally: 0,
+        progressPct: 0,
+        checkerLeaderboard: [],
+        discrepancyItems: []
+      };
+    }
+
+    let pending = 0;
+    let partial = 0;
+    let tallied = 0;
+    let notTally = 0;
+    const checkerCounts = new Map();
+    const discrepancyItems = [];
+
+    batch.items.forEach(it => {
+      if (!it) return;
+      if (it.status === 'TALLIED') tallied++;
+      else if (it.status === 'PARTIAL') partial++;
+      else if (it.status === 'NOT_TALLY') {
+        notTally++;
+        discrepancyItems.push(it);
+      } else {
+        pending++;
+      }
+
+      const attributed = new Set();
+      if (Array.isArray(it.boxCounts)) {
+        it.boxCounts.filter(b => b && !b.deleted && b.checkerName).forEach(b => attributed.add(b.checkerName));
+      }
+      if (it.lastCheckedBy) attributed.add(it.lastCheckedBy);
+      attributed.forEach(name => {
+        checkerCounts.set(name, (checkerCounts.get(name) || 0) + 1);
+      });
+    });
+
+    const totalLines = batch.items.length;
+    const completedLines = tallied + notTally;
+    const progressPct = totalLines > 0 ? Math.round((completedLines / totalLines) * 100) : 0;
+    const checkerLeaderboard = Array.from(checkerCounts.entries())
+      .map(([name, skuCount]) => ({ name, skuCount }))
+      .sort((a, b) => b.skuCount - a.skuCount);
+
+    return {
+      batchId: batch.batchId,
+      title: batch.title,
+      invoiceCount: Object.keys(batch.invoices || {}).length,
+      invoices: Object.values(batch.invoices || {}),
+      totalLines,
+      pending,
+      partial,
+      tallied,
+      notTally,
+      progressPct,
+      checkerLeaderboard,
+      discrepancyItems
+    };
+  }
+
+  // ─── COMPLAINANT HEADER PREFERENCES ───────────────────────────────────────────
+  function getComplainantHeaderPrefs() {
+    try {
+      const raw = localStorage.getItem(RECEIVING_COMPLAINANT_PREFS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return { ...DEFAULT_COMPLAINANT_HEADER, ...parsed };
+        }
+      }
+    } catch (_) {}
+    return { ...DEFAULT_COMPLAINANT_HEADER };
+  }
+
+  function saveComplainantHeaderPrefs(prefs) {
+    const merged = { ...getComplainantHeaderPrefs(), ...(prefs || {}) };
+    try {
+      localStorage.setItem(RECEIVING_COMPLAINANT_PREFS_KEY, JSON.stringify(merged));
+    } catch (_) {}
+    return merged;
+  }
+
+  // ─── OFFICIAL HQ EXCEL GENERATOR: `STOCK PROBLEM - DD.MM.YYYY.xlsx` ───────────
+  // Verified cell-by-cell against `/home/antigravity/STOCK_PROBLEM_-_03.12.2026.xlsx`
+  async function buildHqStockProblemWorkbook(options = {}) {
+    const ExcelLib = (typeof ExcelJS !== 'undefined')
+      ? ExcelJS
+      : (typeof window !== 'undefined' && window.ExcelJS ? window.ExcelJS : null);
+    if (!ExcelLib) {
+      throw new Error('ExcelJS engine is not loaded.');
+    }
+
+    const batch = options.batch || getActiveBatch(options.batchId);
+    const allItems = (batch && Array.isArray(batch.items)) ? batch.items : [];
+    const includePartials = options.includePartials !== false;
+
+    const discrepancyList = Array.isArray(options.discrepancyItems)
+      ? options.discrepancyItems
+      : allItems.filter(it => it && (it.status === 'NOT_TALLY' || (includePartials && it.status === 'PARTIAL')));
+
+    const headerInfo = {
+      ...getComplainantHeaderPrefs(),
+      ...(options.header || {})
+    };
+
+    const reportDate = (options.reportDate && typeof options.reportDate.getTime === 'function' && !isNaN(options.reportDate.getTime()))
+      ? new Date(options.reportDate.getTime())
+      : new Date();
+
+    const wb = new ExcelLib.Workbook();
+    const ws = wb.addWorksheet('Sheet1');
+
+    // Exact 16-column widths A..P from STOCK_PROBLEM_-_03.12.2026.xlsx
+    const colWidths = [
+      9.14, 9.14, 9.57, 9.14, 9.14, 10.57, 10.57, 9.14,
+      9.14, 11.14, 10.0, 9.14, 9.14, 3.57, 20.57, 39.0
+    ];
+    ws.columns = colWidths.map(w => ({ width: w }));
+
+    const thinBorder = {
+      top: { style: 'thin', color: { argb: 'FF000000' } },
+      left: { style: 'thin', color: { argb: 'FF000000' } },
+      bottom: { style: 'thin', color: { argb: 'FF000000' } },
+      right: { style: 'thin', color: { argb: 'FF000000' } }
+    };
+
+    // Header Block Rows 1..6
+    const topHeaderRows = [
+      ['NAME OF PHARMACY :', headerInfo.pharmacyName || DEFAULT_COMPLAINANT_HEADER.pharmacyName],
+      ['FULL NAME OF COMPLAINANT :', String(headerInfo.complainantName || DEFAULT_COMPLAINANT_HEADER.complainantName).toUpperCase()],
+      ['POSITION :', String(headerInfo.position || DEFAULT_COMPLAINANT_HEADER.position).toUpperCase()],
+      ['TEL CONTACT :', String(headerInfo.telContact || DEFAULT_COMPLAINANT_HEADER.telContact)],
+      ['ADDRESS OF PHARMACY :', headerInfo.address || DEFAULT_COMPLAINANT_HEADER.address],
+      ['EMAIL OF COMPLAINANT :', headerInfo.email || DEFAULT_COMPLAINANT_HEADER.email]
+    ];
+
+    topHeaderRows.forEach(([label, val], idx) => {
+      const rNum = idx + 1;
+      const row = ws.getRow(rNum);
+      if (rNum === 5) row.height = 30;
+      ws.mergeCells(`A${rNum}:C${rNum}`);
+      ws.mergeCells(`D${rNum}:J${rNum}`);
+
+      const lblCell = ws.getCell(`A${rNum}`);
+      lblCell.value = label;
+      lblCell.font = { name: 'Calibri', size: 11, bold: true };
+      lblCell.alignment = { horizontal: 'left', vertical: 'middle' };
+
+      const valCell = ws.getCell(`D${rNum}`);
+      valCell.value = val;
+      if (rNum === 6) {
+        valCell.font = { name: 'Calibri', size: 11, underline: true, color: { argb: 'FF0000FF' } };
+      } else {
+        valCell.font = { name: 'Calibri', size: 11 };
+      }
+      valCell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: rNum === 5 };
+
+      for (let c = 1; c <= 10; c++) {
+        ws.getCell(rNum, c).border = thinBorder;
+      }
+    });
+
+    // Helper to apply HQ's exact 9 logical column merges across A..P for table rows >= 8
+    const applyHqRowMergesAndBorders = (rNum) => {
+      ws.mergeCells(`B${rNum}:C${rNum}`);
+      ws.mergeCells(`D${rNum}:E${rNum}`);
+      ws.mergeCells(`H${rNum}:K${rNum}`);
+      ws.mergeCells(`L${rNum}:N${rNum}`);
+      for (let c = 1; c <= 16; c++) {
+        ws.getCell(rNum, c).border = thinBorder;
+      }
+    };
+
+    // Row 8: Table Header
+    applyHqRowMergesAndBorders(8);
+    const headerDefs = [
+      ['A8', 'NO.'],
+      ['B8', 'DATE OF COMPLAIN'],
+      ['D8', 'INVOICE NO.'],
+      ['F8', 'ITEM CODE'],
+      ['G8', 'UOM'],
+      ['H8', 'PRODUCT DESCRIPTION'],
+      ['L8', 'REASON OF COMPLAIN'],
+      ['O8', 'QUANTITY IN INVOICE'],
+      ['P8', 'REMARK']
+    ];
+    headerDefs.forEach(([ref, text]) => {
+      const cell = ws.getCell(ref);
+      cell.value = text;
+      cell.font = { name: 'Calibri', size: 11, bold: true };
+      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    });
+
+    // Row 9: Official HQ Shaded EXAMPLE Row (Theme Accent 1 + 40% tint = #95B3D7)
+    applyHqRowMergesAndBorders(9);
+    const exampleFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF95B3D7' } };
+    for (let c = 1; c <= 16; c++) {
+      const cell = ws.getCell(9, c);
+      cell.fill = exampleFill;
+      cell.font = { name: 'Calibri', size: 11 };
+      cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    }
+    ws.getCell('A9').value = 'EXAMPLE:';
+    ws.getCell('B9').value = new Date(Date.UTC(2025, 1, 25));
+    ws.getCell('B9').numFmt = 'mm/dd/yyyy';
+    ws.getCell('D9').value = '123456 (EXAMPLE)';
+    ws.getCell('F9').value = 101684;
+    ws.getCell('G9').value = 'BOX';
+    ws.getCell('H9').value = 'DICLORAN TAB';
+    ws.getCell('L9').value = 'kurang supply';
+    ws.getCell('O9').value = 4;
+    ws.getCell('P9').value = 'bill 4 box, received 2 box';
+
+    // Rows 10+: Discrepancy Entries + Padded Blank Bordered Rows through at least Row 30
+    const totalTableEndRow = Math.max(30, 9 + discrepancyList.length);
+    const complainDateUtc = new Date(Date.UTC(
+      reportDate.getFullYear(),
+      reportDate.getMonth(),
+      reportDate.getDate()
+    ));
+
+    for (let rNum = 10; rNum <= totalTableEndRow; rNum++) {
+      const idx = rNum - 10;
+      const row = ws.getRow(rNum);
+      row.height = 29;
+      applyHqRowMergesAndBorders(rNum);
+
+      for (let c = 1; c <= 16; c++) {
+        const cell = ws.getCell(rNum, c);
+        cell.font = { name: 'Calibri', size: 11 };
+        cell.alignment = {
+          horizontal: (c >= 8 && c <= 11) ? 'left' : 'center',
+          vertical: 'middle',
+          wrapText: true
+        };
+      }
+
+      if (idx < discrepancyList.length) {
+        const it = discrepancyList[idx];
+        const physQty = Number.isFinite(Number(it.physicalQty)) ? Number(it.physicalQty) : 0;
+        const invQty = Number(it.invoicedQty) || 0;
+        const reason = defaultComplainReason(invQty, physQty, it.complainReason);
+        const qtyInInvText = formatHqQuantityInInvoice(invQty, it.uom);
+        const remarkText = formatHqDiscrepancyRemark(invQty, physQty, it.uom, it.customRemark);
+
+        ws.getCell(`A${rNum}`).value = idx + 1;
+        ws.getCell(`B${rNum}`).value = complainDateUtc;
+        ws.getCell(`B${rNum}`).numFmt = 'dd/mm/yyyy';
+
+        const invNumParsed = /^\d+$/.test(String(it.invoiceNo || '').trim())
+          ? parseInt(String(it.invoiceNo).trim(), 10)
+          : String(it.invoiceNo || '');
+        ws.getCell(`D${rNum}`).value = invNumParsed;
+
+        const codeParsed = /^\d+$/.test(String(it.itemCode || '').trim())
+          ? parseInt(String(it.itemCode).trim(), 10)
+          : String(it.itemCode || '');
+        ws.getCell(`F${rNum}`).value = codeParsed;
+        ws.getCell(`G${rNum}`).value = normalizeUom(it.uom);
+        ws.getCell(`H${rNum}`).value = String(it.itemDescription || '').toUpperCase();
+        ws.getCell(`L${rNum}`).value = reason;
+        ws.getCell(`O${rNum}`).value = qtyInInvText;
+        ws.getCell(`P${rNum}`).value = remarkText;
+      }
+    }
+
+    const dd = String(reportDate.getDate()).padStart(2, '0');
+    const mm = String(reportDate.getMonth() + 1).padStart(2, '0');
+    const yyyy = reportDate.getFullYear();
+    const fileName = `STOCK PROBLEM - ${dd}.${mm}.${yyyy}.xlsx`;
+
+    return { workbook: wb, fileName, discrepancyCount: discrepancyList.length };
+  }
+
+  function triggerBlobDownload(buffer, fileName, mimeType) {
+    const blob = new Blob([buffer], {
+      type: mimeType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+
+  async function exportHqStockProblemExcel(options = {}) {
+    const { workbook, fileName, discrepancyCount } = await buildHqStockProblemWorkbook(options);
+    const buffer = await workbook.xlsx.writeBuffer();
+    triggerBlobDownload(buffer, fileName);
+    return { fileName, discrepancyCount };
+  }
+
+  // ─── INTERNAL CHECKER ACCOUNTABILITY EXCEL EXPORT (WHO CHECKED EVERY SKU) ─────
+  async function exportCheckerAuditExcel(options = {}) {
+    const ExcelLib = (typeof ExcelJS !== 'undefined')
+      ? ExcelJS
+      : (typeof window !== 'undefined' && window.ExcelJS ? window.ExcelJS : null);
+    if (!ExcelLib) throw new Error('ExcelJS engine is not loaded.');
+
+    const batch = options.batch || getActiveBatch(options.batchId);
+    if (!batch || !Array.isArray(batch.items) || batch.items.length === 0) {
+      throw new Error('No SSJ stock receiving items available to export.');
+    }
+
+    const wb = new ExcelLib.Workbook();
+    const ws = wb.addWorksheet('Checker Audit Log');
+    ws.columns = [
+      { header: 'Invoice No.', key: 'invoiceNo', width: 14 },
+      { header: 'Line #', key: 'lineNo', width: 8 },
+      { header: 'Item Code', key: 'itemCode', width: 12 },
+      { header: 'UOM', key: 'uom', width: 11 },
+      { header: 'Product Description', key: 'desc', width: 42 },
+      { header: 'Batch No.', key: 'batch', width: 14 },
+      { header: 'Expiry Date', key: 'expiry', width: 14 },
+      { header: 'Invoiced Qty', key: 'invQty', width: 13 },
+      { header: 'Physical Qty', key: 'physQty', width: 13 },
+      { header: 'Variance', key: 'variance', width: 11 },
+      { header: 'Status', key: 'status', width: 14 },
+      { header: 'Checked By (Teammate)', key: 'checkedBy', width: 26 },
+      { header: 'Box-by-Box Breakdown', key: 'boxes', width: 32 },
+      { header: 'Last Checked At', key: 'checkedAt', width: 20 },
+      { header: 'HQ Remark', key: 'remark', width: 36 }
+    ];
+
+    ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
+
+    batch.items.forEach(it => {
+      const phys = it.physicalQty !== null && it.physicalQty !== undefined ? Number(it.physicalQty) : '';
+      const inv = Number(it.invoicedQty) || 0;
+      const variance = phys === '' ? '' : (phys - inv);
+      const boxBreakdown = (it.boxCounts || [])
+        .filter(b => b && !b.deleted)
+        .map(b => `${b.boxLabel || 'Box'}: +${b.qty} (${b.checkerName})`)
+        .join(' | ');
+
+      ws.addRow({
+        invoiceNo: it.invoiceNo,
+        lineNo: it.lineNo,
+        itemCode: it.itemCode,
+        uom: it.uom,
+        desc: it.itemDescription,
+        batch: it.batchNumber || 'N/A',
+        expiry: it.expiryDate || 'No Expiry',
+        invQty: inv,
+        physQty: phys,
+        variance,
+        status: it.status,
+        checkedBy: it.checkedBySummary || it.lastCheckedBy || 'Unchecked',
+        boxes: boxBreakdown || '—',
+        checkedAt: it.lastCheckedAt ? new Date(it.lastCheckedAt).toLocaleString('en-MY') : '—',
+        remark: it.status === 'NOT_TALLY' || it.status === 'PARTIAL'
+          ? formatHqDiscrepancyRemark(inv, Number(phys) || 0, it.uom, it.customRemark)
+          : ''
+      });
+    });
+
+    const d = new Date();
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const yyyy = d.getFullYear();
+    const fileName = `SSJ_CHECKER_AUDIT_KS01_${dd}.${mm}.${yyyy}.xlsx`;
+    const buffer = await wb.xlsx.writeBuffer();
+    triggerBlobDownload(buffer, fileName);
+    return { fileName, rowCount: batch.items.length };
+  }
+
+  // ─── PRINTABLE HQ DISCREPANCY PDF VIEW ────────────────────────────────────────
+  function openPrintableHqStockProblemReport(options = {}) {
+    const batch = options.batch || getActiveBatch(options.batchId);
+    const allItems = (batch && Array.isArray(batch.items)) ? batch.items : [];
+    const discrepancyList = allItems.filter(it => it && (it.status === 'NOT_TALLY' || it.status === 'PARTIAL'));
+    const hdr = { ...getComplainantHeaderPrefs(), ...(options.header || {}) };
+    const d = new Date();
+    const dateDisp = `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+
+    const rowsHtml = discrepancyList.map((it, i) => {
+      const phys = Number.isFinite(Number(it.physicalQty)) ? Number(it.physicalQty) : 0;
+      const inv = Number(it.invoicedQty) || 0;
+      return `
+        <tr>
+          <td style="text-align:center">${i + 1}</td>
+          <td style="text-align:center">${escHtml(dateDisp)}</td>
+          <td style="text-align:center">${escHtml(it.invoiceNo)}</td>
+          <td style="text-align:center">${escHtml(it.itemCode)}</td>
+          <td style="text-align:center">${escHtml(normalizeUom(it.uom))}</td>
+          <td>${escHtml(String(it.itemDescription || '').toUpperCase())}</td>
+          <td style="text-align:center">${escHtml(defaultComplainReason(inv, phys, it.complainReason))}</td>
+          <td style="text-align:center">${escHtml(formatHqQuantityInInvoice(inv, it.uom))}</td>
+          <td>${escHtml(formatHqDiscrepancyRemark(inv, phys, it.uom, it.customRemark))}</td>
+        </tr>
+      `;
+    }).join('');
+
+    const win = window.open('', '_blank');
+    if (!win) return;
+    win.document.write(`<!DOCTYPE html><html><head><title>STOCK PROBLEM - ${escHtml(dateDisp)}</title>
+      <style>
+        body { font-family: Calibri, Arial, sans-serif; padding: 20px; color: #000; }
+        table { border-collapse: collapse; width: 100%; font-size: 12px; }
+        th, td { border: 1px solid #000; padding: 6px 8px; }
+        .hdr-table { width: 68%; margin-bottom: 16px; }
+        .hdr-table td:first-child { font-weight: bold; width: 210px; }
+        .hdr-table td:last-child { text-align: center; }
+        .ex-row td { background: #95B3D7; text-align: center; }
+        @media print { .no-print { display: none; } }
+      </style></head><body>
+      <div class="no-print" style="margin-bottom:14px;">
+        <button onclick="window.print()" style="padding:8px 16px;font-weight:bold;background:#1e3a8a;color:#fff;border:none;border-radius:6px;cursor:pointer;">Print / Save as PDF</button>
+      </div>
+      <table class="hdr-table">
+        <tr><td>NAME OF PHARMACY :</td><td>${escHtml(hdr.pharmacyName)}</td></tr>
+        <tr><td>FULL NAME OF COMPLAINANT :</td><td>${escHtml(String(hdr.complainantName).toUpperCase())}</td></tr>
+        <tr><td>POSITION :</td><td>${escHtml(String(hdr.position).toUpperCase())}</td></tr>
+        <tr><td>TEL CONTACT :</td><td>${escHtml(hdr.telContact)}</td></tr>
+        <tr><td>ADDRESS OF PHARMACY :</td><td>${escHtml(hdr.address)}</td></tr>
+        <tr><td>EMAIL OF COMPLAINANT :</td><td style="color:blue;text-decoration:underline;">${escHtml(hdr.email)}</td></tr>
+      </table>
+      <table>
+        <thead>
+          <tr>
+            <th>NO.</th><th>DATE OF COMPLAIN</th><th>INVOICE NO.</th><th>ITEM CODE</th>
+            <th>UOM</th><th>PRODUCT DESCRIPTION</th><th>REASON OF COMPLAIN</th>
+            <th>QUANTITY IN INVOICE</th><th>REMARK</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="ex-row">
+            <td>EXAMPLE:</td><td>25/02/2025</td><td>123456 (EXAMPLE)</td><td>101684</td>
+            <td>BOX</td><td>DICLORAN TAB</td><td>kurang supply</td><td>4</td><td>bill 4 box, received 2 box</td>
+          </tr>
+          ${rowsHtml || '<tr><td colspan="9" style="text-align:center;padding:16px;">No stock discrepancies recorded.</td></tr>'}
+        </tbody>
+      </table>
+      </body></html>`);
+    win.document.close();
+  }
+
+  // ─── MANAGER HUB UI WIDGET (EMBEDDED INSIDE PMG HUB STOCK EXPIRY TAB) ─────────
+  function getStandaloneReceivingUrl() {
+    if (typeof window === 'undefined' || !window.location) return './receiving/';
+    const base = window.location.href.split('?')[0].split('#')[0].replace(/\/index\.html$/i, '').replace(/\/+$/, '');
+    return `${base}/receiving/`;
+  }
+
+  function renderHubSummaryBanner() {
+    const bar = document.getElementById('ssjReceivingHubBar');
+    if (!bar) return;
+
+    const stats = getBatchStats();
+    const recUrl = getStandaloneReceivingUrl();
+
+    if (!stats.batchId || stats.totalLines === 0) {
+      bar.innerHTML = `
+        <div class="bg-gradient-to-r from-indigo-950 via-blue-950 to-slate-900 text-white rounded-xl p-4 mb-5 border border-indigo-700/60 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div class="flex items-start gap-3">
+            <div class="w-10 h-10 rounded-xl bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center text-indigo-300 shrink-0 mt-0.5">
+              <i class="fa-solid fa-boxes-packing text-lg"></i>
+            </div>
+            <div>
+              <div class="flex items-center gap-2 flex-wrap">
+                <h3 class="text-sm font-extrabold text-white">SSJ Weekly Invoice Stock Receiving &amp; Phone Tally Checker</h3>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-500/20 text-teal-200 border border-teal-400/40">Zero Double-Work Bridge</span>
+              </div>
+              <p class="text-xs text-blue-200/90 mt-0.5 leading-relaxed">
+                Drop your 8–10 pre-ready SSJ Invoice PDFs below once — they auto-file to OneDrive, add expiries here, and publish all SKUs to your teammates' phone checker (<code class="text-amber-300">/receiving/</code>).
+              </p>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 flex-wrap shrink-0">
+            <button type="button" onclick="window.pmgSsjReceiving.syncAndRefreshHub(true)" class="px-3 py-2 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-lg border border-white/20 transition flex items-center gap-1.5 cursor-pointer">
+              <i class="fa-solid fa-cloud-arrow-down text-sky-300"></i> Pull Phone Updates
+            </button>
+            <button type="button" onclick="window.pmgSsjReceiving.copyReceivingLinkForTeammates()" class="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg shadow transition flex items-center gap-1.5 cursor-pointer">
+              <i class="fa-brands fa-whatsapp"></i> Copy Phone Link
+            </button>
+            <a href="${escHtml(recUrl)}" target="_blank" rel="noopener" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-lg shadow transition flex items-center gap-1.5">
+              <i class="fa-solid fa-mobile-screen-button"></i> Open /receiving/
+            </a>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const checkerChips = stats.checkerLeaderboard.length
+      ? stats.checkerLeaderboard.map(c => `<span class="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-[11px] font-bold text-teal-200"><i class="fa-solid fa-user-check mr-1 text-teal-300"></i>${escHtml(c.name)}: ${c.skuCount}</span>`).join('')
+      : '<span class="text-[11px] text-blue-300 italic">Waiting for teammates to start checking cartons on their phones…</span>';
+
+    bar.innerHTML = `
+      <div class="bg-gradient-to-r from-indigo-950 via-blue-950 to-slate-900 text-white rounded-xl p-4 mb-5 border border-indigo-700/60 shadow-sm space-y-3">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div class="space-y-1">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-indigo-500/30 text-indigo-200 border border-indigo-400/40">
+                <i class="fa-solid fa-boxes-packing"></i> ${escHtml(stats.title)}
+              </span>
+              <span class="text-xs font-bold text-teal-300 bg-teal-500/15 border border-teal-400/30 px-2.5 py-0.5 rounded-full">
+                ${stats.invoiceCount} SSJ Invoice${stats.invoiceCount === 1 ? '' : 's'} · ${stats.totalLines} SKUs
+              </span>
+              <span class="text-xs font-mono font-extrabold ${stats.progressPct === 100 ? 'text-emerald-300' : 'text-amber-300'}">
+                ${stats.progressPct}% Checked
+              </span>
+            </div>
+            <div class="flex items-center gap-2 flex-wrap pt-0.5">
+              <span class="text-[11px] text-blue-200 font-semibold">Checkers:</span>
+              ${checkerChips}
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2 flex-wrap">
+            <div class="bg-black/30 px-3 py-1.5 rounded-lg border border-white/10 flex items-center gap-3 text-xs">
+              <div><span class="text-slate-400 text-[10px] block">Tallied ✓</span><span class="font-extrabold text-emerald-300">${stats.tallied}</span></div>
+              <div class="h-5 w-px bg-white/15"></div>
+              <div><span class="text-slate-400 text-[10px] block">Multi-Box</span><span class="font-extrabold text-amber-300">${stats.partial}</span></div>
+              <div class="h-5 w-px bg-white/15"></div>
+              <div><span class="text-slate-400 text-[10px] block">Not Tally</span><span class="font-extrabold ${stats.notTally > 0 ? 'text-rose-400' : 'text-slate-300'}">${stats.notTally}</span></div>
+              <div class="h-5 w-px bg-white/15"></div>
+              <div><span class="text-slate-400 text-[10px] block">Pending</span><span class="font-extrabold text-white">${stats.pending}</span></div>
+            </div>
+
+            <button type="button" onclick="window.pmgSsjReceiving.syncAndRefreshHub(true)" class="px-3 py-2 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-lg border border-white/20 transition flex items-center gap-1.5 cursor-pointer" title="Pull latest taps & expiry updates from teammates' phones">
+              <i class="fa-solid fa-arrows-rotate text-sky-300"></i> Sync Phones
+            </button>
+            <button type="button" onclick="window.pmgSsjReceiving.openHubReportModal()" class="px-3 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold rounded-lg shadow transition flex items-center gap-1.5 cursor-pointer">
+              <i class="fa-solid fa-clipboard-user"></i> Checker Report (${stats.notTally} Issue${stats.notTally === 1 ? '' : 's'})
+            </button>
+            <button type="button" onclick="window.pmgSsjReceiving.exportHqStockProblemExcel()" class="px-3 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold rounded-lg shadow transition flex items-center gap-1.5 cursor-pointer" title="Download official HQ STOCK PROBLEM - DD.MM.YYYY.xlsx">
+              <i class="fa-solid fa-file-excel"></i> HQ STOCK PROBLEM (.xlsx)
+            </button>
+            <button type="button" onclick="window.pmgSsjReceiving.copyReceivingLinkForTeammates()" class="px-2.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg shadow transition flex items-center gap-1 cursor-pointer" title="Copy /receiving/ phone link for WhatsApp group">
+              <i class="fa-brands fa-whatsapp"></i> Link
+            </button>
+            <a href="${escHtml(recUrl)}" target="_blank" rel="noopener" class="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-lg shadow transition flex items-center gap-1.5">
+              <i class="fa-solid fa-arrow-up-right-from-square text-[11px]"></i> /receiving/
+            </a>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  async function syncAndRefreshHub(showToastMsg) {
+    await syncWithCloud({ push: false });
+    renderHubSummaryBanner();
+    const modal = document.getElementById('ssjReceivingHubReportModal');
+    if (modal && !modal.classList.contains('hidden')) {
+      renderHubReportModalBody();
+    }
+    if (showToastMsg && typeof window.showExpiryToast === 'function') {
+      const st = getBatchStats();
+      window.showExpiryToast(`✅ Synced phone checks! ${st.tallied}/${st.totalLines} tallied · ${st.notTally} discrepancy item(s).`);
+    }
+  }
+
+  function copyReceivingLinkForTeammates() {
+    const url = getStandaloneReceivingUrl();
+    const st = getBatchStats();
+    const msg = `📦 *PMG Kota Sentosa — SSJ Stock Receiving Checker*\n${st.batchId ? `${st.title} (${st.invoiceCount} Invoices · ${st.totalLines} SKUs)\n` : ''}Open on your phone & sign in with your PMG Staff username/password:\n${url}`;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(msg).then(() => {
+        if (typeof window.showExpiryToast === 'function') {
+          window.showExpiryToast('📋 Copied /receiving/ phone link & WhatsApp message!');
+        } else {
+          alert('Copied /receiving/ link to clipboard!');
+        }
+      }).catch(() => prompt('Copy this link for your teammates:', url));
+    } else {
+      prompt('Copy this link for your teammates:', url);
+    }
+  }
+
+  function openHubReportModal() {
+    const modal = document.getElementById('ssjReceivingHubReportModal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    syncWithCloud({ push: false }).then(() => renderHubReportModalBody());
+    renderHubReportModalBody();
+  }
+
+  function closeHubReportModal() {
+    const modal = document.getElementById('ssjReceivingHubReportModal');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function startNewReceivingBatchPrompt() {
+    if (typeof confirm === 'function' && !confirm('Start a fresh SSJ Weekly Stock Receiving Batch for new incoming invoices? (Previous batch stays archived in history)')) {
+      return;
+    }
+    const vault = loadLocalVault();
+    const d = new Date();
+    const baseId = getWeekBatchId(d);
+    const uniqueId = vault.batches[baseId] ? `${baseId}_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}` : baseId;
+    const nowIso = d.toISOString();
+    vault.batches[uniqueId] = {
+      batchId: uniqueId,
+      title: `SSJ Shipment · ${formatWeekBatchTitle(baseId)}`,
+      branch: 'Kota Sentosa',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      createdBy: getReceivingSession()?.displayName || 'Manager',
+      invoices: {},
+      items: []
+    };
+    vault.activeBatchId = uniqueId;
+    vault.updatedAt = nowIso;
+    saveLocalVault(vault);
+    syncWithCloud({ push: true }).catch(() => {});
+    renderHubSummaryBanner();
+    renderHubReportModalBody();
+  }
+
+  function switchActiveBatch(batchId) {
+    const vault = loadLocalVault();
+    if (!batchId || !vault.batches?.[batchId]) return;
+    vault.activeBatchId = batchId;
+    vault.updatedAt = new Date().toISOString();
+    saveLocalVault(vault);
+    renderHubSummaryBanner();
+    renderHubReportModalBody();
+  }
+
+  function renderHubReportModalBody() {
+    const body = document.getElementById('ssjReceivingHubReportBody');
+    if (!body) return;
+
+    const vault = loadLocalVault();
+    const batchIds = Object.keys(vault.batches || {}).sort().reverse();
+    const batch = getActiveBatch();
+    const stats = getBatchStats();
+    const filterStatus = document.getElementById('ssjHubReportFilterStatus')?.value || 'all';
+    const filterChecker = document.getElementById('ssjHubReportFilterChecker')?.value || 'all';
+    const searchQ = (document.getElementById('ssjHubReportSearch')?.value || '').trim().toLowerCase();
+
+    if (!batch || !Array.isArray(batch.items) || batch.items.length === 0) {
+      body.innerHTML = `<div class="text-center py-12 text-slate-400 text-sm">No SSJ invoices loaded in this batch yet. Upload SSJ PDFs in Stock Expiry Tracker to populate.</div>`;
+      return;
+    }
+
+    const batchSelectEl = document.getElementById('ssjHubBatchSelect');
+    if (batchSelectEl) {
+      batchSelectEl.innerHTML = batchIds.map(id => {
+        const b = vault.batches[id];
+        return `<option value="${escHtml(id)}" ${id === batch.batchId ? 'selected' : ''}>${escHtml(b.title || id)} (${(b.items || []).length} SKUs)</option>`;
+      }).join('');
+    }
+
+    const checkerSelectEl = document.getElementById('ssjHubReportFilterChecker');
+    if (checkerSelectEl) {
+      const curVal = checkerSelectEl.value || 'all';
+      checkerSelectEl.innerHTML = `<option value="all">All Checkers (${stats.checkerLeaderboard.length})</option>` +
+        stats.checkerLeaderboard.map(c => `<option value="${escHtml(c.name)}" ${c.name === curVal ? 'selected' : ''}>${escHtml(c.name)} (${c.skuCount} SKUs)</option>`).join('');
+    }
+
+    const filtered = batch.items.filter(it => {
+      if (!it) return false;
+      if (filterStatus === 'discrepancy' && it.status !== 'NOT_TALLY' && it.status !== 'PARTIAL') return false;
+      else if (filterStatus !== 'all' && filterStatus !== 'discrepancy' && it.status !== filterStatus) return false;
+      if (filterChecker !== 'all') {
+        const summary = `${it.checkedBySummary || ''} ${it.lastCheckedBy || ''}`;
+        if (!summary.includes(filterChecker)) return false;
+      }
+      if (searchQ) {
+        const hay = `${it.invoiceNo} ${it.itemCode} ${it.itemDescription} ${it.batchNumber} ${it.checkedBySummary}`.toLowerCase();
+        if (!hay.includes(searchQ)) return false;
+      }
+      return true;
+    });
+
+    body.innerHTML = `
+      <div class="overflow-x-auto border border-slate-200 rounded-xl">
+        <table class="w-full text-left text-xs border-collapse">
+          <thead class="bg-slate-100 text-slate-700 font-bold uppercase border-b border-slate-200">
+            <tr>
+              <th class="p-2.5">Invoice</th>
+              <th class="p-2.5">Code</th>
+              <th class="p-2.5">Product Description</th>
+              <th class="p-2.5">Batch / Expiry</th>
+              <th class="p-2.5 text-center">Invoiced</th>
+              <th class="p-2.5 text-center">Physical</th>
+              <th class="p-2.5 text-center">Status</th>
+              <th class="p-2.5">Checked By (Phone)</th>
+              <th class="p-2.5">HQ Remark</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            ${filtered.map(it => {
+              const badge = it.status === 'TALLIED'
+                ? '<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-extrabold">Tallied ✓</span>'
+                : it.status === 'NOT_TALLY'
+                ? '<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-extrabold">Not Tally ⚠️</span>'
+                : it.status === 'PARTIAL'
+                ? '<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-extrabold">Partial 📦</span>'
+                : '<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 font-bold">Pending</span>';
+              const physDisp = it.physicalQty !== null && it.physicalQty !== undefined ? `${it.physicalQty} ${escHtml(it.uom)}` : '—';
+              const remark = (it.status === 'NOT_TALLY' || it.status === 'PARTIAL')
+                ? formatHqDiscrepancyRemark(it.invoicedQty, Number(it.physicalQty) || 0, it.uom, it.customRemark)
+                : '—';
+              return `
+                <tr class="hover:bg-slate-50 ${it.status === 'NOT_TALLY' ? 'bg-rose-50/40' : ''}">
+                  <td class="p-2.5 font-mono font-bold text-indigo-900">#${escHtml(it.invoiceNo)}</td>
+                  <td class="p-2.5 font-mono font-bold text-slate-700">${escHtml(it.itemCode)}</td>
+                  <td class="p-2.5 font-semibold text-slate-900">${escHtml(it.itemDescription)}</td>
+                  <td class="p-2.5 font-mono text-[11px] text-slate-600">${it.expiryDate ? `${escHtml(it.batchNumber || 'N/A')} · <b class="text-blue-700">${escHtml(it.expiryDate)}</b>` : '<span class="text-slate-400">No Expiry</span>'}</td>
+                  <td class="p-2.5 text-center font-bold">${it.invoicedQty} ${escHtml(it.uom)}</td>
+                  <td class="p-2.5 text-center font-extrabold ${it.status === 'NOT_TALLY' ? 'text-rose-700' : 'text-slate-900'}">${physDisp}</td>
+                  <td class="p-2.5 text-center">${badge}</td>
+                  <td class="p-2.5 text-slate-700 font-semibold">${escHtml(it.checkedBySummary || '—')}${it.lastCheckedAt ? `<div class="text-[10px] text-slate-400 font-normal">${new Date(it.lastCheckedAt).toLocaleString('en-MY')}</div>` : ''}</td>
+                  <td class="p-2.5 font-mono text-[11px] text-rose-800">${escHtml(remark)}</td>
+                </tr>
+              `;
+            }).join('') || '<tr><td colspan="9" class="text-center py-8 text-slate-400">No matching SKU rows.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  // ─── EVENT SUBSCRIPTION & AUTO-POLLING ────────────────────────────────────────
+  function subscribe(fn) {
+    if (typeof fn === 'function') _listeners.add(fn);
+    return () => _listeners.delete(fn);
+  }
+
+  function notifyListeners() {
+    renderHubSummaryBanner();
+    _listeners.forEach(fn => {
+      try { fn(getSyncStatus()); } catch (_) {}
+    });
+  }
+
+  function getSyncStatus() {
+    return { ..._lastSyncStatus, pendingOps: loadPendingOpsQueue().length };
+  }
+
+  function startAutoPolling(intervalMs = 20000) {
+    stopAutoPolling();
+    _pollTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (typeof window !== 'undefined' && window._pmgExpiryOcrInProgress) return;
+      syncWithCloud({ push: loadPendingOpsQueue().length > 0 }).catch(() => {});
+    }, intervalMs);
+  }
+
+  function stopAutoPolling() {
+    if (_pollTimer) {
+      clearInterval(_pollTimer);
+      _pollTimer = null;
+    }
+  }
+
+  // Auto-init inside browser
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', () => {
+      if (loadPendingOpsQueue().length > 0) {
+        syncWithCloud({ push: true }).catch(() => {});
+      }
+    });
+    if (typeof document !== 'undefined') {
+      const boot = () => {
+        loadLocalVault();
+        renderHubSummaryBanner();
+        if (document.getElementById('ssjReceivingHubBar')) {
+          syncWithCloud({ push: false }).then(() => renderHubSummaryBanner()).catch(() => {});
+        }
+      };
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', boot);
+      } else {
+        setTimeout(boot, 50);
+      }
+    }
+  }
+
+  const api = {
+    RECEIVING_CLOUD_VAULT_KEY,
+    RECEIVING_SESSION_KEY,
+    DEFAULT_COMPLAINANT_HEADER,
+    normalizeExpiryDisplay,
+    canonicalExpiryIso,
+    formatHqQuantityInInvoice,
+    formatHqDiscrepancyRemark,
+    defaultComplainReason,
+    getReceivingSession,
+    isManagerReceivingRole,
+    loginReceivingStaff,
+    logoutReceivingStaff,
+    loadLocalVault,
+    saveLocalVault,
+    mergeTwoReceivingLines,
+    mergeReceivingVaults,
+    readReceivingCloudVault,
+    writeReceivingCloudVault,
+    syncWithCloud,
+    ingestFromExpiryUpload,
+    markItemTallied,
+    addBoxQuantity,
+    removeBoxEntry,
+    markItemNotTally,
+    finalizeAllRemainingPartialsAsDiscrepancy,
+    resetItemCheck,
+    updateItemPhysicalBatchAndExpiry,
+    getActiveBatch,
+    getBatchStats,
+    getTargetExpiryQuantityForLine,
+    getComplainantHeaderPrefs,
+    saveComplainantHeaderPrefs,
+    buildHqStockProblemWorkbook,
+    exportHqStockProblemExcel,
+    exportCheckerAuditExcel,
+    openPrintableHqStockProblemReport,
+    renderHubSummaryBanner,
+    syncAndRefreshHub,
+    copyReceivingLinkForTeammates,
+    openHubReportModal,
+    closeHubReportModal,
+    renderHubReportModalBody,
+    startNewReceivingBatchPrompt,
+    switchActiveBatch,
+    subscribe,
+    getSyncStatus,
+    startAutoPolling,
+    stopAutoPolling
+  };
+
+  if (typeof window !== 'undefined') {
+    window.pmgSsjReceiving = api;
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+})();
