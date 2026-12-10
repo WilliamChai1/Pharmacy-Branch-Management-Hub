@@ -274,16 +274,22 @@ function createBrowserSandbox(fetchImpl) {
     assert(!overdueMsgZh.includes('500mg'), 'Overdue Chinese WhatsApp message must not leak dosage');
     assert(!overdueMsgZh.includes('apple cider'), 'Overdue Chinese WhatsApp message must not leak supplement name');
     assert(!overdueMsgZh.includes('保健品'), 'Overdue Chinese WhatsApp message must not mention supplements');
+    assert(!overdueMsgZh.includes('建议复查') && !overdueMsgZh.includes('2026-10-01') && !overdueMsgZh.includes('天内即将用完'), 'Chinese WhatsApp follow-up must NOT display days-left countdown or suggested follow-up date');
+    assert(overdueMsgZh.includes('即将到来') && overdueMsgZh.includes('预约') && overdueMsgZh.includes('良好的临床与健康效果'), 'Chinese WhatsApp follow-up must mention follow-up is around the corner and ask patient to book appointment for good clinical outcome');
 
     sb.ctx.getPatientLanguageByRace = sb.win.getPatientLanguageByRace = () => 'English';
     const overdueMsgEn = sb.win.buildPatientSupplyBookingMessage(overduePatient);
     assert(!overdueMsgEn.includes('Metformin'), 'Overdue English WhatsApp message must not leak medication name');
     assert(!overdueMsgEn.includes('supplement'), 'Overdue English WhatsApp message must not mention supplements');
+    assert(!overdueMsgEn.includes('Recommended Follow-up') && !overdueMsgEn.includes('2026-10-01') && !overdueMsgEn.includes('day(s)'), 'English WhatsApp follow-up must NOT display days-left countdown or suggested follow-up date');
+    assert(overdueMsgEn.includes('follow-up date is around the corner') && overdueMsgEn.includes('make an appointment for a checkup') && overdueMsgEn.includes('good clinical outcome'), 'English WhatsApp follow-up must state follow-up is around the corner and ask to book appointment for checkup & good clinical outcome');
 
     sb.ctx.getPatientLanguageByRace = sb.win.getPatientLanguageByRace = () => 'Malay';
     const overdueMsgMs = sb.win.buildPatientSupplyBookingMessage(overduePatient);
     assert(!overdueMsgMs.includes('Metformin'), 'Overdue Malay WhatsApp message must not leak medication name');
     assert(!overdueMsgMs.includes('suplemen'), 'Overdue Malay WhatsApp message must not mention supplements');
+    assert(!overdueMsgMs.includes('Cadangan Tarikh') && !overdueMsgMs.includes('2026-10-01') && !overdueMsgMs.includes('hari lagi'), 'Malay WhatsApp follow-up must NOT display days-left countdown or suggested follow-up date');
+    assert(overdueMsgMs.includes('semakin hampir') && overdueMsgMs.includes('buat temujanji') && overdueMsgMs.includes('hasil klinikal yang baik'), 'Malay WhatsApp follow-up must state follow-up is around the corner and ask to book appointment for good clinical outcome');
   });
 
   test('Patient appointment reschedule actions in Upcoming/Today queues & customer wrong-time wording', () => {
@@ -1050,7 +1056,8 @@ function createBrowserSandbox(fetchImpl) {
 
     const refillWaMsg = ctx.window.buildPatientSupplyBookingMessage(p1, { isRefill: true, reminderDate: '2026-12-05' });
     assert(refillWaMsg.includes('refill') || refillWaMsg.includes('Refill'), 'Message should mention refill invitation');
-    assert(refillWaMsg.includes('2026-12-05'), 'Message should mention reminder date');
+    assert(!refillWaMsg.includes('2026-12-05') && !refillWaMsg.includes('Recommended Follow-up'), 'Follow-up WhatsApp message must NOT print suggested date (avoids elderly walk-in confusion)');
+    assert(refillWaMsg.includes('follow-up date is around the corner') && refillWaMsg.includes('make an appointment'), 'Follow-up WhatsApp message must tell patient follow-up is around the corner and ask them to make an appointment');
     assert(refillWaMsg.includes('refill=1'), 'Message should contain the refill URL');
 
     // Part C: Interactive Customer Refill Portal Submission
@@ -4348,7 +4355,7 @@ function createBrowserSandbox(fetchImpl) {
     assert(swMatch && parseInt(swMatch[1], 10) >= 79, 'sw.js must be bumped to pmg-hub-cache-v79+');
     assert(!recHtml.includes('id="recBatchSelector"'), 'receiving/index.html MUST NOT render past-shipment dropdown on teammate phones');
     assert(recHtml.includes('id="recCurrentShipmentChip"'), 'receiving/index.html must show fixed Current Shipment chip');
-    assert(mainHtml.includes('v79') && recHtml.includes('v79'), 'Hub and /receiving/ must display v79 version badge');
+    assert(/\bv(79|[8-9]\d|\d{3,})\b/.test(mainHtml) && /\bv(79|[8-9]\d|\d{3,})\b/.test(recHtml), 'Hub and /receiving/ must display v79+ version badge');
 
     // Shared Mock Cloud Backend
     const cloudVaultStore = new Map();

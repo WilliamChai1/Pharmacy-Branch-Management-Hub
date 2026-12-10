@@ -3397,80 +3397,18 @@ function cleanTcaPurposeForWa(purpose, lang = 'English') {
 }
 
 /**
- * Calculates medication supply countdown and generates natural phrasing
- * informing the patient that their supply is running out / due for refill.
- * NOTE: Specific medication names and supplement lists are intentionally omitted
- * to avoid customer confusion or anxiety.
+ * Generates clear, elderly-friendly follow-up reminder phrasing.
+ * NOTE: Medication days-left countdowns, suggested follow-up dates, and specific
+ * medication/supplement names are intentionally omitted so elderly patients do not
+ * mistake a suggested date for a walk-in appointment without booking first.
  */
 function getPatientSupplySummary(patient, lang) {
-  const meds = Array.isArray(patient.medications) ? patient.medications.filter(m => m && m.name) : [];
-
-  if (meds.length > 0) {
-    let minDaysLeft = 999;
-    const now = new Date();
-    const todayZero = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-
-    meds.forEach(m => {
-      let days = null;
-      if (m.nextRefillDate) {
-        const refillTime = new Date(m.nextRefillDate).getTime();
-        days = Math.round((refillTime - todayZero) / 86400000);
-      } else if (m.lastDispensed && m.supplyDays) {
-        const dispTime = new Date(m.lastDispensed).getTime();
-        const dueTime = dispTime + (parseInt(m.supplyDays, 10) || 30) * 86400000;
-        days = Math.round((dueTime - todayZero) / 86400000);
-      }
-      if (days !== null && days < minDaysLeft) {
-        minDaysLeft = days;
-      }
-    });
-
-    if (minDaysLeft <= 0) {
-      if (lang === 'Chinese') {
-        return `根据我们的配药系统记录，您的常规慢病用药周期已到期或药量预计已经用完。为保持健康指标平稳，切勿中断用药，建议您尽快安排复诊与续药。`;
-      } else if (lang === 'Malay') {
-        return `Berdasarkan rekod sistem pengeluaran ubat kami, bekalan ubat rutin anda dijangka telah habis atau sudah tiba tarikh ulangan (refill). Jangan biarkan rawatan anda terputus demi memastikan kesihatan kekal terkawal.`;
-      } else {
-        return `Based on our dispensing records, your regular medication supply is now due for refill or running out. Maintaining consistent medication adherence is vital for your health control, and we recommend arranging your refill soon.`;
-      }
-    } else if (minDaysLeft <= 7) {
-      if (lang === 'Chinese') {
-        return `根据我们的配药系统记录，您的常规慢病用药预计大约在 ${minDaysLeft} 天内即将用完。建议您提前安排预约，以确保按时补足药量与进行指标复查。`;
-      } else if (lang === 'Malay') {
-        return `Berdasarkan semakan sistem kami, bekalan ubat rutin anda dijangka akan habis dalam masa lebih kurang ${minDaysLeft} hari lagi. Anda disarankan membuat tempahan awal sebelum bekalan ubat habis.`;
-      } else {
-        return `According to our records, your regular medication supply is estimated to finish in about ${minDaysLeft} day(s). We recommend booking your refill appointment in advance.`;
-      }
-    } else {
-      if (lang === 'Chinese') {
-        return `根据我们的配药系统记录，您的常规慢病用药即将需要进行定期续药与健康随访。我们随时为您做好药物准备与健康指标复查。`;
-      } else if (lang === 'Malay') {
-        return `Berdasarkan rekod kami, bekalan ubat rutin anda akan tiba masa untuk ulangan bekalan seterusnya bersama sesi semakan kesihatan.`;
-      } else {
-        return `Based on our records, your regular medication supply will soon be due for its next scheduled refill and review.`;
-      }
-    }
-  }
-
-  // Fallback: check recent encounters if any
-  const encs = Array.isArray(patient.encounters) && patient.encounters.length > 0 ? patient.encounters[0] : null;
-  if (encs && (encs.planMedications || encs.planSupplements)) {
-    if (lang === 'Chinese') {
-      return `根据您上次来访的健康随访记录，您的日常慢病用药预计快要用完了。建议您及时回来复查并补充所需用药。`;
-    } else if (lang === 'Malay') {
-      return `Berdasarkan rekod konsultasi anda sebelum ini, bekalan ubat rutin harian anda dijangka akan habis tidak lama lagi. Anda digalakkan datang untuk semakan semula.`;
-    } else {
-      return `Based on your recent consultation records, your regular medication supply should be finishing soon.`;
-    }
-  }
-
-  // General fallback
   if (lang === 'Chinese') {
-    return `温馨提醒您，根据您的用药周期计算，您的日常常规用药应该快用完了。建议您提前预约药剂师进行健康指标复查与用药咨询。`;
+    return `温馨提醒您，您的健康复查时间即将到来。请提前与药剂师预约时间进行健康检查与跟进，以确保达到良好的临床与健康效果。`;
   } else if (lang === 'Malay') {
-    return `Peringatan mesra, berdasarkan kitaran rawatan anda, bekalan ubat rutin harian anda mungkin akan habis tidak lama lagi. Anda dialu-alukan membuat temujanji untuk semakan kesihatan.`;
+    return `Peringatan mesra bahawa tarikh pemeriksaan susulan kesihatan anda semakin hampir. Sila buat temujanji terlebih dahulu untuk pemeriksaan kesihatan bersama ahli farmasi kami bagi memastikan hasil klinikal yang baik.`;
   } else {
-    return `Friendly reminder that based on your supply cycle, your daily routine medication should be finishing soon.`;
+    return `Friendly reminder that your follow-up date is around the corner. Please make an appointment for a checkup with our pharmacist to ensure a good clinical outcome.`;
   }
 }
 
@@ -3526,7 +3464,8 @@ function getPatientSelfRefillUrl(patient, reminderDate, reminderPurpose) {
 
 /**
  * Constructs the complete multilingual WhatsApp booking & refill reminder message.
- * Formatted with clean universal markdown and spacing (no broken symbols).
+ * Omits days-left countdowns and suggested follow-up dates so elderly patients
+ * always make an appointment rather than walking in unannounced on a suggested date.
  */
 function buildPatientSupplyBookingMessage(patient, options = {}) {
   let rawBranch = patient?.branch;
@@ -3565,38 +3504,30 @@ function buildPatientSupplyBookingMessage(patient, options = {}) {
   const supplyText = getPatientSupplySummary(patient, lang);
   const patientName = patient.name || 'Pelanggan';
 
-  const remDate = options.reminderDate || patient.nextTcaDate;
   const remPurpose = options.reminderPurpose || patient.nextTcaPurpose;
   const isRefillReminder = options.isRefill || (options.reminderType === 'med_refill') || (remPurpose && remPurpose.toLowerCase().includes('refill'));
-
-  const cleanPurposeZh = cleanTcaPurposeForWa(remPurpose, 'Chinese');
-  const cleanPurposeMy = cleanTcaPurposeForWa(remPurpose, 'Malay');
-  const cleanPurposeEn = cleanTcaPurposeForWa(remPurpose, 'English');
-
-  const tcaReminderZh = remDate ? `\n\n*建议复查/续药提醒日期：* ${remDate}${cleanPurposeZh ? ' (' + cleanPurposeZh + ')' : ''}` : '';
-  const tcaReminderMy = remDate ? `\n\n*Cadangan Tarikh Temujanji/Ulangan:* ${remDate}${cleanPurposeMy ? ' (' + cleanPurposeMy + ')' : ''}` : '';
-  const tcaReminderEn = remDate ? `\n\n*Recommended Follow-up/Refill Date:* ${remDate}${cleanPurposeEn ? ' (' + cleanPurposeEn + ')' : ''}` : '';
 
   const fy27Footer = buildFy2027GrowthWhatsAppFooter(lang, { includeFreeGlucose: true, includeMedicareApp: true, includeGoogleReview: false });
 
   if (isRefillReminder) {
-    const refillUrl = getPatientSelfRefillUrl(patient, remDate, remPurpose);
+    // Pass empty reminderDate so no raw date appears in the WhatsApp URL or text body
+    const refillUrl = getPatientSelfRefillUrl(patient, '', remPurpose);
     if (lang === 'Chinese') {
-      return `您好 *${patientName}*，这里是 *${branchName}*（${openTime} - ${closeTime}）。\n\n${supplyText}${tcaReminderZh}\n\n为确保您的健康指标控制平稳并避免断药，我们建议您提前安排。\n\n• *请点击下方专属链接，直接告知我们您是否需要续药（可自选续药周期如2周、1个月、2个月或自定义）：*\n${refillUrl}\n\n如需续药，药剂师将提前为您打包备妥药物；若家中药量充足，点击“暂不需要”即可告知我们。${fy27Footer}\n\nPMG 药剂师团队祝您与家人身体健康！`;
+      return `您好 *${patientName}*，这里是 *${branchName}*（${openTime} - ${closeTime}）。\n\n${supplyText}\n\n• *请点击下方专属链接预约您的检查时间，或告知我们您是否需要续药（可自选2周、1个月、2个月或自定义）：*\n${refillUrl}\n\n如需续药，药剂师将提前为您打包备妥药物；若家中药量充足，点击“暂不需要”即可告知我们。请先通过上方链接预约时间后再前来。${fy27Footer}\n\nPMG 药剂师团队祝您与家人身体健康！`;
     } else if (lang === 'Malay') {
-      return `Salam sejahtera *${patientName}*, ini pesanan daripada *${branchName}* (${openTime} - ${closeTime}).\n\n${supplyText}${tcaReminderMy}\n\nBagi memastikan kesihatan anda kekal terkawal tanpa gangguan bekalan ubat, kami mencadangkan anda merancang lebih awal.\n\n• *Sila klik pautan peribadi di bawah untuk maklumkan sama ada anda ingin mengulang ubat (boleh pilih tempoh seperti 2 minggu, 1 bulan, 2 bulan dsb) atau tidak:*\n${refillUrl}\n\nJika anda ingin mengulang ubat, ahli farmasi kami akan membungkus dan menyediakan ubat siap-siap untuk anda ambil; jika bekalan masih mencukupi, anda boleh pilih "Tidak Perlu".${fy27Footer}\n\nPasukan Farmasi PMG sentiasa sedia membantu!`;
+      return `Salam sejahtera *${patientName}*, ini pesanan daripada *${branchName}* (${openTime} - ${closeTime}).\n\n${supplyText}\n\n• *Sila klik pautan peribadi di bawah untuk membuat temujanji pemeriksaan kesihatan, atau maklumkan sama ada anda ingin mengulang ubat (boleh pilih tempoh seperti 2 minggu, 1 bulan, 2 bulan dsb):*\n${refillUrl}\n\nJika anda ingin mengulang ubat, ahli farmasi kami akan membungkus dan menyediakan ubat lebih awal; jika bekalan masih mencukupi, pilih "Tidak Perlu". Sila buat temujanji terlebih dahulu sebelum hadir ke farmasi.${fy27Footer}\n\nPasukan Farmasi PMG sentiasa sedia membantu!`;
     } else {
-      return `Dear *${patientName}*, warm greetings from *${branchName}* (${openTime} - ${closeTime}).\n\n${supplyText}${tcaReminderEn}\n\nTo ensure your health metrics stay in optimal control and prevent any medication disruption, we recommend planning ahead.\n\n• *Please click your personalized link below to select whether you would like to refill (choose 2 weeks, 1 month, 2 months, or custom duration) or not:*\n${refillUrl}\n\nIf you choose to refill, our pharmacist will pack and prepare your medications in advance for quick pickup; if you still have sufficient stock, simply choose "No refill needed".${fy27Footer}\n\nWishing you good health from your PMG Pharmacy team!`;
+      return `Dear *${patientName}*, warm greetings from *${branchName}* (${openTime} - ${closeTime}).\n\n${supplyText}\n\n• *Please click your personalized link below to make an appointment for your checkup, or select whether you would like to refill (choose 2 weeks, 1 month, 2 months, or custom duration):*\n${refillUrl}\n\nIf you choose to refill, our pharmacist will pack and prepare your medications in advance; if you still have sufficient stock, simply choose "No refill needed". Kindly make an appointment before visiting.${fy27Footer}\n\nWishing you good health from your PMG Pharmacy team!`;
     }
   }
 
   const bookingUrl = getPatientSelfBookingUrl(patient);
   if (lang === 'Chinese') {
-    return `您好 *${patientName}*，这里是 *${branchName}*（${openTime} - ${closeTime}）。\n\n${supplyText}${tcaReminderZh}\n\n为确保您的健康指标控制平稳并避免断药，我们建议您提前安排。\n\n• *您可以直接点击下方专属链接，选择适合您的时间到店面诊，或直接申请1个月慢病续药：*\n${bookingUrl}\n\n如果您有任何用药疑问，或需要我们提前备妥药物，欢迎直接回复此 WhatsApp。${fy27Footer}\n\nPMG 药剂师团队祝您与家人身体健康！`;
+    return `您好 *${patientName}*，这里是 *${branchName}*（${openTime} - ${closeTime}）。\n\n${supplyText}\n\n• *请点击下方专属链接预约适合您的到店检查时间（或直接申请1个月慢病续药）：*\n${bookingUrl}\n\n请先通过上方链接预约时段（或直接回复此 WhatsApp 安排预约）后再前来，让我们能专心为您进行健康检查。${fy27Footer}\n\nPMG 药剂师团队祝您与家人身体健康！`;
   } else if (lang === 'Malay') {
-    return `Salam sejahtera *${patientName}*, ini pesanan daripada *${branchName}* (${openTime} - ${closeTime}).\n\n${supplyText}${tcaReminderMy}\n\nBagi memastikan kesihatan anda kekal terkawal tanpa gangguan bekalan ubat, kami mencadangkan anda merancang lebih awal.\n\n• *Sila klik pautan peribadi di bawah untuk memilih masa temujanji atau memohon lanjutan bekalan ubat 1 bulan:*\n${bookingUrl}\n\nSekiranya anda mempunyai sebarang pertanyaan mengenai ubat-ubatan, sila balas mesej ini.${fy27Footer}\n\nPasukan Farmasi PMG sentiasa sedia membantu!`;
+    return `Salam sejahtera *${patientName}*, ini pesanan daripada *${branchName}* (${openTime} - ${closeTime}).\n\n${supplyText}\n\n• *Sila klik pautan peribadi di bawah untuk memilih masa temujanji pemeriksaan kesihatan anda (atau memohon lanjutan bekalan ubat 1 bulan):*\n${bookingUrl}\n\nSila buat temujanji terlebih dahulu melalui pautan di atas (atau balas mesej ini) sebelum hadir ke farmasi.${fy27Footer}\n\nPasukan Farmasi PMG sentiasa sedia membantu!`;
   } else {
-    return `Dear *${patientName}*, warm greetings from *${branchName}* (${openTime} - ${closeTime}).\n\n${supplyText}${tcaReminderEn}\n\nTo ensure your health metrics stay in optimal control and prevent any medication disruption, we recommend planning ahead.\n\n• *You can click your personalized link below to select a convenient appointment time, or request a 1-month refill extension:*\n${bookingUrl}\n\nIf you have any questions or would like us to prepare your medications in advance, feel free to reply directly.${fy27Footer}\n\nWishing you good health from your PMG Pharmacy team!`;
+    return `Dear *${patientName}*, warm greetings from *${branchName}* (${openTime} - ${closeTime}).\n\n${supplyText}\n\n• *Please click your personalized link below to book an appointment time for your checkup (or request a 1-month refill extension):*\n${bookingUrl}\n\nKindly book an appointment first via the link above (or reply directly to this WhatsApp) before visiting.${fy27Footer}\n\nWishing you good health from your PMG Pharmacy team!`;
   }
 }
 
@@ -3768,11 +3699,11 @@ function buildWhatsAppRecallMessage(patient, item) {
   const fy27Footer = buildFy2027GrowthWhatsAppFooter(lang, { includeFreeGlucose: true, includeMedicareApp: true, includeGoogleReview: false });
 
   if (lang === 'Chinese') {
-    return `您好 *${name}*，这里是 *${branchName}*。\n\n我们注意到您的长期慢病药物已到期 / 错过了近期的复查提醒。为确保您的血压、血糖与健康指标平稳控制，建议您尽快回来复查并补充药物。\n\n• *您可以直接点击下方专属链接，选择适合您的时间到店面诊，或直接申请1个月慢病续药：*\n${bookingUrl}${fy27Footer}\n\n我们药剂师团队已准备好为您服务。如有任何疑问，欢迎随时联系我们！祝您身体健康！`;
+    return `您好 *${name}*，这里是 *${branchName}*。\n\n温馨提醒您，您的健康复查时间已到。请提前与药剂师预约时间进行健康检查与跟进，以确保达到良好的临床与健康效果。\n\n• *请点击下方专属链接预约适合您的到店检查时间（或直接申请1个月慢病续药）：*\n${bookingUrl}${fy27Footer}\n\n请先预约时间后再前来，我们药剂师团队已准备好为您服务。祝您身体健康！`;
   } else if (lang === 'Malay') {
-    return `Salam *${name}*, ini peringatan mesra dari *${branchName}*。\n\nKami mendapati bekalan ubat kronik anda telah tamat tempoh / terlepas tarikh temujanji ulangan. Demi mengekalkan kawalan kesihatan yang baik, kami mencadangkan anda memperbaharui bekalan ubat anda secepat mungkin。\n\n• *Sila klik pautan peribadi di bawah untuk memilih masa temujanji atau memohon lanjutan bekalan ubat 1 bulan:*\n${bookingUrl}${fy27Footer}\n\nAhli farmasi kami sedia membantu anda. Terima kasih dan kekal sihat!`;
+    return `Salam *${name}*, ini peringatan mesra dari *${branchName}*.\n\nMasa pemeriksaan susulan kesihatan anda telah tiba. Sila buat temujanji terlebih dahulu untuk pemeriksaan kesihatan bersama ahli farmasi kami bagi memastikan hasil klinikal yang baik.\n\n• *Sila klik pautan peribadi di bawah untuk memilih masa temujanji atau memohon lanjutan bekalan ubat 1 bulan:*\n${bookingUrl}${fy27Footer}\n\nSila buat temujanji terlebih dahulu sebelum hadir. Ahli farmasi kami sedia membantu anda!`;
   } else {
-    return `Hello *${name}*, this is a friendly reminder from *${branchName}*.\n\nWe noticed that your chronic medication supply is overdue or you have missed your follow-up review. Maintaining steady medication compliance is essential for your long-term health control.\n\n• *You may click your personalized link below to select a convenient appointment time, or request a 1-month refill extension:*\n${bookingUrl}${fy27Footer}\n\nOur pharmacy team is ready to assist you. Please let us know if you have any questions!`;
+    return `Hello *${name}*, this is a friendly reminder from *${branchName}*.\n\nYour health follow-up date is due. Please make an appointment for a checkup with our pharmacist to ensure a good clinical outcome.\n\n• *Please click your personalized link below to book a convenient appointment time (or request a 1-month refill extension):*\n${bookingUrl}${fy27Footer}\n\nKindly book an appointment slot before visiting. Our pharmacy team is ready to assist you!`;
   }
 }
 
