@@ -4923,6 +4923,55 @@ function createBrowserSandbox(fetchImpl) {
     assert(recSw.includes("addEventListener('fetch'") && recSw.includes('script.google.com'), 'receiving/sw.js must implement fetch handler while bypassing Google Apps Script cloud sync');
   });
 
+  await testAsync('SSJ Checking History Cross-Shipment Invoice # Search (v84): finds invoices across all OPEN & CLOSED shipments (452510 / #452510 / INV #452510), supports All Shipments view & preserves phone OPEN-only isolation', async () => {
+    const sb = createBrowserSandbox();
+    sb.ctx.fetch = async () => ({ ok: true, status: 200, json: async () => ({ success: true, schedule: null }) });
+    sb.ctx.window.fetch = sb.ctx.fetch;
+    sb.ctx.TextEncoder = TextEncoder;
+    sb.ctx.TextDecoder = TextDecoder;
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'data.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8'), sb.ctx);
+
+    const rec = sb.ctx.window.pmgSsjReceiving;
+    // Create Shipment 1 (CLOSED) with Invoice #452510
+    const s1 = await rec.ingestFromExpiryUpload([{
+      invoiceNo: '452510', vendor: 'SSJ Pharma Sdn Bhd', invoiceDate: '01/12/2026', isSsj: true,
+      items: [
+        { lineNo: 1, itemCode: '145848', uom: 'CTN6', itemDescription: 'NUTRIBRIDGE FLEXSURE GOLD 850GM', invoicedQty: 7, batchNumber: 'FG350', expiryDate: '02/07/2028' },
+        { lineNo: 2, itemCode: '132250', uom: 'CTN6', itemDescription: 'NUTRIBRIDGE NUTRENMAX 850GM', invoicedQty: 2, batchNumber: '26NB001-02', expiryDate: '22/07/2028' }
+      ]
+    }], { nowDate: new Date(2026, 11, 1, 9, 0) });
+    await rec.closeBatchManually(s1.batchId, { reason: 'MANUAL' });
+
+    // Create Shipment 2 (OPEN) with Invoice #453100
+    const s2 = await rec.ingestFromExpiryUpload([{
+      invoiceNo: '453100', vendor: 'SSJ Pharma Sdn Bhd', invoiceDate: '11/12/2026', isSsj: true,
+      items: [
+        { lineNo: 1, itemCode: '101807', uom: 'BOX500', itemDescription: 'PN GLUMET DC 500MG', invoicedQty: 5, batchNumber: 'GL26', expiryDate: '31/08/2028' }
+      ]
+    }], { nowDate: new Date(2026, 11, 11, 10, 0) });
+
+    // Even while manager is currently viewing Shipment 2 (OPEN), typing "452510", "#452510", or "INV #452510" finds CLOSED Invoice #452510!
+    for (const q of ['452510', '#452510', 'INV #452510', 'Invoice 452510']) {
+      const res = rec.searchHubHistoryInvoices(q, { batchId: s2.batchId });
+      assert.strictEqual(res.isCrossShipmentSearch, true, `Query "${q}" must search across ALL shipments`);
+      assert.strictEqual(res.rows.length, 2, `Query "${q}" must return both SKUs from historical Invoice #452510`);
+      assert.strictEqual(res.rows[0]._batchId, s1.batchId, 'Returned rows must preserve source closed batchId');
+      assert.strictEqual(res.rows[0]._shipmentStatus, 'CLOSED', 'Returned rows must tag CLOSED status');
+      assert.strictEqual(res.matchedInvoices.length, 1);
+      assert.strictEqual(res.matchedInvoices[0].invoiceNo, '452510');
+    }
+
+    // Viewing "__ALL__" with blank query returns all 3 SKUs across both shipments
+    const allRes = rec.searchHubHistoryInvoices('', { batchId: '__ALL__' });
+    assert.strictEqual(allRes.rows.length, 3, 'All Shipments view must include both OPEN and CLOSED shipments');
+    assert.strictEqual(allRes.matchedInvoices.length, 2, 'All Shipments view must list both invoices');
+
+    // CRITICAL INVARIANT: Teammate phone search MUST STILL NOT return closed Invoice #452510!
+    assert.strictEqual(rec.searchOpenShipmentItems('452510').length, 0, 'Phone search must remain strictly isolated to OPEN Shipment 2');
+    assert.strictEqual(rec.searchOpenShipmentItems('453100').length, 1, 'Phone search must return OPEN Shipment 2 invoice #453100');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

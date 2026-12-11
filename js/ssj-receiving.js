@@ -2920,15 +2920,136 @@
   // Selecting a batch in Hub Report Modal only switches manager's inspection view (NEVER mutates cloud activeBatchId!)
   function switchActiveBatch(batchId) {
     const vault = loadLocalVault();
+    if (batchId === '__ALL__') {
+      _hubViewingBatchId = '__ALL__';
+      _hubModalActiveTab = 'shipment';
+      renderHubReportModalBody();
+      return;
+    }
     if (!batchId || !vault.batches?.[batchId]) return;
     _hubViewingBatchId = batchId;
     _hubModalActiveTab = 'shipment';
     renderHubReportModalBody();
   }
 
-  function renderHubOpenHqIssuesView() {
-    const issues = getOpenHqIssues({ includeResolved: _hubShowResolvedHqIssues });
+  function clearHubReportSearch() {
+    const input = typeof document !== 'undefined' ? document.getElementById('ssjHubReportSearch') : null;
+    if (input) input.value = '';
+    renderHubReportModalBody();
+  }
+
+  function filterHubByInvoiceNo(invoiceNo) {
+    const input = typeof document !== 'undefined' ? document.getElementById('ssjHubReportSearch') : null;
+    if (input) input.value = String(invoiceNo || '').trim();
+    _hubModalActiveTab = 'shipment';
+    renderHubReportModalBody();
+  }
+
+  /**
+   * Manager-only cross-shipment search across ALL OPEN and CLOSED SSJ receiving history.
+   * Normalizes invoice queries like "#452510", "INV 452510", "INV#452510", or "452510"
+   * so any historical invoice can be located instantly without hunting through shipments.
+   * (Teammate phone search remains strictly isolated to searchOpenShipmentItems()!)
+   */
+  function searchHubHistoryInvoices(query = '', options = {}) {
+    const vault = options.vault || loadLocalVault();
+    const sortedBatches = sortBatchesNewestFirst(vault.batches);
+    const rawQ = String(query || '').trim();
+    // Normalize common invoice prefixes ("INV #452510", "#452510", "Invoice 452510") -> "452510"
+    const normalizedQ = rawQ.replace(/^(?:inv(?:oice)?\s*#?\s*|#\s*)/i, '').trim().toLowerCase();
+    const tokens = normalizedQ ? normalizedQ.split(/\s+/).filter(Boolean) : [];
+    const filterStatus = options.status || 'all';
+    const filterChecker = options.checker || 'all';
+    const requestedBatchId = options.batchId || '';
+
+    // Whenever the manager enters a search query OR chooses "__ALL__", search across ALL shipments (OPEN + CLOSED history)
+    const searchAll = Boolean(normalizedQ) || requestedBatchId === '__ALL__';
+    let targetBatches = [];
+    if (searchAll) {
+      targetBatches = sortedBatches;
+    } else if (requestedBatchId && vault.batches?.[requestedBatchId]) {
+      targetBatches = [vault.batches[requestedBatchId]];
+    } else {
+      const single = resolveHubViewingBatch(vault);
+      if (single) targetBatches = [single];
+    }
+
+    const rows = [];
+    const matchedBatchIds = new Set();
+    const invoiceMap = new Map();
+
+    for (const b of targetBatches) {
+      const bItems = Array.isArray(b?.items) ? b.items : [];
+      for (const it of bItems) {
+        if (!it) continue;
+        if (filterStatus === 'discrepancy' && it.status !== 'NOT_TALLY' && it.status !== 'PARTIAL') continue;
+        if (filterStatus !== 'all' && filterStatus !== 'discrepancy' && it.status !== filterStatus) continue;
+        if (filterChecker !== 'all') {
+          const summary = `${it.checkedBySummary || ''} ${it.lastCheckedBy || ''}`;
+          if (!summary.includes(filterChecker)) continue;
+        }
+        if (tokens.length > 0) {
+          const invClean = String(it.invoiceNo || '').trim().toLowerCase();
+          const hay = `${invClean} #${invClean} inv${invClean} ${it.invoiceDate || ''} ${it.itemCode || ''} ${it.itemDescription || ''} ${it.batchNumber || ''} ${it.checkedBySummary || ''} ${it.lastCheckedBy || ''} ${b.title || ''} ${b.batchId || ''}`.toLowerCase();
+          const allMatch = tokens.every(tok => {
+            const cleanTok = tok.replace(/^#/, '');
+            return hay.includes(tok) || (cleanTok && hay.includes(cleanTok));
+          });
+          if (!allMatch) continue;
+        }
+        matchedBatchIds.add(b.batchId);
+        const invKey = `${b.batchId}::${it.invoiceNo || ''}`;
+        if (!invoiceMap.has(invKey)) {
+          invoiceMap.set(invKey, {
+            batchId: b.batchId,
+            shipmentTitle: b.title || b.batchId,
+            shipmentStatus: b.status || 'OPEN',
+            invoiceNo: it.invoiceNo || '',
+            invoiceDate: it.invoiceDate || '',
+            total: 0,
+            tallied: 0,
+            notTally: 0,
+            pending: 0
+          });
+        }
+        const invStat = invoiceMap.get(invKey);
+        invStat.total++;
+        if (it.status === 'TALLIED') invStat.tallied++;
+        else if (it.status === 'NOT_TALLY' || it.status === 'PARTIAL') invStat.notTally++;
+        else invStat.pending++;
+
+        rows.push({
+          ...it,
+          _batchId: b.batchId,
+          _shipmentTitle: b.title || b.batchId,
+          _shipmentStatus: b.status || 'OPEN',
+          _closedAt: b.closedAt || '',
+          _closeReason: b.closeReason || ''
+        });
+      }
+    }
+
+    return {
+      rows,
+      query: rawQ,
+      normalizedQuery: normalizedQ,
+      isCrossShipmentSearch: searchAll,
+      totalBatchesSearched: targetBatches.length,
+      matchedBatchCount: matchedBatchIds.size,
+      matchedInvoices: Array.from(invoiceMap.values())
+    };
+  }
+
+  function renderHubOpenHqIssuesView(searchQRaw = '') {
+    const allIssues = getOpenHqIssues({ includeResolved: _hubShowResolvedHqIssues });
     const unresolvedCount = getOpenHqIssues({ includeResolved: false }).length;
+    const normQ = String(searchQRaw || '').trim().replace(/^(?:inv(?:oice)?\s*#?\s*|#\s*)/i, '').trim().toLowerCase();
+    const tokens = normQ ? normQ.split(/\s+/).filter(Boolean) : [];
+    const issues = tokens.length === 0 ? allIssues : allIssues.filter(iss => {
+      const invClean = String(iss.invoiceNo || '').trim().toLowerCase();
+      const hay = `${invClean} #${invClean} ${iss.itemCode || ''} ${iss.itemDescription || ''} ${iss.shipmentTitle || ''} ${iss.checkedBySummary || ''} ${iss.remark || ''}`.toLowerCase();
+      return tokens.every(tok => hay.includes(tok) || hay.includes(tok.replace(/^#/, '')));
+    });
 
     return `
       <div class="space-y-3">
@@ -2936,7 +3057,7 @@
           <div>
             <div class="font-extrabold text-rose-950 flex items-center gap-1.5">
               <i class="fa-solid fa-clipboard-check text-rose-600"></i>
-              Open HQ Stock Discrepancy Follow-Ups (${unresolvedCount} Pending HQ Reply / CN)
+              Open HQ Stock Discrepancy Follow-Ups (${unresolvedCount} Pending HQ Reply / CN)${normQ ? ` · Filtered: ${issues.length} match(es)` : ''}
             </div>
             <p class="text-[11px] text-rose-800 mt-0.5">
               These Not-Tally items come from <b>closed past shipments</b>. They NEVER appear in teammates' phone search for new shipments, and stay here until HQ issues a Credit Note or replacement stock.
@@ -2951,7 +3072,7 @@
         ${issues.length === 0 ? `
           <div class="text-center py-12 bg-slate-50 rounded-xl border border-slate-200 text-slate-500 text-xs font-semibold">
             <i class="fa-solid fa-circle-check text-emerald-500 text-2xl mb-2 block"></i>
-            No pending HQ discrepancy follow-ups from closed shipments!
+            ${normQ ? `No HQ discrepancy issues matching "${escHtml(searchQRaw)}".` : 'No pending HQ discrepancy follow-ups from closed shipments!'}
           </div>
         ` : `
           <div class="overflow-x-auto border border-slate-200 rounded-xl">
@@ -3016,26 +3137,43 @@
 
     const vault = loadLocalVault();
     const sortedBatches = sortBatchesNewestFirst(vault.batches);
-    const batch = resolveHubViewingBatch(vault);
+    const isViewingAll = _hubViewingBatchId === '__ALL__';
+    const batch = isViewingAll ? null : resolveHubViewingBatch(vault);
     const stats = batch ? getBatchStats(batch.batchId) : getBatchStats();
     const openHqIssuesCount = getOpenHqIssues().length;
+
+    const totalInvoicesAll = sortedBatches.reduce((sum, b) => {
+      const invs = new Set((b.items || []).map(it => it?.invoiceNo).filter(Boolean));
+      return sum + invs.size;
+    }, 0);
 
     const batchSelectEl = document.getElementById('ssjHubBatchSelect');
     if (batchSelectEl) {
       if (sortedBatches.length === 0) {
         batchSelectEl.innerHTML = `<option value="">No Shipments Yet</option>`;
       } else {
-        batchSelectEl.innerHTML = sortedBatches.map(b => {
+        const allOpt = `<option value="__ALL__" ${isViewingAll ? 'selected' : ''}>🌐 All Shipments &amp; History (${sortedBatches.length} Shipments · ${totalInvoicesAll} Inv)</option>`;
+        batchSelectEl.innerHTML = allOpt + sortedBatches.map(b => {
           const tag = b.status === 'CLOSED' ? '🔒 [CLOSED]' : '🟢 [OPEN — Phones]';
-          return `<option value="${escHtml(b.batchId)}" ${batch && b.batchId === batch.batchId ? 'selected' : ''}>${tag} ${escHtml(b.title || b.batchId)} (${(b.items || []).length} SKUs)</option>`;
+          return `<option value="${escHtml(b.batchId)}" ${!isViewingAll && batch && b.batchId === batch.batchId ? 'selected' : ''}>${tag} ${escHtml(b.title || b.batchId)} (${(b.items || []).length} SKUs)</option>`;
         }).join('');
       }
     }
 
-    const filterControlsWrap = document.getElementById('ssjHubShipmentFilterControls');
-    if (filterControlsWrap) {
-      filterControlsWrap.style.display = _hubModalActiveTab === 'hq_issues' ? 'none' : '';
+    const searchInputEl = document.getElementById('ssjHubReportSearch');
+    const searchQRaw = (searchInputEl?.value || '').trim();
+    const clearSearchBtn = document.getElementById('ssjHubReportSearchClear');
+    if (clearSearchBtn && clearSearchBtn.classList) {
+      if (searchQRaw) clearSearchBtn.classList.remove('hidden');
+      else clearSearchBtn.classList.add('hidden');
     }
+
+    // Keep the search box visible on BOTH tabs; only hide shipment-specific dropdowns on Open HQ Issues tab
+    const filterStatusEl = document.getElementById('ssjHubReportFilterStatus');
+    const filterCheckerEl = document.getElementById('ssjHubReportFilterChecker');
+    if (batchSelectEl) batchSelectEl.style.display = _hubModalActiveTab === 'hq_issues' ? 'none' : '';
+    if (filterStatusEl) filterStatusEl.style.display = _hubModalActiveTab === 'hq_issues' ? 'none' : '';
+    if (filterCheckerEl) filterCheckerEl.style.display = _hubModalActiveTab === 'hq_issues' ? 'none' : '';
 
     const tabsHtml = `
       <div class="flex items-center justify-between gap-2 flex-wrap mb-3 pb-2.5 border-b border-slate-200">
@@ -3047,7 +3185,7 @@
             <i class="fa-solid fa-triangle-exclamation mr-1"></i> Open HQ Issues (${openHqIssuesCount})
           </button>
         </div>
-        ${_hubModalActiveTab === 'shipment' && batch ? (
+        ${_hubModalActiveTab === 'shipment' && batch && !searchQRaw ? (
           batch.status === 'CLOSED' ? `
             <div class="flex items-center gap-2 flex-wrap text-xs">
               <span class="px-2.5 py-1 rounded-lg bg-slate-200 text-slate-800 font-bold">
@@ -3072,46 +3210,85 @@
     `;
 
     if (_hubModalActiveTab === 'hq_issues') {
-      body.innerHTML = tabsHtml + renderHubOpenHqIssuesView();
+      body.innerHTML = tabsHtml + renderHubOpenHqIssuesView(searchQRaw);
       return;
     }
 
-    if (!batch || !Array.isArray(batch.items) || batch.items.length === 0) {
+    if (sortedBatches.length === 0) {
       body.innerHTML = tabsHtml + `<div class="text-center py-12 text-slate-400 text-sm">No SSJ invoices loaded yet. Upload SSJ PDFs in Stock Expiry Tracker to populate.</div>`;
       return;
     }
 
-    const filterStatus = document.getElementById('ssjHubReportFilterStatus')?.value || 'all';
-    const filterChecker = document.getElementById('ssjHubReportFilterChecker')?.value || 'all';
-    const searchQ = (document.getElementById('ssjHubReportSearch')?.value || '').trim().toLowerCase();
+    const filterStatus = filterStatusEl?.value || 'all';
+    const filterChecker = filterCheckerEl?.value || 'all';
 
-    const checkerSelectEl = document.getElementById('ssjHubReportFilterChecker');
-    if (checkerSelectEl) {
-      const curVal = checkerSelectEl.value || 'all';
-      checkerSelectEl.innerHTML = `<option value="all">All Checkers (${stats.checkerLeaderboard.length})</option>` +
-        stats.checkerLeaderboard.map(c => `<option value="${escHtml(c.name)}" ${c.name === curVal ? 'selected' : ''}>${escHtml(c.name)} (${c.skuCount} SKUs)</option>`).join('');
+    // Populate checkers across ALL shipments when viewing All or searching, otherwise current shipment
+    if (filterCheckerEl) {
+      const curVal = filterCheckerEl.value || 'all';
+      const checkerBatches = (isViewingAll || searchQRaw) ? sortedBatches : (batch ? [batch] : []);
+      const checkerCounts = new Map();
+      for (const b of checkerBatches) {
+        for (const it of (b.items || [])) {
+          const names = Array.isArray(it.checkers) && it.checkers.length > 0
+            ? it.checkers.map(c => c.name).filter(Boolean)
+            : (it.lastCheckedBy ? [it.lastCheckedBy] : []);
+          const uniqueForRow = new Set(names);
+          uniqueForRow.forEach(n => checkerCounts.set(n, (checkerCounts.get(n) || 0) + 1));
+        }
+      }
+      const leaderboard = Array.from(checkerCounts.entries())
+        .map(([name, skuCount]) => ({ name, skuCount }))
+        .sort((a, b) => b.skuCount - a.skuCount || a.name.localeCompare(b.name));
+      filterCheckerEl.innerHTML = `<option value="all">All Checkers (${leaderboard.length})</option>` +
+        leaderboard.map(c => `<option value="${escHtml(c.name)}" ${c.name === curVal ? 'selected' : ''}>${escHtml(c.name)} (${c.skuCount} SKUs)</option>`).join('');
     }
 
-    const filtered = batch.items.filter(it => {
-      if (!it) return false;
-      if (filterStatus === 'discrepancy' && it.status !== 'NOT_TALLY' && it.status !== 'PARTIAL') return false;
-      else if (filterStatus !== 'all' && filterStatus !== 'discrepancy' && it.status !== filterStatus) return false;
-      if (filterChecker !== 'all') {
-        const summary = `${it.checkedBySummary || ''} ${it.lastCheckedBy || ''}`;
-        if (!summary.includes(filterChecker)) return false;
-      }
-      if (searchQ) {
-        const hay = `${it.invoiceNo} ${it.itemCode} ${it.itemDescription} ${it.batchNumber} ${it.checkedBySummary}`.toLowerCase();
-        if (!hay.includes(searchQ)) return false;
-      }
-      return true;
+    const searchResult = searchHubHistoryInvoices(searchQRaw, {
+      vault,
+      batchId: isViewingAll ? '__ALL__' : (batch ? batch.batchId : '__ALL__'),
+      status: filterStatus,
+      checker: filterChecker
     });
+    const filtered = searchResult.rows;
+    const showShipmentCol = searchResult.isCrossShipmentSearch;
 
-    body.innerHTML = tabsHtml + `
+    const searchBannerHtml = (searchQRaw || isViewingAll) ? `
+      <div class="mb-3 p-3 rounded-xl bg-indigo-50/90 border border-indigo-200 flex flex-col gap-2 text-xs">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <div class="font-extrabold text-indigo-950 flex items-center gap-1.5">
+            <i class="fa-solid fa-magnifying-glass text-indigo-600"></i>
+            ${searchQRaw
+              ? `Searching ALL ${searchResult.totalBatchesSearched} shipment(s) for "<span class="font-mono text-indigo-700">${escHtml(searchQRaw)}</span>" — Found <b>${filtered.length}</b> SKU(s) across <b>${searchResult.matchedInvoices.length}</b> invoice(s)`
+              : `Viewing ALL ${searchResult.totalBatchesSearched} shipment(s) &amp; history — <b>${filtered.length}</b> SKU(s) across <b>${searchResult.matchedInvoices.length}</b> invoice(s)`
+            }
+          </div>
+          ${searchQRaw ? `
+            <button type="button" onclick="window.pmgSsjReceiving.clearHubReportSearch()" class="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 hover:bg-indigo-100 text-indigo-800 font-bold text-[11px] cursor-pointer">
+              <i class="fa-solid fa-xmark mr-1"></i>Clear Search
+            </button>
+          ` : ''}
+        </div>
+        ${searchResult.matchedInvoices.length > 0 && searchResult.matchedInvoices.length <= 12 ? `
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <span class="text-[10px] font-bold uppercase text-indigo-700">Invoices:</span>
+            ${searchResult.matchedInvoices.map(inv => `
+              <button type="button" onclick="window.pmgSsjReceiving.filterHubByInvoiceNo('${escHtml(inv.invoiceNo)}')"
+                class="px-2 py-0.5 rounded-full text-[11px] font-mono font-extrabold border transition cursor-pointer ${inv.notTally > 0 ? 'bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100' : 'bg-white border-indigo-200 text-indigo-900 hover:bg-indigo-100'}"
+                title="Filter by Invoice #${escHtml(inv.invoiceNo)} (${escHtml(inv.shipmentTitle)})">
+                #${escHtml(inv.invoiceNo)} · ${inv.tallied}/${inv.total}✓${inv.notTally > 0 ? ` · ${inv.notTally}⚠️` : ''}
+              </button>
+            `).join('')}
+          </div>
+        ` : ''}
+      </div>
+    ` : '';
+
+    body.innerHTML = tabsHtml + searchBannerHtml + `
       <div class="overflow-x-auto border border-slate-200 rounded-xl">
         <table class="w-full text-left text-xs border-collapse">
           <thead class="bg-slate-100 text-slate-700 font-bold uppercase border-b border-slate-200">
             <tr>
+              ${showShipmentCol ? '<th class="p-2.5">Shipment</th>' : ''}
               <th class="p-2.5">Invoice</th>
               <th class="p-2.5">Code</th>
               <th class="p-2.5">Product Description</th>
@@ -3136,9 +3313,19 @@
               const remark = (it.status === 'NOT_TALLY' || it.status === 'PARTIAL')
                 ? formatHqDiscrepancyRemark(it.invoicedQty, Number(it.physicalQty) || 0, it.uom, it.customRemark)
                 : '—';
+              const shipColHtml = showShipmentCol ? `
+                <td class="p-2.5 whitespace-nowrap">
+                  <button type="button" onclick="window.pmgSsjReceiving.switchActiveBatch('${escHtml(it._batchId)}')"
+                    class="text-left group cursor-pointer" title="Open this shipment">
+                    <div class="font-bold text-indigo-700 group-hover:underline">${escHtml(it._shipmentTitle)}</div>
+                    <div class="text-[10px] font-extrabold ${it._shipmentStatus === 'CLOSED' ? 'text-slate-400' : 'text-emerald-700'}">${it._shipmentStatus === 'CLOSED' ? '🔒 Closed' : '🟢 Open'}</div>
+                  </button>
+                </td>
+              ` : '';
               return `
                 <tr class="hover:bg-slate-50 ${it.status === 'NOT_TALLY' ? 'bg-rose-50/40' : ''}">
-                  <td class="p-2.5 font-mono font-bold text-indigo-900">#${escHtml(it.invoiceNo)}</td>
+                  ${shipColHtml}
+                  <td class="p-2.5 font-mono font-bold text-indigo-900 whitespace-nowrap">#${escHtml(it.invoiceNo)}</td>
                   <td class="p-2.5 font-mono font-bold text-slate-700">${escHtml(it.itemCode)}</td>
                   <td class="p-2.5 font-semibold text-slate-900">${escHtml(it.itemDescription)}</td>
                   <td class="p-2.5 font-mono text-[11px] text-slate-600">${it.expiryDate ? `${escHtml(it.batchNumber || 'N/A')} · <b class="text-blue-700">${escHtml(it.expiryDate)}</b>` : '<span class="text-slate-400">No Expiry</span>'}</td>
@@ -3149,7 +3336,7 @@
                   <td class="p-2.5 font-mono text-[11px] text-rose-800">${escHtml(remark)}</td>
                 </tr>
               `;
-            }).join('') || '<tr><td colspan="9" class="text-center py-8 text-slate-400">No matching SKU rows.</td></tr>'}
+            }).join('') || `<tr><td colspan="${showShipmentCol ? 10 : 9}" class="text-center py-8 text-slate-400">No matching invoices or SKU rows found across shipment history.</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -3274,6 +3461,9 @@
     resolveHqIssueFromHubPrompt,
     unresolveHqIssueFromHub,
     renderHubReportModalBody,
+    searchHubHistoryInvoices,
+    clearHubReportSearch,
+    filterHubByInvoiceNo,
     startNewReceivingBatchPrompt,
     switchActiveBatch,
     subscribe,

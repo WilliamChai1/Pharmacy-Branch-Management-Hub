@@ -133,7 +133,7 @@
       <div>
         <h1 class="text-base font-bold tracking-wide leading-tight flex items-center flex-wrap gap-1.5">
           <span>PMG Branch Operations &amp; Management Hub</span>
-          <span id="pmgAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50" title="Active PMG Hub build version">v83</span>
+          <span id="pmgAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50" title="Active PMG Hub build version">v84</span>
         </h1>
         <p class="text-blue-300 text-xs leading-tight hidden sm:block">Retail Pharmacy Operations Platform</p>
       </div>
@@ -1913,7 +1913,7 @@
           <div>
             <h3 class="text-base font-bold flex items-center gap-2">
               <span>Universal OneDrive Live Sync Engine</span>
-              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v83</span>
+              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v84</span>
             </h3>
             <p class="text-xs text-blue-200">Synchronizes Patient Care, Recruitment, Credit Notes, Pricing &amp; Expiries</p>
           </div>
@@ -2499,7 +2499,15 @@
           <select id="ssjHubReportFilterChecker" onchange="window.pmgSsjReceiving.renderHubReportModalBody()" class="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white font-semibold outline-none">
             <option value="all">All Checkers</option>
           </select>
-          <input type="text" id="ssjHubReportSearch" oninput="window.pmgSsjReceiving.renderHubReportModalBody()" placeholder="Search SKU, Invoice, Checker..." class="border border-slate-300 rounded-lg px-3 py-1.5 bg-white outline-none w-52">
+          <div class="relative">
+            <i class="fa-solid fa-magnifying-glass text-indigo-500 text-[11px] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+            <input type="text" id="ssjHubReportSearch" oninput="window.pmgSsjReceiving.renderHubReportModalBody()" placeholder="Search Invoice # (e.g. 452510), SKU, Checker..."
+              class="border border-indigo-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 rounded-lg pl-7 pr-7 py-1.5 bg-white outline-none w-64 font-semibold text-slate-800 placeholder:font-normal">
+            <button type="button" id="ssjHubReportSearchClear" onclick="window.pmgSsjReceiving.clearHubReportSearch()"
+              class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-xs cursor-pointer" title="Clear search">
+              <i class="fa-solid fa-circle-xmark"></i>
+            </button>
+          </div>
         </div>
 
         <div class="flex items-center gap-2 flex-wrap">
@@ -5107,7 +5115,7 @@ ItemCode,Description,Brand,Category,Cost,SellingPrice,Supplier
 <script src="js/seed_expiry_data.js?v=20261029_actionplans_v8"></script>
 <script src="js/hq_return_policy.js?v=20261024_v7"></script>
 <script src="js/expiry.js?v=20261211_snapshot_v82"></script>
-<script src="js/ssj-receiving.js?v=20261210_receiving_v79"></script>
+<script src="js/ssj-receiving.js?v=20261211_inv_search_v84"></script>
 <script src="js/returns-cn.js?v=20261202_returns_card_ui_v74"></script>
 <script src="js/pricing-intelligence.js?v=20261121_full_audit_v4"></script>
 <script src="js/recruitment.js?v=20261121_full_audit_v4"></script>
