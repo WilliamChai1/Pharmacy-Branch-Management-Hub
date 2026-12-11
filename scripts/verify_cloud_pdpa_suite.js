@@ -4972,6 +4972,101 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(rec.searchOpenShipmentItems('453100').length, 1, 'Phone search must return OPEN Shipment 2 invoice #453100');
   });
 
+  await testAsync('Garbled Scanner-OCR PDF Text Layer Quality Gate (v85): rejects unspaced/garbled embedded OCR layers (jHNUTRmoNGUMMYBEARs-, JHNUTRITIONPROGUTOR3GX30SAC) and routes to Gemini Vision AI while keeping clean digital SSJ PDFs instant', async () => {
+    const sb = createBrowserSandbox();
+    let geminiCalls = 0;
+    sb.ctx.fetch = async () => {
+      geminiCalls++;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify([
+                  { type: 'meta', vendor: 'SSJ Pharma Sdn Bhd', invoiceNo: '451999', invoiceDate: '11/12/2026' },
+                  { type: 'item', page: 1, lineNo: 1, itemCode: '120493', uom: 'BOT60', itemDescription: 'JH NUTRITION GUMMY BEARS - STRAWBERRY', quantity: 2 },
+                  { type: 'lot', page: 1, batchNumber: '030626', expiryDate: '30/06/2028' },
+                  { type: 'item', page: 1, lineNo: 2, itemCode: '118786', uom: 'BOX30', itemDescription: 'JH NUTRITION PROGUTOR 3G X 30 SAC', quantity: 3 },
+                  { type: 'lot', page: 1, batchNumber: 'JPP1807', expiryDate: '31/07/2028' }
+                ])
+              }]
+            }
+          }]
+        })
+      };
+    };
+    sb.ctx.window.fetch = sb.ctx.fetch;
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'data.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'auth.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'db.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'hq_return_policy.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'expiry.js'), 'utf8'), sb.ctx);
+
+    const w = sb.ctx.window;
+
+    // 1. Clean digital ERP SSJ items (including long drug names like HYDROCHLOROTHIAZIDE) MUST pass quality gate
+    const cleanCheck = w.assessPdfJsTextQuality([
+      { itemDescription: 'NUTRIBRIDGE FLEXSURE GOLD 850GM' },
+      { itemDescription: 'PMG AQUAE DRINKING WATER 1500ML' },
+      { itemDescription: 'HYDROCHLOROTHIAZIDE 25MG TAB' },
+      { itemDescription: 'VICTORIA V5001-TR READING GLASS - ANTI BLUE LIGHT' }
+    ]);
+    assert.strictEqual(cleanCheck.isClean, true, 'Clean digital ERP SSJ descriptions must pass quality gate');
+
+    // 2. Garbled scanner OCR layer items from real invoice MUST be rejected
+    const garbledCheck = w.assessPdfJsTextQuality([
+      { itemDescription: 'JH NUTRITION GUMMY BEARS - ORANGE' },
+      { itemDescription: 'jHNUTRmoNGUMMYBEARs- STRAWBER' },
+      { itemDescription: 'JHNUTRITIONOXVGRAIN IKG' },
+      { itemDescription: 'JHNUTRITIONPROGUTOR3GX30SAC 40' },
+      { itemDescription: 'JHNUTRITIONTVGERESMIXEDBERRIES F' },
+      { itemDescription: 'JHNUTRITION U-SOLVE4GMX28.5SAC' }
+    ]);
+    assert.strictEqual(garbledCheck.isClean, false, 'Garbled scanner OCR descriptions must be rejected');
+    assert(garbledCheck.garbledCount >= 4, 'At least 4 garbled lines must be detected');
+
+    // 3. End-to-end extractInvoiceItemsFromPdf: garbled PDF.js layer automatically routes to Gemini Vision AI
+    const garbledPageLines = [
+      'SSJ Pharma Sdn Bhd',
+      'Tax Invoice No.: 451999',
+      'No. Item Description Quantity Unit of Measure',
+      '1 120493 jHNUTRmoNGUMMYBEARs- STRAWBER 2 BOT60',
+      'Lot No. : 030626 Expiration Date :30-06-28',
+      '2 118786 JHNUTRITIONPROGUTOR3GX30SAC 40 3 BOX30',
+      'Lot No. : JPP1807 Expiration Date :31-07-28'
+    ];
+    w.pdfjsLib = {
+      GlobalWorkerOptions: {},
+      getDocument: () => ({
+        promise: Promise.resolve({
+          numPages: 1,
+          getPage: async () => ({
+            getTextContent: async () => ({
+              items: garbledPageLines.map((str, idx) => ({ str, transform: [1, 0, 0, 1, 20, 750 - idx * 14] }))
+            })
+          })
+        })
+      })
+    };
+    w.getGlobalGeminiKey = () => 'TEST_FAKE_KEY_FOR_UNIT_TEST';
+
+    const mockGarbledPdf = {
+      name: 'SSJ 451999 RM420.00 - DEC INV 2026.pdf',
+      type: 'application/pdf',
+      size: 1024,
+      arrayBuffer: async () => new Uint8Array([37, 80, 68, 70]).buffer
+    };
+
+    const extracted = await sb.ctx.extractInvoiceItemsFromPdf(mockGarbledPdf, 'Kota Sentosa');
+    assert.strictEqual(geminiCalls, 1, 'Garbled scanner OCR PDF must bypass local PDF.js and invoke Gemini Vision AI');
+    assert.strictEqual(extracted.length, 2);
+    assert.strictEqual(extracted[0].itemDescription, 'JH NUTRITION GUMMY BEARS - STRAWBERRY');
+    assert.strictEqual(extracted[1].itemDescription, 'JH NUTRITION PROGUTOR 3G X 30 SAC');
+    assert.notStrictEqual(extracted[0].ocrModel, 'pdfjs-ssj-local', 'Result must come from Gemini Vision, not garbled local PDF.js');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

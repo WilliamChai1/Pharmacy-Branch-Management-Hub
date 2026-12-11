@@ -1,7 +1,7 @@
 // receiving/sw.js — Dedicated PWA Service Worker for PMG SSJ Stock Receiving (/receiving/)
 'use strict';
 
-const CACHE_NAME = 'pmg-receiving-cache-v84';
+const CACHE_NAME = 'pmg-receiving-cache-v85';
 const STATIC_ASSETS = [
   './',
   './index.html',

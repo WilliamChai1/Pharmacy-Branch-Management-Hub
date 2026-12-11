@@ -3770,6 +3770,65 @@ function parseSsjDigitalPdfPagesToRows(pageLinesArray, fileName = '') {
 }
 window.parseSsjDigitalPdfPagesToRows = parseSsjDigitalPdfPagesToRows;
 
+/**
+ * Evaluates whether locally extracted PDF.js item descriptions come from a clean digital ERP
+ * invoice or from a low-quality invisible OCR layer stamped onto a scanned PDF
+ * (e.g. "jHNUTRmoNGUMMYBEARs-", "JHNUTRITIONPROGUTOR3GX30SAC 40", "JHNUTRITIONOXVGRAIN IKG").
+ * Garbled OCR layers are automatically routed to Gemini Vision AI for crisp visual reading.
+ */
+function assessPdfJsTextQuality(pairedItems) {
+  if (!Array.isArray(pairedItems) || pairedItems.length === 0) {
+    return { isClean: false, reason: 'empty', garbledCount: 0, unspacedCount: 0, mixedCaseNoiseCount: 0, totalCount: 0 };
+  }
+
+  const SAFE_UNIT_OR_PROPER = /^(?:\d+(?:\.\d+)?(?:mg|mL|ml|mcg|kg|gm|g|cm|mm|IU|iu|s|'s|x\d+s?)|mL|mg|mcg|pH|dB|No\.?|Dr\.?|St\.?|Co\.?|Sdn\.?|Bhd\.?|iPhone|iPad|Mc[A-Z][a-z]+|[A-Z][a-z]+(?:'s)?)$/;
+  let garbledCount = 0;
+  let unspacedCount = 0;
+  let mixedCaseNoiseCount = 0;
+
+  for (const it of pairedItems) {
+    const desc = String(it?.itemDescription || '').trim();
+    if (!desc) continue;
+
+    const tokens = desc.split(/[\s\/\-()+,]+/).filter(Boolean);
+    // 1. Crushed/unspaced words: 20+ char continuous token OR 15+ char token mixing letters & digits (e.g. PROGUTOR3GX30SAC, SOLVE4GMX28.5SAC)
+    const hasLongGluedToken = tokens.some(tok =>
+      (tok.length >= 20 && /[A-Za-z]{10,}/.test(tok)) ||
+      (tok.length >= 15 && /[A-Za-z]{6,}/.test(tok) && /\d/.test(tok))
+    );
+
+    // 2. Abnormally low word-space density on long descriptions (e.g. "JHNUTRITIONOXVGRAIN IKG" -> 23/2 = 11.5)
+    const spaceCount = (desc.match(/\s+/g) || []).length;
+    const hasLowSpaceDensity = desc.length >= 18 && (desc.length / (spaceCount + 1)) >= 11.4;
+
+    // 3. Scanner OCR case-garble inside ALL-CAPS product names (e.g. "jHNUTRmoNGUMMYBEARs")
+    const hasMixedCaseNoise = tokens.some(tok => {
+      if (SAFE_UNIT_OR_PROPER.test(tok)) return false;
+      if (/^\d+'?s$/i.test(tok)) return false;
+      return /[a-z][A-Z]/.test(tok) || /[A-Z]{2,}[a-z]+[A-Z]/.test(tok) || /[A-Z]{3,}[a-z]{1,2}$/.test(tok);
+    });
+
+    if (hasLongGluedToken || hasLowSpaceDensity) unspacedCount++;
+    if (hasMixedCaseNoise) mixedCaseNoiseCount++;
+    if (hasLongGluedToken || hasLowSpaceDensity || hasMixedCaseNoise) garbledCount++;
+  }
+
+  const totalCount = pairedItems.length;
+  const ratio = garbledCount / totalCount;
+  const isGarbled = (totalCount <= 2 && garbledCount >= 1) || garbledCount >= 2 || ratio >= 0.2;
+  return {
+    isClean: !isGarbled,
+    reason: isGarbled
+      ? `garbled-ocr-text-layer (${garbledCount}/${totalCount} items: ${unspacedCount} unspaced, ${mixedCaseNoiseCount} case-noise)`
+      : 'clean-digital',
+    garbledCount,
+    unspacedCount,
+    mixedCaseNoiseCount,
+    totalCount
+  };
+}
+window.assessPdfJsTextQuality = assessPdfJsTextQuality;
+
 async function extractSsjInvoiceViaPdfJs(file, onStatus) {
   if (!file || resolveOcrMimeType(file) !== 'application/pdf') return null;
   const pdfjsLib = await loadExpiryPdfJsLibrary();
@@ -3790,22 +3849,42 @@ async function extractSsjInvoiceViaPdfJs(file, onStatus) {
       // Group text fragments into visual rows by Y coordinate (tolerance ~3pt)
       const rowBuckets = [];
       for (const frag of rawItems) {
-        const txt = String(frag?.str || '').trim();
+        const rawStr = String(frag?.str || '');
+        const txt = rawStr.trim();
         if (!txt) continue;
         const x = Array.isArray(frag.transform) ? Number(frag.transform[4]) || 0 : 0;
         const y = Array.isArray(frag.transform) ? Number(frag.transform[5]) || 0 : 0;
+        const w = Number(frag?.width) || 0;
         let bucket = rowBuckets.find(b => Math.abs(b.y - y) <= 3.2);
         if (!bucket) {
           bucket = { y, parts: [] };
           rowBuckets.push(bucket);
         }
-        bucket.parts.push({ x, txt });
+        bucket.parts.push({
+          x,
+          w,
+          txt,
+          startsWithSpace: /^\s/.test(rawStr),
+          endsWithSpace: /\s$/.test(rawStr)
+        });
       }
       // Sort top-to-bottom (descending PDF Y), left-to-right (ascending X)
       rowBuckets.sort((a, b) => b.y - a.y);
       const lines = rowBuckets.map(b => {
         b.parts.sort((a, b2) => a.x - b2.x);
-        return b.parts.map(pt => pt.txt).join(' ').replace(/\s+/g, ' ').trim();
+        let line = '';
+        for (let i = 0; i < b.parts.length; i++) {
+          const cur = b.parts[i];
+          if (i === 0) {
+            line = cur.txt;
+          } else {
+            const prev = b.parts[i - 1];
+            const gap = prev.w > 0 ? (cur.x - (prev.x + prev.w)) : 99;
+            const needSpace = prev.endsWithSpace || cur.startsWithSpace || prev.w <= 0 || gap > 1.2;
+            line += (needSpace ? ' ' : '') + cur.txt;
+          }
+        }
+        return line.replace(/\s+/g, ' ').trim();
       }).filter(Boolean);
       pageLinesArray.push(lines);
     }
@@ -3813,7 +3892,11 @@ async function extractSsjInvoiceViaPdfJs(file, onStatus) {
     const rawRows = parseSsjDigitalPdfPagesToRows(pageLinesArray, file.name);
     if (!rawRows || rawRows.length === 0) return null;
     const paired = pairInvoiceRowsToItems(rawRows);
-    return paired.length > 0 ? paired : null;
+    if (paired.length === 0) return null;
+
+    const quality = assessPdfJsTextQuality(paired);
+    Object.defineProperty(paired, 'textQuality', { value: quality, enumerable: false, configurable: true });
+    return paired;
   } catch (err) {
     console.warn(`[PMG Expiry] Local PDF.js SSJ parse fallback notice on ${file.name}:`, err?.message || err);
     return null;
@@ -3917,37 +4000,54 @@ async function extractInvoiceItemsFromPdf(file, branch, onStatus) {
   let successfulModel = '';
   let lastError = null;
   let triedLocalSsjPdf = false;
+  let degradedLocalSsjItems = null;
   const isPdfFile = resolveOcrMimeType(file) === 'application/pdf';
 
-  // 1. Instant, zero-token deterministic PDF.js fast-path for digital SSJ Pharma PDFs
+  // 1. Instant, zero-token deterministic PDF.js fast-path for CLEAN digital SSJ Pharma PDFs
   if (isPdfFile && /\bssj\b/i.test(file?.name || '')) {
     triedLocalSsjPdf = true;
     const localSsjItems = await extractSsjInvoiceViaPdfJs(file, onStatus);
     if (Array.isArray(localSsjItems) && localSsjItems.length > 0) {
-      items = localSsjItems;
-      invoiceMeta = localSsjItems.invoiceMeta || null;
-      successfulModel = 'pdfjs-ssj-local';
-      console.info(`[PMG Expiry] Extracted ${items.length} SSJ line(s) instantaneously via local PDF.js text parser (${file.name}).`);
+      const q = localSsjItems.textQuality || assessPdfJsTextQuality(localSsjItems);
+      if (q.isClean) {
+        items = localSsjItems;
+        invoiceMeta = localSsjItems.invoiceMeta || null;
+        successfulModel = 'pdfjs-ssj-local';
+        console.info(`[PMG Expiry] Extracted ${items.length} SSJ line(s) instantaneously via local PDF.js text parser (${file.name}).`);
+      } else {
+        degradedLocalSsjItems = localSsjItems;
+        console.warn(`[PMG Expiry] Rejected garbled embedded OCR layer in ${file.name} (${q.reason}) — routing to Gemini Vision AI for crisp visual reading.`);
+        if (typeof onStatus === 'function') {
+          onStatus(`Detected scanned OCR layer in ${file.name} — switching to Gemini Vision AI for accurate spacing…`);
+        }
+      }
     }
   }
 
-  // 2. Gemini Multimodal Vision OCR (for scanned PDFs, non-SSJ suppliers, and images)
+  // 2. Gemini Multimodal Vision OCR (for scanned PDFs, garbled OCR layers, non-SSJ suppliers, and images)
   if (!items || items.length === 0) {
-    // If Gemini API key is missing on a digital PDF (e.g. an SSJ invoice renamed without "SSJ"), try local SSJ text parser before failing
+    // If Gemini API key is missing on a digital PDF (e.g. an SSJ invoice renamed without "SSJ"), try clean local SSJ text parser before failing
     if (!apiKey && isPdfFile && !triedLocalSsjPdf) {
       triedLocalSsjPdf = true;
       const localSsjItems = await extractSsjInvoiceViaPdfJs(file, onStatus);
       if (Array.isArray(localSsjItems) && localSsjItems.length > 0) {
-        items = localSsjItems;
-        invoiceMeta = localSsjItems.invoiceMeta || null;
-        successfulModel = 'pdfjs-ssj-local';
+        const q = localSsjItems.textQuality || assessPdfJsTextQuality(localSsjItems);
+        if (q.isClean) {
+          items = localSsjItems;
+          invoiceMeta = localSsjItems.invoiceMeta || null;
+          successfulModel = 'pdfjs-ssj-local';
+        } else {
+          degradedLocalSsjItems = localSsjItems;
+        }
       }
     }
   }
 
   if (!items || items.length === 0) {
     if (!apiKey) {
-      throw new Error('Gemini API key is not configured — click the "API Key" button above the upload box to enter your key.');
+      throw new Error(degradedLocalSsjItems
+        ? 'Scanned PDF has a garbled embedded OCR text layer — click the "API Key" button above to enter your Gemini API key for accurate AI visual reading.'
+        : 'Gemini API key is not configured — click the "API Key" button above the upload box to enter your key.');
     }
 
     let prepared = await prepareFileForGeminiOcr(file);
@@ -3957,15 +4057,16 @@ async function extractInvoiceItemsFromPdf(file, branch, onStatus) {
 
     const prompt = `
 You are an expert pharmaceutical invoice TRANSCRIBER for Malaysian pharmacy chains (SSJ Pharma, Zuellig Pharma, DKSH, Apex, Hovid, CCM, etc.).
-Read ALL pages of this invoice and output every printed row IN EXACT READING ORDER (page 1 top to bottom, then page 2 top to bottom, ...) as a flat JSON array.
-You must NOT decide which lot belongs to which item and you must NOT invent, copy or shift any value. Only transcribe what is printed.
+Read ALL pages of this invoice VISUALLY from the printed page image and output every printed row IN EXACT READING ORDER (page 1 top to bottom, then page 2 top to bottom, ...) as a flat JSON array.
+You must NOT decide which lot belongs to which item and you must NOT invent, copy or shift any value. Only transcribe what is visually printed.
 
 Three kinds of row objects:
 0. META row (output ONCE as the very first element if visible in the invoice header):
    {"type":"meta","vendor":"SSJ Pharma Sdn Bhd","invoiceNo":"446496","invoiceDate":"06/11/2026"}
 1. ITEM row (a numbered product line):
    {"type":"item","page":1,"lineNo":55,"itemCode":"139141","uom":"UNIT","itemDescription":"VICTORIA V5001-TR (3.00) 140MM/146MM TR90 FRAME READING GLASS - ANTI BLUE LIGHT","quantity":1}
-   - Join a description that wraps over several lines into one string.
+   - Join a description that wraps over several lines into one string with proper spaces between every word.
+   - CRITICAL SPACING & SPELLING: Always read visually from the rendered invoice and keep normal spaces between every word (e.g. "JH NUTRITION GUMMY BEARS - STRAWBERRY", "JH NUTRITION PROGUTOR 3G X 30 SAC", "JH NUTRITION OXVGRAIN 1KG"). NEVER merge words together without spaces, NEVER copy garbled scanner OCR characters (like "jHNUTRmoN" or "IKG" instead of "1KG"), and NEVER append stray price/column numbers to the description.
    - "uom" = printed Unit of Measure next to Quantity (e.g. "UNIT", "BOX", "BOX30", "BOX500", "BOT", "BOT60", "PACK", "TUBE"). Default "UNIT" if blank.
    - "quantity" = the quantity actually DELIVERED / SENT / INVOICED to us. On Zuellig invoices (ORDERED / BACKORDER / SENT columns) use the SENT column, NOT Ordered. If it is printed as 0 (or a dash / KIV), output 0. NEVER change 0 to 1.
 2. LOT row (a sub-line like "Lot No. : XG0014 Expiration Date :29-12-27", or a BAT/LOT + EXP line):
@@ -4081,6 +4182,14 @@ Return ONLY a valid JSON array of these row objects. No markdown, no explanation
       items = fallbackSsjItems;
       invoiceMeta = fallbackSsjItems.invoiceMeta || null;
       successfulModel = 'pdfjs-ssj-local';
+    }
+  } else if ((!items || items.length === 0) && degradedLocalSsjItems) {
+    // Emergency fallback only if Gemini Vision is completely unreachable (offline/quota)
+    items = degradedLocalSsjItems;
+    invoiceMeta = degradedLocalSsjItems.invoiceMeta || null;
+    successfulModel = 'pdfjs-ssj-local-fallback';
+    if (typeof showExpiryToast === 'function') {
+      showExpiryToast(`⚠️ Gemini Vision unavailable for ${file.name}; used PDF text layer — please double-check item names.`, 7000);
     }
   }
 
