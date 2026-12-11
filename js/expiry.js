@@ -3388,9 +3388,25 @@ function parseInvoiceOrCnFilename(filename) {
 const MAX_OCR_INLINE_PDF_BYTES = 20 * 1024 * 1024; // 20MB Gemini inlineData & browser RAM guard
 const MAX_OCR_IMAGE_COMPRESS_BYTES = 1.2 * 1024 * 1024; // Downscale >1.2MB camera photos for OCR only (OneDrive keeps original)
 
+function resolveOcrMimeType(file) {
+  const rawMime = String(file?.type || '').trim().toLowerCase();
+  const name = String(file?.name || '').trim().toLowerCase();
+  if (name.endsWith('.pdf') || rawMime === 'application/pdf' || rawMime === 'application/x-pdf') {
+    return 'application/pdf';
+  }
+  if (name.endsWith('.png')) return 'image/png';
+  if (name.endsWith('.jpg') || name.endsWith('.jpeg')) return 'image/jpeg';
+  if (name.endsWith('.webp')) return 'image/webp';
+  if (rawMime && rawMime !== 'application/octet-stream' && rawMime !== 'binary/octet-stream') {
+    return rawMime;
+  }
+  return 'application/pdf';
+}
+window.resolveOcrMimeType = resolveOcrMimeType;
+
 async function prepareFileForGeminiOcr(file) {
   if (!file) throw new Error('Invalid file');
-  const mime = String(file.type || '').toLowerCase();
+  const mime = resolveOcrMimeType(file);
   const isImage = mime.startsWith('image/');
 
   if (!isImage && file.size > MAX_OCR_INLINE_PDF_BYTES) {
@@ -3431,27 +3447,435 @@ async function prepareFileForGeminiOcr(file) {
 
   const base64Data = await readFileAsBase64(file);
   return {
-    mimeType: file.type || 'application/pdf',
+    mimeType: mime,
     base64Data
   };
 }
 
+// ─── LOCAL DETERMINISTIC PDF.JS PARSER FOR DIGITAL SSJ PHARMA INVOICES ────────
+let _expiryPdfJsPromise = null;
+function loadExpiryPdfJsLibrary() {
+  if (typeof window !== 'undefined' && window.pdfjsLib && typeof window.pdfjsLib.getDocument === 'function') {
+    if (window.pdfjsLib.GlobalWorkerOptions && !window.pdfjsLib.GlobalWorkerOptions.workerSrc) {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    }
+    return Promise.resolve(window.pdfjsLib);
+  }
+  if (_expiryPdfJsPromise) return _expiryPdfJsPromise;
+  if (typeof document === 'undefined') return Promise.resolve(null);
+
+  const CDN_PRIMARY = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+  const WORKER_PRIMARY = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  const CDN_FALLBACK = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js';
+  const WORKER_FALLBACK = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+
+  const loadScript = (src, workerSrc) => new Promise((resolve) => {
+    let settled = false;
+    const finish = (lib) => { if (!settled) { settled = true; resolve(lib); } };
+    const timer = setTimeout(() => finish(window.pdfjsLib || null), 7000);
+    const s = document.createElement('script');
+    s.src = src;
+    s.async = true;
+    s.onload = () => {
+      clearTimeout(timer);
+      if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc;
+      }
+      finish(window.pdfjsLib || null);
+    };
+    s.onerror = () => { clearTimeout(timer); finish(null); };
+    document.head.appendChild(s);
+  });
+
+  _expiryPdfJsPromise = loadScript(CDN_PRIMARY, WORKER_PRIMARY).then(lib => lib || loadScript(CDN_FALLBACK, WORKER_FALLBACK));
+  return _expiryPdfJsPromise;
+}
+
+function normalizeInvoiceDateTextToDmy(rawDate) {
+  const s = String(rawDate || '').trim();
+  if (!s) return '';
+  const mFull = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})$/);
+  if (mFull) {
+    const dd = mFull[1].padStart(2, '0');
+    const mm = mFull[2].padStart(2, '0');
+    let yyyy = mFull[3];
+    if (yyyy.length === 2) yyyy = (parseInt(yyyy, 10) >= 70 ? '19' : '20') + yyyy;
+    return `${dd}/${mm}/${yyyy}`;
+  }
+  const mMy = s.match(/^(\d{1,2})[-\/.](\d{2,4})$/);
+  if (mMy) {
+    const mmNum = parseInt(mMy[1], 10);
+    let yyyyNum = parseInt(mMy[2], 10);
+    if (yyyyNum < 100) yyyyNum += 2000;
+    if (mmNum >= 1 && mmNum <= 12) {
+      const lastDay = new Date(yyyyNum, mmNum, 0).getDate();
+      return `${String(lastDay).padStart(2, '0')}/${String(mmNum).padStart(2, '0')}/${yyyyNum}`;
+    }
+  }
+  return s;
+}
+
+/**
+ * Deterministic parser for digital SSJ Pharma PDFs (page-ordered visual text lines -> flat meta/item/lot rows).
+ * Feeds directly into pairInvoiceRowsToItems so page-break orphan lots, non-expiry items & 0-qty KIV rows
+ * are handled with 100% accuracy and zero Gemini API token cost.
+ */
+function parseSsjDigitalPdfPagesToRows(pageLinesArray, fileName = '') {
+  if (!Array.isArray(pageLinesArray) || pageLinesArray.length === 0) return [];
+
+  const allText = pageLinesArray.map(pl => (Array.isArray(pl) ? pl.join('\n') : '')).join('\n');
+  const isSsjDoc = /ssj\s*pharma/i.test(allText) || /\bssj\b/i.test(fileName);
+  if (!isSsjDoc) return [];
+
+  const parsedFn = typeof parseInvoiceOrCnFilename === 'function' ? parseInvoiceOrCnFilename(fileName) : {};
+  let invoiceNo = parsedFn.docNumber || '';
+  let invoiceDate = '';
+
+  const invNoMatch = allText.match(/(?:Invoice|Tax\s*Invoice|Doc(?:ument)?)\s*(?:No\.?|#)\s*[:.]?\s*([A-Z0-9-]{4,16})/i);
+  if (invNoMatch && /\d{4,}/.test(invNoMatch[1])) invoiceNo = invNoMatch[1].trim();
+
+  const invDateMatch = allText.match(/(?:Invoice\s*)?Date\s*[:.]?\s*(\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4})/i);
+  if (invDateMatch) invoiceDate = normalizeInvoiceDateTextToDmy(invDateMatch[1]);
+
+  const rows = [];
+  rows.push({
+    type: 'meta',
+    vendor: 'SSJ Pharma Sdn Bhd',
+    invoiceNo: invoiceNo || '',
+    invoiceDate: invoiceDate || ''
+  });
+
+  // Skip boilerplate header/footer lines on each page
+  const isBoilerplateLine = (line) => {
+    const t = line.trim();
+    if (!t) return true;
+    if (/^(?:SSJ\s*Pharma|No\.\s*52|SRW,\s*MALAYSIA|Tel\s*:|TIN\s*No|SST\s*No|Bill\s*To|Deliver\s*To|Ship\s*To|PMG\s*PHARMACY|Page\s+\d+\s+of\s+\d+|Sales\s*Rep|Prepared\s*By|Received\s*By|Total\s*Amount|Sub\s*Total|Grand\s*Total|Net\s*Total|Ringgit|E\.\s*&\s*O\.E|Terms\s*:|Invoice\s*No|Tax\s*Invoice|Delivery\s*Order|Account\s*No|Customer\s*Code)/i.test(t)) return true;
+    if (/^No\.?\s+Item\s+Description/i.test(t)) return true;
+    if (/^(?:Unit\s*of|Measure|Quantity|MAL\/MDA|Unit\s*Price|Amount|Discount|SST)$/i.test(t)) return true;
+    if (/^[-_=]{4,}$/.test(t)) return true;
+    return false;
+  };
+
+  // SSJ Item line: "<lineNo> <itemCode> <description> <qty> <uom> [MAL/MDA / price / amount ...]"
+  const UOM_REGEX = /^(UNIT|UNITS|BOX\d*|BOXES|BOT\d*|BTL\d*|BOTTLES?|PACK\d*|PACKS|PKT\d*|PKTS|TUBE\d*|TUBES|TUB\d*|TIN\d*|TINS|CAN\d*|CANS|JAR\d*|JARS|TAB\d*|TABS?|CAP\d*|CAPS?|STRIP\d*|STRIPS|SACH(?:ET)?\d*|SACHETS|PAIR\d*|PAIRS|SET\d*|SETS|ROLL\d*|ROLLS|PCS|PC|PIECES?|EA|EACH|BAG\d*|BAGS|CTN\d*|CTNS|DOZ\d*|VIAL\d*|VIALS|AMP\d*|AMPS|SYR\d*|PEN\d*|PENS|BAR\d*|BARS|CARD\d*|CARDS|KIT\d*|KITS|SHEET\d*|SHEETS|PAD\d*|PADS|TRAY\d*|TRAYS|BXS?|BTLS?)$/i;
+  const REG_CODE_REGEX = /^(?:MAL|NOT|GA|GB|GC|GD|MD|NC|PB|MDA|REG)[A-Z0-9-]{3,}$/i;
+
+  const tryParseSsjItemLine = (line, pageNum) => {
+    const clean = line.replace(/\s+/g, ' ').trim();
+    const head = clean.match(/^(\d{1,4})\s+([A-Z0-9]{4,10})\s+(.+)$/i);
+    if (!head) return null;
+    const lineNo = parseInt(head[1], 10);
+    const itemCode = head[2].trim();
+    if (!/\d{4,}/.test(itemCode)) return null; // SSJ item codes are numeric (e.g. 149480, 113559)
+
+    const restTokens = head[3].trim().split(' ').filter(Boolean);
+    if (restTokens.length < 3) return null;
+
+    // Scan from the right to find "<qty> <UOM>" (optionally followed by MAL/MDA reg code, prices, discounts, totals)
+    let qtyIdx = -1;
+    let uomToken = '';
+    for (let i = restTokens.length - 1; i >= 1; i--) {
+      const tok = restTokens[i];
+      if (UOM_REGEX.test(tok)) {
+        const prev = restTokens[i - 1];
+        if (/^(?:\d+(?:\.\d+)?|-)$/.test(prev)) {
+          // Ensure tokens after UOM look like reg numbers, prices, amounts, or dashes (not product description words)
+          const tail = restTokens.slice(i + 1);
+          const tailLooksRight = tail.every(t =>
+            REG_CODE_REGEX.test(t) ||
+            /^-?\d[\d,.]*%?$/.test(t) ||
+            /^[-/]$/.test(t) ||
+            /^(?:RM|MAL|NOT|MDA|N\/A|NA|FOC|EXEMPT|ZERO)$/i.test(t)
+          );
+          if (tailLooksRight) {
+            qtyIdx = i - 1;
+            uomToken = tok.toUpperCase();
+            break;
+          }
+        }
+      }
+    }
+
+    if (qtyIdx < 1) return null;
+    const desc = restTokens.slice(0, qtyIdx).join(' ').trim();
+    if (!desc || desc.length < 2) return null;
+    const rawQty = restTokens[qtyIdx];
+    const qty = rawQty === '-' ? 0 : parseFloat(rawQty);
+    if (!Number.isFinite(qty)) return null;
+
+    return {
+      type: 'item',
+      page: pageNum,
+      lineNo,
+      itemCode,
+      uom: uomToken || 'UNIT',
+      itemDescription: desc,
+      quantity: qty
+    };
+  };
+
+  const tryParseLotLine = (line, pageNum) => {
+    const clean = line.replace(/\s+/g, ' ').trim();
+    // Pattern 1: "Lot No. : 20260620 Expiration Date :19-06-29" (or "Lot No.: ... Expiry Date: ...")
+    const mLot = clean.match(/Lot\s*No\.?\s*:?\s*([A-Z0-9._\/ -]*?)\s*(?:Expiration|Expiry|Exp\.?)\s*Date\s*:?\s*([0-9]{1,2}[-\/.][0-9]{1,2}[-\/.][0-9]{2,4}|[0-9]{1,2}[-\/.][0-9]{2,4})/i);
+    if (mLot) {
+      return {
+        type: 'lot',
+        page: pageNum,
+        batchNumber: (mLot[1] || '').trim(),
+        expiryDate: normalizeInvoiceDateTextToDmy(mLot[2])
+      };
+    }
+    // Pattern 2: "BAT/LOT: XXX EXP: 31/12/2027"
+    const mBat = clean.match(/(?:BAT\/LOT|BATCH(?:\s*NO\.?)?|LOT(?:\s*NO\.?)?)\s*[:.]?\s*([A-Z0-9._\/-]+)\s+(?:EXP(?:IRY)?|EP)\s*[:.]?\s*([0-9]{1,2}[-\/.][0-9]{1,2}[-\/.][0-9]{2,4}|[0-9]{1,2}[-\/.][0-9]{2,4})/i);
+    if (mBat) {
+      return {
+        type: 'lot',
+        page: pageNum,
+        batchNumber: (mBat[1] || '').trim(),
+        expiryDate: normalizeInvoiceDateTextToDmy(mBat[2])
+      };
+    }
+    return null;
+  };
+
+  let lastItemRow = null;
+  let lastRowWasLot = false;
+
+  pageLinesArray.forEach((lines, pageIdx) => {
+    const pageNum = pageIdx + 1;
+    if (!Array.isArray(lines)) return;
+    let seenTableHeaderOnPage = false;
+
+    for (const rawLine of lines) {
+      const line = String(rawLine || '').replace(/\s+/g, ' ').trim();
+      if (!line) continue;
+
+      if (/^No\.?\s+Item\s+Description/i.test(line) || /^No\.?\s+Item\b/i.test(line)) {
+        seenTableHeaderOnPage = true;
+        continue;
+      }
+
+      // Always check LOT lines first (crucial for orphan Lot No. right at top of Page 2!)
+      const lotRow = tryParseLotLine(line, pageNum);
+      if (lotRow) {
+        rows.push(lotRow);
+        lastRowWasLot = true;
+        continue;
+      }
+
+      if (isBoilerplateLine(line)) continue;
+
+      const itemRow = tryParseSsjItemLine(line, pageNum);
+      if (itemRow) {
+        rows.push(itemRow);
+        lastItemRow = itemRow;
+        lastRowWasLot = false;
+        seenTableHeaderOnPage = true;
+        continue;
+      }
+
+      // Wrapped multi-line description continuation (right after an item line on the same page, before its Lot line)
+      if (lastItemRow && !lastRowWasLot && lastItemRow.page === pageNum && seenTableHeaderOnPage) {
+        // Ignore lone registration numbers, numbers, or totals
+        if (!REG_CODE_REGEX.test(line) && !/^[\d,.\s%RM-]+$/i.test(line) && line.length <= 75) {
+          lastItemRow.itemDescription = `${lastItemRow.itemDescription} ${line}`.replace(/\s+/g, ' ').trim();
+        }
+      }
+    }
+  });
+
+  const itemCount = rows.filter(r => r.type === 'item').length;
+  return itemCount > 0 ? rows : [];
+}
+window.parseSsjDigitalPdfPagesToRows = parseSsjDigitalPdfPagesToRows;
+
+async function extractSsjInvoiceViaPdfJs(file, onStatus) {
+  if (!file || resolveOcrMimeType(file) !== 'application/pdf') return null;
+  const pdfjsLib = await loadExpiryPdfJsLibrary();
+  if (!pdfjsLib || typeof pdfjsLib.getDocument !== 'function') return null;
+
+  try {
+    if (typeof onStatus === 'function') onStatus(`Reading digital PDF text layer from ${file.name}…`);
+    const buf = typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : null;
+    if (!buf || buf.byteLength === 0) return null;
+
+    const pdfDoc = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+    const pageLinesArray = [];
+
+    for (let p = 1; p <= pdfDoc.numPages; p++) {
+      const page = await pdfDoc.getPage(p);
+      const tc = await page.getTextContent();
+      const rawItems = (tc && Array.isArray(tc.items)) ? tc.items : [];
+      // Group text fragments into visual rows by Y coordinate (tolerance ~3pt)
+      const rowBuckets = [];
+      for (const frag of rawItems) {
+        const txt = String(frag?.str || '').trim();
+        if (!txt) continue;
+        const x = Array.isArray(frag.transform) ? Number(frag.transform[4]) || 0 : 0;
+        const y = Array.isArray(frag.transform) ? Number(frag.transform[5]) || 0 : 0;
+        let bucket = rowBuckets.find(b => Math.abs(b.y - y) <= 3.2);
+        if (!bucket) {
+          bucket = { y, parts: [] };
+          rowBuckets.push(bucket);
+        }
+        bucket.parts.push({ x, txt });
+      }
+      // Sort top-to-bottom (descending PDF Y), left-to-right (ascending X)
+      rowBuckets.sort((a, b) => b.y - a.y);
+      const lines = rowBuckets.map(b => {
+        b.parts.sort((a, b2) => a.x - b2.x);
+        return b.parts.map(pt => pt.txt).join(' ').replace(/\s+/g, ' ').trim();
+      }).filter(Boolean);
+      pageLinesArray.push(lines);
+    }
+
+    const rawRows = parseSsjDigitalPdfPagesToRows(pageLinesArray, file.name);
+    if (!rawRows || rawRows.length === 0) return null;
+    const paired = pairInvoiceRowsToItems(rawRows);
+    return paired.length > 0 ? paired : null;
+  } catch (err) {
+    console.warn(`[PMG Expiry] Local PDF.js SSJ parse fallback notice on ${file.name}:`, err?.message || err);
+    return null;
+  }
+}
+
+// ─── RESILIENT GEMINI 3.x RESPONSE PARSER (THOUGHT PARTS + WRAPPED/TRUNCATED JSON) ─
+function extractGeminiNonThoughtText(resData) {
+  const parts = resData?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts) || parts.length === 0) return '';
+  const nonThought = parts.filter(p => p && !p.thought && typeof p.text === 'string' && p.text.trim());
+  const src = nonThought.length > 0 ? nonThought : parts;
+  return src.map(p => (p && typeof p.text === 'string' ? p.text : '')).join('\n').trim();
+}
+
+function parseGeminiInvoiceJsonRows(rawText) {
+  if (!rawText || typeof rawText !== 'string') return null;
+  const clean = rawText
+    .replace(/```(?:json)?/gi, '')
+    .replace(/```/g, '')
+    .trim();
+
+  const unwrapArray = (obj) => {
+    if (Array.isArray(obj)) return obj;
+    if (obj && typeof obj === 'object') {
+      const known = obj.rows || obj.items || obj.invoiceItems || obj.data || obj.lines || obj.products || obj.records;
+      if (Array.isArray(known)) return known;
+      const firstArr = Object.values(obj).find(v => Array.isArray(v) && v.length > 0);
+      if (Array.isArray(firstArr)) return firstArr;
+    }
+    return null;
+  };
+
+  try {
+    const direct = JSON.parse(clean);
+    const arr = unwrapArray(direct);
+    if (arr && arr.length > 0) return arr;
+  } catch (_) {}
+
+  // Fallback 1: extract outermost [...] array substring
+  const firstBracket = clean.indexOf('[');
+  const lastBracket = clean.lastIndexOf(']');
+  if (firstBracket !== -1 && lastBracket > firstBracket) {
+    try {
+      const sliced = JSON.parse(clean.slice(firstBracket, lastBracket + 1));
+      const arr = unwrapArray(sliced);
+      if (arr && arr.length > 0) return arr;
+    } catch (_) {}
+  }
+
+  // Fallback 2: truncated JSON array recovery — salvage every complete {...} object in order
+  if (firstBracket !== -1) {
+    const body = clean.slice(firstBracket);
+    const recovered = [];
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    let objStart = -1;
+    for (let i = 0; i < body.length; i++) {
+      const ch = body[i];
+      if (inStr) {
+        if (esc) { esc = false; continue; }
+        if (ch === '\\') { esc = true; continue; }
+        if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === '{') {
+        if (depth === 0) objStart = i;
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0 && objStart !== -1) {
+          try {
+            recovered.push(JSON.parse(body.slice(objStart, i + 1)));
+          } catch (_) {}
+          objStart = -1;
+        }
+      }
+    }
+    if (recovered.length > 0) return recovered;
+  }
+  return null;
+}
+window.extractGeminiNonThoughtText = extractGeminiNonThoughtText;
+window.parseGeminiInvoiceJsonRows = parseGeminiInvoiceJsonRows;
+
 // ─── GEMINI OCR INVOICE EXTRACTION ──────────────────────────────────────────
 /**
- * Processes a single invoice file via Gemini Multimodal Vision API directly in the browser.
+ * Processes a single invoice file via deterministic local PDF.js (for digital SSJ PDFs)
+ * and/or Gemini Multimodal Vision API directly in the browser.
  * Returns array of validated stock items.
  */
 async function extractInvoiceItemsFromPdf(file, branch, onStatus) {
   const apiKey = (typeof window.getGlobalGeminiKey === 'function' ? window.getGlobalGeminiKey() : '')
               || (localStorage.getItem('pmg_gemini_key') || '').trim()
               || PMG_GLOBAL_FALLBACK_KEY;
-  let prepared = await prepareFileForGeminiOcr(file);
 
-  if (typeof onStatus === 'function') {
-    onStatus(`Analyzing ${file.name} layout & extracting line items via Gemini AI…`);
+  let items = null;
+  let invoiceMeta = null;
+  let successfulModel = '';
+  let lastError = null;
+  let triedLocalSsjPdf = false;
+  const isPdfFile = resolveOcrMimeType(file) === 'application/pdf';
+
+  // 1. Instant, zero-token deterministic PDF.js fast-path for digital SSJ Pharma PDFs
+  if (isPdfFile && /\bssj\b/i.test(file?.name || '')) {
+    triedLocalSsjPdf = true;
+    const localSsjItems = await extractSsjInvoiceViaPdfJs(file, onStatus);
+    if (Array.isArray(localSsjItems) && localSsjItems.length > 0) {
+      items = localSsjItems;
+      invoiceMeta = localSsjItems.invoiceMeta || null;
+      successfulModel = 'pdfjs-ssj-local';
+      console.info(`[PMG Expiry] Extracted ${items.length} SSJ line(s) instantaneously via local PDF.js text parser (${file.name}).`);
+    }
   }
 
-  const prompt = `
+  // 2. Gemini Multimodal Vision OCR (for scanned PDFs, non-SSJ suppliers, and images)
+  if (!items || items.length === 0) {
+    // If Gemini API key is missing on a digital PDF (e.g. an SSJ invoice renamed without "SSJ"), try local SSJ text parser before failing
+    if (!apiKey && isPdfFile && !triedLocalSsjPdf) {
+      triedLocalSsjPdf = true;
+      const localSsjItems = await extractSsjInvoiceViaPdfJs(file, onStatus);
+      if (Array.isArray(localSsjItems) && localSsjItems.length > 0) {
+        items = localSsjItems;
+        invoiceMeta = localSsjItems.invoiceMeta || null;
+        successfulModel = 'pdfjs-ssj-local';
+      }
+    }
+  }
+
+  if (!items || items.length === 0) {
+    if (!apiKey) {
+      throw new Error('Gemini API key is not configured — click the "API Key" button above the upload box to enter your key.');
+    }
+
+    let prepared = await prepareFileForGeminiOcr(file);
+    if (typeof onStatus === 'function') {
+      onStatus(`Analyzing ${file.name} layout & extracting line items via Gemini AI…`);
+    }
+
+    const prompt = `
 You are an expert pharmaceutical invoice TRANSCRIBER for Malaysian pharmacy chains (SSJ Pharma, Zuellig Pharma, DKSH, Apex, Hovid, CCM, etc.).
 Read ALL pages of this invoice and output every printed row IN EXACT READING ORDER (page 1 top to bottom, then page 2 top to bottom, ...) as a flat JSON array.
 You must NOT decide which lot belongs to which item and you must NOT invent, copy or shift any value. Only transcribe what is printed.
@@ -3476,77 +3900,108 @@ Skip page headers, footers, column titles, totals, remarks and "Sales Rep" lines
 Return ONLY a valid JSON array of these row objects. No markdown, no explanations.
 `;
 
-  const modelsToTry = [
-    EXPIRY_OCR_PRIMARY_MODEL,
-    EXPIRY_OCR_SECONDARY_MODEL,
-    EXPIRY_OCR_TERTIARY_MODEL,
-    EXPIRY_OCR_FALLBACK_MODEL
-  ];
-  let items = null;
-  let invoiceMeta = null;
-  let successfulModel = '';
-  let lastError = null;
+    const modelsToTry = [
+      EXPIRY_OCR_PRIMARY_MODEL,
+      EXPIRY_OCR_SECONDARY_MODEL,
+      EXPIRY_OCR_TERTIARY_MODEL,
+      EXPIRY_OCR_FALLBACK_MODEL
+    ];
 
-  // Serialize JSON payload ONCE outside retry loop and immediately release raw base64 buffer
-  let requestBodyStr = JSON.stringify({
-    contents: [{
-      parts: [
-        { text: prompt },
-        {
-          inlineData: {
-            mimeType: prepared.mimeType,
-            data: prepared.base64Data
+    const makeBody = (useThinkingConfig) => JSON.stringify({
+      contents: [{
+        parts: [
+          { text: prompt },
+          {
+            inlineData: {
+              mimeType: prepared.mimeType,
+              data: prepared.base64Data
+            }
           }
+        ]
+      }],
+      generationConfig: useThinkingConfig
+        ? {
+            responseMimeType: 'application/json',
+            maxOutputTokens: 65536,
+            thinkingConfig: { thinkingLevel: 'LOW' }
+          }
+        : {
+            responseMimeType: 'application/json',
+            maxOutputTokens: 65536
+          }
+    });
+
+    let requestBodyWithThinking = makeBody(true);
+    let requestBodyPlain = makeBody(false);
+    prepared = null;
+
+    try {
+      for (const model of modelsToTry) {
+        let timeoutId = null;
+        try {
+          if (typeof onStatus === 'function') onStatus(`Extracting ${file.name} with ${model}…`);
+          const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+          const controller = new AbortController();
+          timeoutId = setTimeout(() => controller.abort(), 90000);
+
+          let res = await fetch(geminiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: requestBodyWithThinking,
+            signal: controller.signal
+          });
+          let resData = await res.json().catch(() => ({}));
+
+          // Retry cleanly without thinkingConfig if a model rejects thinkingConfig parameter
+          if (resData?.error && /thinking/i.test(String(resData.error.message || ''))) {
+            res = await fetch(geminiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: requestBodyPlain,
+              signal: controller.signal
+            });
+            resData = await res.json().catch(() => ({}));
+          }
+
+          clearTimeout(timeoutId);
+          timeoutId = null;
+
+          if (resData.error || !resData.candidates || resData.candidates.length === 0) {
+            throw new Error(resData.error?.message || `HTTP ${res.status || ''} — Model ${model} returned empty response.`);
+          }
+
+          const rawText = extractGeminiNonThoughtText(resData);
+          const list = parseGeminiInvoiceJsonRows(rawText);
+          if (Array.isArray(list) && list.length > 0) {
+            const paired = pairInvoiceRowsToItems(list);
+            if (paired.length > 0) {
+              items = paired;
+              invoiceMeta = paired.invoiceMeta || null;
+              successfulModel = model;
+              break;
+            }
+          }
+          throw new Error(`Model ${model} returned JSON with 0 recognizable product lines.`);
+        } catch (err) {
+          if (timeoutId) clearTimeout(timeoutId);
+          console.warn(`[PMG Expiry] ${model} attempt failed on ${file.name}:`, err);
+          lastError = err;
         }
-      ]
-    }],
-    generationConfig: {
-      response_mime_type: "application/json"
-    }
-  });
-  prepared = null;
-
-  try {
-    for (const model of modelsToTry) {
-      let timeoutId = null;
-      try {
-        if (typeof onStatus === 'function') onStatus(`Extracting ${file.name} with ${model}…`);
-        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-        const controller = new AbortController();
-        timeoutId = setTimeout(() => controller.abort(), 90000);
-
-        const res = await fetch(geminiUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: requestBodyStr,
-          signal: controller.signal
-        });
-        clearTimeout(timeoutId);
-        timeoutId = null;
-
-        const resData = await res.json();
-        if (resData.error || !resData.candidates || resData.candidates.length === 0) {
-          throw new Error(resData.error?.message || `Model ${model} returned empty response.`);
-        }
-
-        const rawText = resData.candidates[0].content.parts[0].text;
-        const cleanJson = rawText.replace(/```json/g, '').replace(/```/g, '').trim();
-        const parsed = JSON.parse(cleanJson);
-        let list = Array.isArray(parsed) ? parsed : (parsed.items || parsed.invoiceItems || parsed.data || null);
-        if (Array.isArray(list) && list.length > 0) {
-          items = pairInvoiceRowsToItems(list);
-          invoiceMeta = items.invoiceMeta || null;
-          successfulModel = model;
-          break;
-        }
-      } catch (err) {
-        if (timeoutId) clearTimeout(timeoutId);
-        console.warn(`[PMG Expiry] ${model} attempt failed on ${file.name}:`, err);
-        lastError = err;
       }
+    } finally {
+      requestBodyWithThinking = null;
+      requestBodyPlain = null;
     }
-  } finally {
-    requestBodyStr = null; // Release multi-MB request string immediately for GC
+  }
+
+  if ((!items || items.length === 0) && isPdfFile && !triedLocalSsjPdf) {
+    triedLocalSsjPdf = true;
+    const fallbackSsjItems = await extractSsjInvoiceViaPdfJs(file, onStatus);
+    if (Array.isArray(fallbackSsjItems) && fallbackSsjItems.length > 0) {
+      items = fallbackSsjItems;
+      invoiceMeta = fallbackSsjItems.invoiceMeta || null;
+      successfulModel = 'pdfjs-ssj-local';
+    }
   }
 
   if (!items || items.length === 0) {
@@ -3676,6 +4131,12 @@ Return ONLY a valid JSON array of these row objects. No markdown, no explanation
  */
 async function handleBatchInvoiceAndCnUpload(files, branch) {
   if (!files || files.length === 0) return;
+  if (window._pmgExpiryOcrInProgress) {
+    if (typeof showExpiryToast === 'function') {
+      showExpiryToast('⏳ Invoice extraction is already running — please wait for the current batch to finish.', 5000);
+    }
+    return;
+  }
 
   const statusEl = document.getElementById('expiryOcrStatus');
   const spinnerEl = document.getElementById('expiryOcrSpinner');
@@ -3703,6 +4164,7 @@ async function handleBatchInvoiceAndCnUpload(files, branch) {
 
       if (statusEl) {
         statusEl.textContent = `[${i + 1}/${totalFiles}] Saving to OneDrive: ${file.name}…`;
+        statusEl.className = 'text-xs text-gray-600 font-semibold';
       }
 
       // Auto-save original full-resolution file to OneDrive if OneDrive sync engine is active
@@ -3734,8 +4196,10 @@ async function handleBatchInvoiceAndCnUpload(files, branch) {
     if (invoicesToExtract.length > 0) {
       pendingOcrItems = [];
       window._pmgStagedReceivingByFile = {};
+      window._pmgLastBatchOcrErrors = [];
       const sourceNames = [];
       const skippedOversized = [];
+      const ocrErrors = [];
 
       for (let j = 0; j < invoicesToExtract.length; j++) {
         const entry = invoicesToExtract[j];
@@ -3759,9 +4223,12 @@ async function handleBatchInvoiceAndCnUpload(files, branch) {
             sourceNames.push(file.name);
           }
         } catch (ocrErr) {
+          const errMsg = (ocrErr && ocrErr.message) ? String(ocrErr.message) : String(ocrErr || 'Unknown OCR error');
           console.error(`[PMG Expiry] OCR extraction error on ${file.name}:`, ocrErr);
-          if (ocrErr && /exceeds 20MB/i.test(String(ocrErr.message || ''))) {
+          if (/exceeds 20MB/i.test(errMsg)) {
             skippedOversized.push(file.name);
+          } else {
+            ocrErrors.push({ file: file.name, error: errMsg });
           }
         }
 
@@ -3769,19 +4236,28 @@ async function handleBatchInvoiceAndCnUpload(files, branch) {
         await new Promise(resolve => setTimeout(resolve, 0));
       }
 
+      window._pmgLastBatchOcrErrors = ocrErrors.slice();
       if (spinnerEl) spinnerEl.classList.add('hidden');
 
       if (pendingOcrItems.length > 0) {
         // Consolidate repeated items across uploaded invoices with same product, batch, and canonical expiry
         pendingOcrItems = consolidatePendingOcrItems(pendingOcrItems);
+        const partialFailMsg = ocrErrors.length > 0
+          ? ` · ⚠️ ${ocrErrors.length} failed (${ocrErrors[0].file}: ${ocrErrors[0].error})`
+          : '';
         const msg = `✓ Extracted & consolidated ${pendingOcrItems.length} items from ${sourceNames.length} invoice(s).` +
           (cnCount > 0 ? ` (${cnCount} CN(s) saved to OneDrive with OCR omitted per SOP)` : '') +
-          (skippedOversized.length > 0 ? ` · Skipped ${skippedOversized.length} >20MB PDF(s) (archived to OneDrive)` : '');
+          (skippedOversized.length > 0 ? ` · Skipped ${skippedOversized.length} >20MB PDF(s) (archived to OneDrive)` : '') +
+          partialFailMsg;
         if (statusEl) {
           statusEl.textContent = msg;
-          statusEl.className = 'text-xs text-emerald-700 font-semibold';
+          statusEl.className = ocrErrors.length > 0
+            ? 'text-xs text-amber-700 font-semibold'
+            : 'text-xs text-emerald-700 font-semibold';
         }
-        showExpiryToast(`✅ ${pendingOcrItems.length} line items ready for review!`);
+        showExpiryToast(ocrErrors.length > 0
+          ? `⚠️ ${pendingOcrItems.length} items ready, but ${ocrErrors.length} invoice(s) failed: ${ocrErrors[0].error}`
+          : `✅ ${pendingOcrItems.length} line items ready for review!`, ocrErrors.length > 0 ? 8000 : 4000);
         openOcrReviewModal(sourceNames.length === 1 ? sourceNames[0] : `${sourceNames.length} Invoices (${pendingOcrItems.length} Items)`);
       } else {
         // Check if an SSJ invoice consisted solely of non-expiry items (e.g. spectacles/accessories) — auto-publish to /receiving/!
@@ -3793,15 +4269,30 @@ async function handleBatchInvoiceAndCnUpload(files, branch) {
           const dupMsg = ingestRes.alreadyReceived && ingestRes.alreadyReceived.length > 0
             ? ` (Skipped ${ingestRes.alreadyReceived.length} already-closed invoice: #${ingestRes.alreadyReceived.map(d => d.invoiceNo).join(', #')})`
             : '';
+          const partialFailMsg = ocrErrors.length > 0
+            ? ` · ⚠️ ${ocrErrors.length} other invoice(s) failed: ${ocrErrors[0].error}`
+            : '';
           if (statusEl) {
             statusEl.textContent = ingestRes.ingestedLines > 0
-              ? `✓ Filed to OneDrive & published ${ingestRes.ingestedLines} non-expiry SSJ SKU(s) to /receiving/ phone checker!${dupMsg}`
-              : `✓ Filed to OneDrive.${dupMsg}`;
-            statusEl.className = 'text-xs text-emerald-700 font-semibold';
+              ? `✓ Filed to OneDrive & published ${ingestRes.ingestedLines} non-expiry SSJ SKU(s) to /receiving/ phone checker!${dupMsg}${partialFailMsg}`
+              : `✓ Filed to OneDrive.${dupMsg}${partialFailMsg}`;
+            statusEl.className = ocrErrors.length > 0
+              ? 'text-xs text-amber-700 font-semibold'
+              : 'text-xs text-emerald-700 font-semibold';
           }
           showExpiryToast(ingestRes.ingestedLines > 0
-            ? `📦 Published ${ingestRes.ingestedLines} non-expiry SSJ SKU(s) to /receiving/!${dupMsg}`
-            : `⚠️ Invoice(s) already completed in a past closed shipment.${dupMsg}`);
+            ? `📦 Published ${ingestRes.ingestedLines} non-expiry SSJ SKU(s) to /receiving/!${dupMsg}${partialFailMsg}`
+            : `⚠️ Invoice(s) already completed in a past closed shipment.${dupMsg}${partialFailMsg}`, ocrErrors.length > 0 ? 8000 : 5000);
+        } else if (ocrErrors.length > 0) {
+          const firstErr = ocrErrors[0];
+          const errText = `⚠️ Filed ${invCount} invoice(s) to OneDrive, but extraction failed on ${ocrErrors.length} file(s) (${firstErr.file}: ${firstErr.error})`;
+          if (statusEl) {
+            statusEl.textContent = errText;
+            statusEl.className = 'text-xs text-rose-700 font-semibold';
+          }
+          if (typeof showExpiryToast === 'function') {
+            showExpiryToast(`⚠️ Extraction failed: ${firstErr.error}`, 8000);
+          }
         } else if (statusEl) {
           statusEl.textContent = skippedOversized.length > 0
             ? `Archived to OneDrive. ${skippedOversized.length} PDF(s) exceeded 20MB OCR limit — please compress/split for AI extraction.`
@@ -3908,41 +4399,58 @@ function pairInvoiceRowsToItems(rawRows) {
 
   for (const r of rawRows) {
     if (!r || typeof r !== 'object') continue;
-    const type = String(r.type || '').toLowerCase();
-    if (type === 'meta') {
+    const rawType = String(r.type || r.rowType || r.kind || '').trim().toLowerCase();
+    const isMeta = rawType === 'meta' || rawType === 'header' || rawType === 'invoice_meta';
+    const isLot = rawType === 'lot' || rawType === 'batch' || rawType === 'expiry' || rawType === 'lot_row';
+    const isTypedItem = rawType === 'item' || rawType === 'product' || rawType === 'line' || rawType === 'sku' || rawType === 'item_row';
+
+    if (isMeta) {
+      const vVendor = r.vendor || r.supplier || r.supplierName || '';
+      const vInvNo = r.invoiceNo || r.invoiceNumber || r.docNumber || '';
+      const vInvDate = r.invoiceDate || r.date || '';
       invoiceMeta = {
-        vendor: r.vendor ? String(r.vendor).trim() : '',
-        invoiceNo: r.invoiceNo ? String(r.invoiceNo).trim() : '',
-        invoiceDate: r.invoiceDate ? String(r.invoiceDate).trim() : ''
+        vendor: vVendor ? String(vVendor).trim() : '',
+        invoiceNo: vInvNo ? String(vInvNo).trim() : '',
+        invoiceDate: vInvDate ? String(vInvDate).trim() : ''
       };
       continue;
     }
-    if (type === 'lot') {
+
+    const rBatch = r.batchNumber ?? r.lotNo ?? r.lot ?? r.batch ?? '';
+    const rExpiry = r.expiryDate ?? r.expDate ?? r.expirationDate ?? r.expiry ?? '';
+
+    if (isLot) {
       if (!current) continue; // lot before any item: nothing to attach to
-      if (isBlank(r.batchNumber) && isBlank(r.expiryDate)) continue;
+      if (isBlank(rBatch) && isBlank(rExpiry)) continue;
       if (!currentHasLot) {
-        current.batchNumber = isBlank(r.batchNumber) ? '' : r.batchNumber;
-        current.expiryDate = r.expiryDate || '';
+        current.batchNumber = isBlank(rBatch) ? '' : rBatch;
+        current.expiryDate = rExpiry || '';
         currentHasLot = true;
       } else {
         // 2nd lot for the same item -> extra batch row (never shifts other items)
-        const extra = { ...current, batchNumber: isBlank(r.batchNumber) ? '' : r.batchNumber, expiryDate: r.expiryDate || '', splitBatch: true };
+        const extra = { ...current, batchNumber: isBlank(rBatch) ? '' : rBatch, expiryDate: rExpiry || '', splitBatch: true };
         out.push(extra);
       }
       continue;
     }
-    const isItem = type === 'item' || (!type && (r.itemDescription || r.itemName || r.itemCode));
+
+    const rDesc = r.itemDescription || r.description || r.itemName || r.productDescription || r.productName || r.name || '';
+    const rCode = r.itemCode ?? r.code ?? r.sku ?? '';
+    const isItem = isTypedItem || (!rawType && (rDesc || rCode));
     if (!isItem) continue;
-    const q = parseQty(r.quantity);
+
+    const rQty = r.quantity ?? r.qty ?? r.billedQty ?? r.invoicedQty ?? r.sentQty;
+    const q = parseQty(rQty);
+    const rUom = r.uom || r.unit || r.unitOfMeasure || 'UNIT';
     current = {
-      invoiceLineNo: r.lineNo || r.invoiceLineNo,
+      invoiceLineNo: r.lineNo || r.invoiceLineNo || r.no,
       pageNo: r.page || r.pageNo,
-      itemCode: r.itemCode,
-      uom: r.uom ? String(r.uom).trim().toUpperCase() : 'UNIT',
-      itemDescription: r.itemDescription || r.itemName,
+      itemCode: rCode,
+      uom: rUom ? String(rUom).trim().toUpperCase() : 'UNIT',
+      itemDescription: rDesc,
       // legacy (pre-paired) rows keep their own batch/expiry; typed rows start blank and only a LOT row can fill them
-      batchNumber: type === 'item' ? '' : (isBlank(r.batchNumber) ? '' : r.batchNumber),
-      expiryDate: type === 'item' ? '' : (r.expiryDate || ''),
+      batchNumber: isTypedItem ? '' : (isBlank(rBatch) ? '' : rBatch),
+      expiryDate: isTypedItem ? '' : (rExpiry || ''),
       quantityKnown: q.known,
       quantityNum: q.num,
       quantityMissing: !q.known

@@ -4632,6 +4632,164 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(migrated.activeBatchId, 'KS01_WEEK_2026-12-07', 'Migrated activeBatchId must point only to the newest OPEN batch');
   });
 
+  await testAsync('SSJ Digital PDF.js Parser & Gemini 3.x OCR Hardening (v81): local PDF.js extraction (multi-line desc, page-break orphan lot, non-expiry & 0-qty KIV), thought-part stripping, wrapped/truncated JSON recovery, Windows MIME fix & non-swallowed OCR errors', async () => {
+    const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+    const swMatch = swSrc.match(/pmg-hub-cache-v(\d+)/);
+    assert(swMatch && parseInt(swMatch[1], 10) >= 81, 'sw.js must be bumped to pmg-hub-cache-v81+');
+
+    const sb = createBrowserSandbox();
+    sb.ctx.setTimeout = (fn, ms) => { if (!ms && typeof fn === 'function') Promise.resolve().then(fn); return 0; };
+    sb.ctx.window.setTimeout = sb.ctx.setTimeout;
+    const statusEl = { textContent: '', className: '' };
+    const spinnerEl = { classList: { add() {}, remove() {} } };
+    const modalEl = { classList: { add() {}, remove() {} } };
+    const pubCb = { checked: false };
+    const origGetEl = sb.ctx.document.getElementById;
+    sb.ctx.document.getElementById = (id) => {
+      if (id === 'expiryOcrStatus') return statusEl;
+      if (id === 'expiryOcrSpinner') return spinnerEl;
+      if (id === 'expiryOcrModal') return modalEl;
+      if (id === 'expiryOcrPublishToReceiving') return pubCb;
+      return origGetEl ? origGetEl(id) : null;
+    };
+
+    let fetchCalls = 0;
+    sb.ctx.fetch = async () => {
+      fetchCalls++;
+      return { ok: false, status: 500, json: async () => ({ error: { message: 'Should not hit Gemini on digital SSJ PDF' } }) };
+    };
+    sb.ctx.window.fetch = sb.ctx.fetch;
+
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'data.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'auth.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'db.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'hq_return_policy.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'expiry.js'), 'utf8'), sb.ctx);
+
+    const w = sb.ctx.window;
+
+    // 1. Windows application/octet-stream & x-pdf MIME normalization
+    assert.strictEqual(w.resolveOcrMimeType({ name: 'SSJ 451285 RM115.20 - DEC INV 2026.pdf', type: 'application/octet-stream' }), 'application/pdf');
+    assert.strictEqual(w.resolveOcrMimeType({ name: 'SSJ 451289.PDF', type: 'application/x-pdf' }), 'application/pdf');
+    assert.strictEqual(w.resolveOcrMimeType({ name: 'photo.jpg', type: '' }), 'image/jpeg');
+
+    // 2. Gemini 3.x thought-part stripping + wrapped/truncated JSON recovery
+    const nonThought = w.extractGeminiNonThoughtText({
+      candidates: [{
+        content: {
+          parts: [
+            { thought: true, text: 'Let me think step by step about this invoice...' },
+            { text: '{"rows":[{"type":"header","supplier":"SSJ Pharma Sdn Bhd","invoiceNumber":"451379","date":"11/12/2026"},{"type":"product","lineNo":1,"code":"149480","description":"MEDICPLAST TERRACOOL","qty":3,"unit":"BOX6"},{"type":"batch","lotNo":"20260620","expDate":"19/06/2029"}]}' }
+          ]
+        }
+      }]
+    });
+    assert(!nonThought.includes('step by step'), 'extractGeminiNonThoughtText must skip thought:true parts');
+    const parsedWrapped = w.parseGeminiInvoiceJsonRows(nonThought);
+    assert.strictEqual(parsedWrapped.length, 3, 'parseGeminiInvoiceJsonRows must unwrap {"rows":[...]} object');
+    const pairedAlias = w.pairInvoiceRowsToItems(parsedWrapped);
+    assert.strictEqual(pairedAlias.length, 1);
+    assert.strictEqual(pairedAlias[0].itemCode, '149480');
+    assert.strictEqual(pairedAlias[0].batchNumber, '20260620');
+    assert.strictEqual(pairedAlias[0].expiryDate, '19/06/2029');
+    assert.strictEqual(pairedAlias.invoiceMeta.invoiceNo, '451379');
+
+    // Truncated JSON array recovery
+    const truncated = '[{"type":"item","lineNo":1,"itemCode":"101807","uom":"BOX500","itemDescription":"PN GLUMET","quantity":3},{"type":"lot","batchNumber":"GL2601","expiryDate":"31/08/2028"},{"type":"item","lineNo":2,"itemCode":"116600","itemDesc';
+    const salvaged = w.parseGeminiInvoiceJsonRows(truncated);
+    assert.strictEqual(salvaged.length, 2, 'Truncated JSON recovery must salvage all complete objects before cutoff');
+
+    // 3. Deterministic local PDF.js SSJ 2-page parsing (wrapped desc, page-break orphan lot, non-expiry Victoria specs, 0-qty KIV)
+    const page1Lines = [
+      'SSJ Pharma Sdn Bhd',
+      'Tax Invoice No.: 451379',
+      'Invoice Date : 11-12-26',
+      'No. Item Description Quantity Unit of Measure MAL/MDA',
+      '35 149480 MEDICPLAST TERRACOOL REFRESHING 3 BOX6 GA8751621-12345',
+      'COOLING GEL PATCH 6S',
+      'Lot No. : 20260620 Expiration Date :19-06-29',
+      '36 116600 V-INFINITY NEOFLEX SOFTGEL 30S 2 BOX30 MAL19086001N'
+    ];
+    const page2Lines = [
+      'SSJ Pharma Sdn Bhd',
+      'Page 2 of 2',
+      'No. Item Description Quantity Unit of Measure MAL/MDA',
+      'Lot No. : 0220826M Expiration Date :31-08-28',
+      '37 139141 VICTORIA V5001-TR READING GLASS 1 UNIT',
+      'ANTI BLUE LIGHT 3.00',
+      '38 119900 KIV OUT OF STOCK VITAMIN C 0 BOT30 MAL20010001X'
+    ];
+    const ssjRows = w.parseSsjDigitalPdfPagesToRows([page1Lines, page2Lines], 'SSJ 451379 16052.30 - DEC 2026 INV.pdf');
+    const pairedSsj = w.pairInvoiceRowsToItems(ssjRows);
+    assert.strictEqual(pairedSsj.invoiceMeta.invoiceNo, '451379');
+    assert.strictEqual(pairedSsj.invoiceMeta.invoiceDate, '11/12/2026');
+    assert.strictEqual(pairedSsj.length, 4, 'All 4 SSJ item lines must be extracted');
+    assert(pairedSsj[0].itemDescription.includes('COOLING GEL PATCH 6S'), 'Wrapped description must join onto line 35');
+    assert.strictEqual(pairedSsj[0].expiryDate, '19/06/2029');
+    assert.strictEqual(pairedSsj[1].itemCode, '116600', 'Line 36 Neoflex at bottom of Page 1');
+    assert.strictEqual(pairedSsj[1].batchNumber, '0220826M', 'Orphan Lot No. at top of Page 2 must pair to Page 1 last item (Line 36)');
+    assert.strictEqual(pairedSsj[1].expiryDate, '31/08/2028');
+    assert.strictEqual(pairedSsj[2].itemCode, '139141', 'Line 37 Victoria reading glass');
+    assert.strictEqual(pairedSsj[2].expiryDate, '', 'Victoria specs must stay non-expiry (never inherit another item lot)');
+    assert.strictEqual(pairedSsj[3].quantityNum, 0, 'Line 38 KIV must keep quantity 0');
+
+    // 4. End-to-end extractInvoiceItemsFromPdf with mocked pdfjsLib -> stages 3 billed SKUs for /receiving/ & returns 2 expiry items with 0 Gemini calls!
+    const buildMockPage = (lines) => ({
+      getTextContent: async () => ({
+        items: lines.map((str, idx) => ({ str, transform: [1, 0, 0, 1, 20, 750 - idx * 14] }))
+      })
+    });
+    w.pdfjsLib = {
+      GlobalWorkerOptions: {},
+      getDocument: () => ({
+        promise: Promise.resolve({
+          numPages: 2,
+          getPage: async (p) => buildMockPage(p === 1 ? page1Lines : page2Lines)
+        })
+      })
+    };
+
+    const mockDigitalFile = {
+      name: 'SSJ 451379 16052.30 - DEC 2026 INV.pdf',
+      type: 'application/octet-stream',
+      size: 12000,
+      arrayBuffer: async () => new Uint8Array([37, 80, 68, 70]).buffer
+    };
+
+    const expiryItems = await sb.ctx.extractInvoiceItemsFromPdf(mockDigitalFile, 'Kota Sentosa');
+    assert.strictEqual(fetchCalls, 0, 'Digital SSJ PDF must extract locally via PDF.js without calling Gemini API');
+    assert.strictEqual(expiryItems.length, 2, 'Stock Expiry list must keep only the 2 expiry-bearing qty>0 items (Medicplast + Neoflex)');
+    assert.strictEqual(expiryItems[0].ocrModel, 'pdfjs-ssj-local');
+    const staged = w._pmgStagedReceivingByFile[mockDigitalFile.name];
+    assert(staged && staged.isSsj, 'SSJ invoice must be staged in _pmgStagedReceivingByFile for /receiving/');
+    assert.strictEqual(staged.invoiceNo, '451379');
+    assert.strictEqual(staged.items.length, 3, 'Receiving stage must include ALL 3 qty>0 billed SKUs (including non-expiry Victoria specs, excluding 0-qty KIV)');
+    assert(staged.items.some(i => i.itemCode === '139141' && !i.hasExpiry), 'Victoria reading glass must be staged for /receiving/ with hasExpiry=false');
+
+    // 5. Non-swallowed OCR error surfacing in handleBatchInvoiceAndCnUpload (scanned PDF + no API key)
+    w.pdfjsLib = {
+      GlobalWorkerOptions: {},
+      getDocument: () => ({
+        promise: Promise.resolve({
+          numPages: 1,
+          getPage: async () => ({ getTextContent: async () => ({ items: [] }) })
+        })
+      })
+    };
+    sb.ctx.localStorage.removeItem('pmg_gemini_key');
+    w.getGlobalGeminiKey = () => '';
+    const scannedPdfFile = {
+      name: 'SSJ 451410 RM89.00 - DEC INV 2026.pdf',
+      type: 'application/pdf',
+      size: 25000,
+      arrayBuffer: async () => new Uint8Array([37, 80, 68, 70]).buffer
+    };
+    await sb.ctx.handleBatchInvoiceAndCnUpload([scannedPdfFile], 'Kota Sentosa');
+    assert.strictEqual(w._pmgLastBatchOcrErrors.length, 1, 'Failed extraction must be recorded in _pmgLastBatchOcrErrors');
+    assert(statusEl.textContent.includes('extraction failed') && statusEl.textContent.includes('API key'), 'Status bar must display explicit OCR failure reason instead of hiding behind "No inventory items extracted."');
+    assert(statusEl.className.includes('text-rose-700'), 'OCR failure status must be highlighted in rose/red');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();
