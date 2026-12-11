@@ -5271,6 +5271,133 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(phone.getOpenBatch(), null, 'Phone must also purge deleted empty shipment without resurrecting it');
   });
 
+  await testAsync('Combined SSJ Email PDF Auto-Splitter & HQ Accounts SOP Auto-Labeller (v88): splits multi-invoice Invoices_(Sales).pdf into individual HQ-named PDFs, files each to OneDrive, and parses IVDC/GMD/VALUE lines with 0 gaps', async () => {
+    const sb = createBrowserSandbox();
+    sb.ctx.setTimeout = (fn, ms) => { if (!ms && typeof fn === 'function') Promise.resolve().then(fn); return 0; };
+    sb.ctx.window.setTimeout = sb.ctx.setTimeout;
+    const statusEl = { textContent: '', className: '' };
+    const spinnerEl = { classList: { add() {}, remove() {} } };
+    const modalEl = { classList: { add() {}, remove() {} } };
+    const pubCb = { checked: false };
+    const origGetEl = sb.ctx.document.getElementById;
+    sb.ctx.document.getElementById = (id) => {
+      if (id === 'expiryOcrStatus') return statusEl;
+      if (id === 'expiryOcrSpinner') return spinnerEl;
+      if (id === 'expiryOcrModal') return modalEl;
+      if (id === 'expiryOcrPublishToReceiving') return pubCb;
+      return origGetEl ? origGetEl(id) : null;
+    };
+
+    let geminiCalls = 0;
+    sb.ctx.fetch = async () => { geminiCalls++; return { ok: false, status: 500, json: async () => ({}) }; };
+    sb.ctx.window.fetch = sb.ctx.fetch;
+
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'data.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'auth.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'db.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'hq_return_policy.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'expiry.js'), 'utf8'), sb.ctx);
+
+    const w = sb.ctx.window;
+
+    // 3-page combined SSJ PDF containing 2 invoices:
+    //  - Invoice #453767 (Page 1/1, Document Date 09 December 2026, Total 734.50, VALUEP9 UOM)
+    //  - Invoice #453675 (Page 1/2 + Page 2/2, Document Date 07 December 2026, Total 15,540.50, IVDC + GMD reg codes + orphan page-break lot)
+    const combinedPages = [
+      [
+        'SSJ Pharma Sdn Bhd',
+        'Page 1 / 1',
+        'Invoice',
+        'PMG PHARMACY (KOTA SENTOSA) SDN BHD - TRADE Invoice No. 453767',
+        'PENRISSEN ROAD, 93250 KUCHING, SARAWAK. Document Date 09 December 2026',
+        'No. Item Description Quantity Measure MAL/MDA Excl. VAT Excl. VAT',
+        "1 151573 BLACKMORES GLUCOSAMINE 1500MG 5 VALUEP9 MAL08091399XCR 146.90 734.50",
+        "TAB 30'SX3 (VALUEPACK) 0",
+        'Lot No. : 328534 Expiration Date :30-11-28',
+        'Total MYR Incl. VAT 734.50'
+      ],
+      [
+        'SSJ Pharma Sdn Bhd',
+        'Page 1 / 2',
+        'Invoice',
+        'PMG PHARMACY (KOTA SENTOSA) SDN BHD - TRADE Invoice No. 453675',
+        'PENRISSEN ROAD, 93250 KUCHING, SARAWAK. Document Date 07 December 2026',
+        'No. Item Description Quantity Measure MAL/MDA Excl. VAT Excl. VAT',
+        "1 111395 ACCU-CHEK GUIDE TEST STRIP 50'S 2 BOT50 IVDC5735021-56117 72.85 145.70",
+        'Lot No. : 20260611 Expiration Date :11-06-28',
+        "2 104929 HANSAPLAST ELASTIC 20'S 1 UNIT GMD52151186917A 3.65 3.65"
+      ],
+      [
+        'SSJ Pharma Sdn Bhd',
+        'Page 2 / 2',
+        'No. Item Description Quantity Measure MAL/MDA Excl. VAT Excl. VAT',
+        'Lot No. : HP2601 Expiration Date :31-12-28',
+        'Subtotal 15,540.50',
+        'Total MYR Incl. VAT 15,540.50'
+      ]
+    ];
+
+    // 1. Verify planCombinedSsjPdfSplit
+    const plan = w.planCombinedSsjPdfSplit(combinedPages);
+    assert.strictEqual(plan.length, 2, 'Must detect 2 distinct SSJ invoices in combined PDF');
+    assert.strictEqual(plan[0].hqFileName, 'SSJ 453767 RM734.50 - DEC INV 2026.pdf');
+    assert.deepStrictEqual(Array.from(plan[0].pageIndices), [0]);
+    assert.strictEqual(plan[1].hqFileName, 'SSJ 453675 RM15540.50 - DEC INV 2026.pdf');
+    assert.deepStrictEqual(Array.from(plan[1].pageIndices), [1, 2]);
+
+    // 2. End-to-end handleBatchInvoiceAndCnUpload with mocked pdfjsLib + PDFLib + OneDrive
+    w.pdfjsLib = {
+      GlobalWorkerOptions: {},
+      getDocument: () => ({
+        promise: Promise.resolve({
+          numPages: combinedPages.length,
+          getPage: async (p) => ({
+            getTextContent: async () => ({
+              items: combinedPages[p - 1].map((str, idx) => ({ str, transform: [1, 0, 0, 1, 20, 750 - idx * 14] }))
+            })
+          })
+        })
+      })
+    };
+    w.PDFLib = {
+      PDFDocument: {
+        load: async () => ({ _src: true }),
+        create: async () => {
+          const pages = [];
+          return {
+            copyPages: async (_src, idxs) => idxs.map(i => ({ pageIndex: i })),
+            addPage: (pg) => pages.push(pg),
+            save: async () => new Uint8Array([37, 80, 68, 70, pages.length])
+          };
+        }
+      }
+    };
+    const filedToOneDrive = [];
+    w.pmgOneDriveSync = {
+      saveInvoiceOrCnToOneDrive: async (fileObj, branchName, parsedMeta) => {
+        filedToOneDrive.push({ name: fileObj.name, vendor: parsedMeta.vendor, monthFolder: parsedMeta.monthFolder, year: parsedMeta.year, amount: parsedMeta.amount });
+        return { success: true };
+      }
+    };
+
+    const rawCombinedFile = {
+      name: 'Invoices_(Sales).pdf',
+      type: 'application/pdf',
+      size: 4096,
+      arrayBuffer: async () => new Uint8Array([37, 80, 68, 70]).buffer
+    };
+
+    await sb.ctx.handleBatchInvoiceAndCnUpload([rawCombinedFile], 'Kota Sentosa');
+    assert.strictEqual(geminiCalls, 0, 'Digital combined SSJ email PDF must split & extract locally with 0 Gemini calls');
+    assert.strictEqual(filedToOneDrive.length, 2, 'Both split HQ-labelled invoices must be filed individually to OneDrive');
+    assert.strictEqual(filedToOneDrive[0].name, 'SSJ 453767 RM734.50 - DEC INV 2026.pdf');
+    assert.strictEqual(filedToOneDrive[0].vendor, 'SSJ');
+    assert.strictEqual(filedToOneDrive[0].monthFolder, '12 - December');
+    assert.strictEqual(filedToOneDrive[1].name, 'SSJ 453675 RM15540.50 - DEC INV 2026.pdf');
+    assert.strictEqual(w.getPendingOcrItems().length, 3, 'All 3 SKU lines across both split invoices must be extracted (VALUEP9 + IVDC + GMD page-break lot)');
+    assert.strictEqual(Object.keys(w._pmgStagedReceivingByFile).length, 2, 'Both split invoices must be staged cleanly for /receiving/');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

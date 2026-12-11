@@ -3571,9 +3571,45 @@ function loadExpiryPdfJsLibrary() {
   return _expiryPdfJsPromise;
 }
 
+// Lazy-load pdf-lib (client-side PDF splitting for combined SSJ email PDFs like Invoices_(Sales).pdf)
+let _expiryPdfLibPromise = null;
+function loadExpiryPdfLib() {
+  if (typeof window !== 'undefined' && window.PDFLib && window.PDFLib.PDFDocument && typeof window.PDFLib.PDFDocument.load === 'function') {
+    return Promise.resolve(window.PDFLib);
+  }
+  if (_expiryPdfLibPromise) return _expiryPdfLibPromise;
+  if (typeof document === 'undefined' || !document.head) return Promise.resolve(null);
+
+  const CDN_PRIMARY = 'https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js';
+  const CDN_FALLBACK = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
+
+  const loadScript = (src) => new Promise((resolve) => {
+    let settled = false;
+    const finish = (lib) => { if (!settled) { settled = true; resolve(lib); } };
+    const timer = setTimeout(() => finish(window.PDFLib || null), 8000);
+    const s = document.createElement('script');
+    s.src = src;
+    s.async = true;
+    s.onload = () => { clearTimeout(timer); finish(window.PDFLib || null); };
+    s.onerror = () => { clearTimeout(timer); finish(null); };
+    document.head.appendChild(s);
+  });
+
+  _expiryPdfLibPromise = loadScript(CDN_PRIMARY).then(lib => lib || loadScript(CDN_FALLBACK));
+  return _expiryPdfLibPromise;
+}
+
+const MONTH_NAME_TO_NUM = {
+  JAN: 1, JANUARY: 1, FEB: 2, FEBRUARY: 2, MAR: 3, MARCH: 3, APR: 4, APRIL: 4,
+  MAY: 5, JUN: 6, JUNE: 6, JUL: 7, JULY: 7, AUG: 8, AUGUST: 8,
+  SEP: 9, SEPT: 9, SEPTEMBER: 9, OCT: 10, OCTOBER: 10, NOV: 11, NOVEMBER: 11, DEC: 12, DECEMBER: 12
+};
+const MONTH_NUM_TO_ABBR = ['', 'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
 function normalizeInvoiceDateTextToDmy(rawDate) {
   const s = String(rawDate || '').trim();
   if (!s) return '';
+  // Pattern 1: DD/MM/YYYY or DD-MM-YY
   const mFull = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})$/);
   if (mFull) {
     const dd = mFull[1].padStart(2, '0');
@@ -3582,6 +3618,19 @@ function normalizeInvoiceDateTextToDmy(rawDate) {
     if (yyyy.length === 2) yyyy = (parseInt(yyyy, 10) >= 70 ? '19' : '20') + yyyy;
     return `${dd}/${mm}/${yyyy}`;
   }
+  // Pattern 2: "07 December 2026" or "09 Dec 26"
+  const mWord = s.match(/^(\d{1,2})[\s\-\/,]+([A-Za-z]{3,9})[\s\-\/,]+(\d{2,4})$/);
+  if (mWord) {
+    const mNum = MONTH_NAME_TO_NUM[mWord[2].toUpperCase()];
+    if (mNum) {
+      const dd = mWord[1].padStart(2, '0');
+      const mm = String(mNum).padStart(2, '0');
+      let yyyy = mWord[3];
+      if (yyyy.length === 2) yyyy = (parseInt(yyyy, 10) >= 70 ? '19' : '20') + yyyy;
+      return `${dd}/${mm}/${yyyy}`;
+    }
+  }
+  // Pattern 3: MM/YYYY or MM-YY
   const mMy = s.match(/^(\d{1,2})[-\/.](\d{2,4})$/);
   if (mMy) {
     const mmNum = parseInt(mMy[1], 10);
@@ -3594,6 +3643,264 @@ function normalizeInvoiceDateTextToDmy(rawDate) {
   }
   return s;
 }
+
+function extractSsjDocumentDateFromText(text) {
+  const src = String(text || '');
+  // Priority 1: SSJ ERP "Document Date 07 December 2026" or "Invoice Date : 07/12/2026"
+  const mWord = src.match(/(?:Document|Invoice|Doc\.?)\s+Date\s*[:.]?\s*(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{2,4})/i);
+  if (mWord) return normalizeInvoiceDateTextToDmy(mWord[1]);
+  const mNum = src.match(/(?:Document|Invoice|Doc\.?)\s+Date\s*[:.]?\s*(\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4})/i);
+  if (mNum) return normalizeInvoiceDateTextToDmy(mNum[1]);
+  return '';
+}
+
+/**
+ * Formats an SSJ invoice filename strictly according to HQ Accounts Department SOP:
+ * "SSJ <InvoiceNo> RM<TotalAmount> - <MON> <INV|CN> <YYYY>.pdf"
+ * e.g. "SSJ 453675 RM15540.50 - DEC INV 2026.pdf"
+ */
+function buildHqAccountsSsjFilename({ invoiceNo, totalAmount, invoiceDate, docType = 'INV' }) {
+  const cleanNo = String(invoiceNo || 'UNKNOWN').replace(/[<>:"/\\|?*]/g, '').trim();
+  const cleanAmt = String(totalAmount || '').replace(/,/g, '').replace(/^RM\s*/i, '').trim();
+  let monthAbbr = MONTH_NUM_TO_ABBR[new Date().getMonth() + 1] || 'DEC';
+  let yearStr = String(new Date().getFullYear());
+  const dmy = normalizeInvoiceDateTextToDmy(invoiceDate);
+  const dMatch = dmy.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (dMatch) {
+    const mIdx = parseInt(dMatch[2], 10);
+    if (mIdx >= 1 && mIdx <= 12) monthAbbr = MONTH_NUM_TO_ABBR[mIdx];
+    yearStr = dMatch[3];
+  }
+  const typeTag = String(docType || 'INV').toUpperCase() === 'CN' ? 'CN' : 'INV';
+  const amtPart = cleanAmt ? ` RM${cleanAmt}` : '';
+  return `SSJ ${cleanNo}${amtPart} - ${monthAbbr} ${typeTag} ${yearStr}.pdf`;
+}
+window.buildHqAccountsSsjFilename = buildHqAccountsSsjFilename;
+
+/**
+ * Detects whether a digital SSJ Pharma PDF (such as SSJ's combined email "Invoices_(Sales).pdf")
+ * contains multiple invoices (or an unlabelled single SSJ invoice), groups pages per invoice,
+ * and computes each invoice's exact HQ Accounts SOP filename.
+ */
+function planCombinedSsjPdfSplit(pageLinesArray) {
+  if (!Array.isArray(pageLinesArray) || pageLinesArray.length === 0) return [];
+  const fullText = pageLinesArray.map(pl => (Array.isArray(pl) ? pl.join('\n') : '')).join('\n');
+  if (!/ssj\s*pharma/i.test(fullText)) return [];
+
+  const groups = [];
+  let current = null;
+
+  pageLinesArray.forEach((lines, pageIdx) => {
+    const txt = Array.isArray(lines) ? lines.join('\n') : '';
+    const invNoM = txt.match(/(?:Invoice|Tax\s*Invoice|Credit\s*(?:Memo|Note))\s*(?:No\.?|#)\s*[:.]?\s*([A-Z0-9-]{4,16})/i);
+    const pageM = txt.match(/\bPage\s+(\d+)\s*(?:\/|of)\s*(\d+)\b/i);
+    const pageNumInDoc = pageM ? parseInt(pageM[1], 10) : 0;
+    const isStart = Boolean(invNoM) || (pageNumInDoc === 1);
+
+    if (isStart || !current) {
+      const docType = /\bCredit\s*(?:Memo|Note)\b/i.test(txt) ? 'CN' : 'INV';
+      current = {
+        invoiceNo: invNoM ? invNoM[1].trim() : '',
+        docType,
+        invoiceDate: extractSsjDocumentDateFromText(txt),
+        totalAmount: '',
+        pageIndices: [],
+        pageLines: []
+      };
+      groups.push(current);
+    }
+
+    current.pageIndices.push(pageIdx);
+    current.pageLines.push(Array.isArray(lines) ? lines : []);
+
+    if (!current.invoiceNo && invNoM) current.invoiceNo = invNoM[1].trim();
+    if (!current.invoiceDate) current.invoiceDate = extractSsjDocumentDateFromText(txt);
+
+    // Extract invoice grand total (e.g. "Total MYR Incl. VAT 15,540.50" or "Subtotal 516.60")
+    const totM = txt.match(/Total\s+(?:MYR|RM)?\s*(?:Incl\.?\s*(?:VAT|SST|GST))?\s*[:.]?\s*(?:RM\s*)?([\d,]+\.\d{2})/i)
+      || txt.match(/Grand\s+Total\s*[:.]?\s*(?:RM\s*)?([\d,]+\.\d{2})/i)
+      || txt.match(/Subtotal\s*[:.]?\s*(?:RM\s*)?([\d,]+\.\d{2})/i);
+    if (totM) {
+      current.totalAmount = totM[1].replace(/,/g, '').trim();
+    }
+  });
+
+  // Require at least one valid numbered SSJ invoice
+  const validGroups = groups.filter(g => g.invoiceNo && /\d{4,}/.test(g.invoiceNo));
+  if (validGroups.length === 0) return [];
+
+  return validGroups.map(g => ({
+    ...g,
+    hqFileName: buildHqAccountsSsjFilename({
+      invoiceNo: g.invoiceNo,
+      totalAmount: g.totalAmount,
+      invoiceDate: g.invoiceDate,
+      docType: g.docType
+    })
+  }));
+}
+window.planCombinedSsjPdfSplit = planCombinedSsjPdfSplit;
+
+/**
+ * Extracts ordered visual text lines from a PDF buffer using PDF.js.
+ */
+async function extractOrderedLinesFromPdfBuffer(pdfjsLib, buf) {
+  const pdfDoc = await pdfjsLib.getDocument({ data: new Uint8Array(buf.slice(0)) }).promise;
+  let scannerMetaHit = '';
+  if (typeof pdfDoc.getMetadata === 'function') {
+    try {
+      const meta = await pdfDoc.getMetadata();
+      const info = meta?.info || {};
+      const metaStr = `${info.Creator || ''} ${info.Producer || ''} ${info.Subject || ''}`.trim();
+      const m = metaStr.match(SCANNER_PDF_META_REGEX);
+      if (m) scannerMetaHit = metaStr;
+    } catch (_) {}
+  }
+
+  const pageLinesArray = [];
+  for (let p = 1; p <= pdfDoc.numPages; p++) {
+    const page = await pdfDoc.getPage(p);
+    const tc = await page.getTextContent();
+    const rawItems = (tc && Array.isArray(tc.items)) ? tc.items : [];
+    const rowBuckets = [];
+    for (const frag of rawItems) {
+      const rawStr = String(frag?.str || '');
+      const txt = rawStr.trim();
+      if (!txt) continue;
+      const x = Array.isArray(frag.transform) ? Number(frag.transform[4]) || 0 : 0;
+      const y = Array.isArray(frag.transform) ? Number(frag.transform[5]) || 0 : 0;
+      const w = Number(frag?.width) || 0;
+      let bucket = rowBuckets.find(b => Math.abs(b.y - y) <= 3.2);
+      if (!bucket) {
+        bucket = { y, parts: [] };
+        rowBuckets.push(bucket);
+      }
+      bucket.parts.push({
+        x,
+        w,
+        txt,
+        startsWithSpace: /^\s/.test(rawStr),
+        endsWithSpace: /\s$/.test(rawStr)
+      });
+    }
+    rowBuckets.sort((a, b) => b.y - a.y);
+    const lines = rowBuckets.map(b => {
+      b.parts.sort((a, b2) => a.x - b2.x);
+      let line = '';
+      for (let i = 0; i < b.parts.length; i++) {
+        const cur = b.parts[i];
+        if (i === 0) {
+          line = cur.txt;
+        } else {
+          const prev = b.parts[i - 1];
+          const gap = prev.w > 0 ? (cur.x - (prev.x + prev.w)) : 99;
+          const needSpace = prev.endsWithSpace || cur.startsWithSpace || prev.w <= 0 || gap > 1.2;
+          line += (needSpace ? ' ' : '') + cur.txt;
+        }
+      }
+      return line.replace(/\s+/g, ' ').trim();
+    }).filter(Boolean);
+    pageLinesArray.push(lines);
+  }
+
+  return { pageLinesArray, scannerMetaHit, numPages: pdfDoc.numPages };
+}
+
+/**
+ * Automatically splits a combined SSJ Pharma PDF (e.g. "Invoices_(Sales).pdf" with 13 invoices)
+ * into individual HQ-Accounts-labelled PDF File objects (e.g. "SSJ 453675 RM15540.50 - DEC INV 2026.pdf"),
+ * or auto-renames an unlabelled single emailed SSJ PDF into HQ Accounts SOP format!
+ */
+async function splitCombinedSsjPdfIfNeeded(file, onStatus) {
+  if (!file || resolveOcrMimeType(file) !== 'application/pdf') return { wasSplit: false, files: [file], renamedCount: 0 };
+  if (file.size && file.size > MAX_OCR_INLINE_PDF_BYTES) return { wasSplit: false, files: [file], renamedCount: 0 };
+
+  const pdfjsLib = await loadExpiryPdfJsLibrary();
+  if (!pdfjsLib || typeof pdfjsLib.getDocument !== 'function') return { wasSplit: false, files: [file], renamedCount: 0 };
+
+  try {
+    const buf = await readRawFileAsArrayBuffer(file);
+    if (!buf || buf.byteLength === 0) return { wasSplit: false, files: [file], renamedCount: 0 };
+
+    const { pageLinesArray, scannerMetaHit } = await extractOrderedLinesFromPdfBuffer(pdfjsLib, buf);
+    const plan = planCombinedSsjPdfSplit(pageLinesArray);
+    if (!plan || plan.length === 0) {
+      return { wasSplit: false, files: [file], renamedCount: 0 };
+    }
+
+    const wrapMemPdf = (bytes, hqName, pageLines) => {
+      const copied = new Uint8Array(bytes);
+      let outFile = null;
+      if (typeof File === 'function') {
+        try {
+          outFile = new File([copied], hqName, { type: 'application/pdf', lastModified: Date.now() });
+        } catch (_) {}
+      }
+      if (!outFile) {
+        outFile = {
+          name: hqName,
+          type: 'application/pdf',
+          size: copied.byteLength,
+          lastModified: Date.now(),
+          arrayBuffer: async () => copied.slice(0).buffer
+        };
+      }
+      outFile._pmgInMemorySnapshot = true;
+      outFile._pmgPreExtractedPageLines = pageLines;
+      outFile._pmgScannerMetaHit = scannerMetaHit || '';
+      return outFile;
+    };
+
+    // Case 1: Single SSJ invoice PDF with generic filename (e.g. "Invoices_(Sales).pdf") -> auto-label to HQ Accounts SOP format!
+    if (plan.length === 1) {
+      const g = plan[0];
+      const alreadyHqNamed = /^\s*SSJ\s+\d{4,}\s+RM/i.test(file.name || '');
+      const targetName = alreadyHqNamed ? file.name : g.hqFileName;
+      const outFile = wrapMemPdf(buf.slice(0), targetName, g.pageLines);
+      return {
+        wasSplit: false,
+        renamedCount: alreadyHqNamed ? 0 : 1,
+        files: [outFile],
+        plan
+      };
+    }
+
+    // Case 2: Combined multi-invoice SSJ PDF (e.g. 13 invoices in 29 pages) -> split into individual HQ-labelled PDFs!
+    if (typeof onStatus === 'function') {
+      onStatus(`Detected ${plan.length} combined SSJ invoices in ${file.name} — splitting & labelling for HQ Accounts…`);
+    }
+    const pdfLib = await loadExpiryPdfLib();
+    if (!pdfLib || !pdfLib.PDFDocument) {
+      throw new Error(`Detected ${plan.length} combined SSJ invoices in ${file.name}, but PDF splitter library (pdf-lib) failed to load. Please check internet connection and retry.`);
+    }
+
+    const srcDoc = await pdfLib.PDFDocument.load(buf.slice(0));
+    const splitFiles = [];
+    for (let i = 0; i < plan.length; i++) {
+      const g = plan[i];
+      if (typeof onStatus === 'function') {
+        onStatus(`Splitting invoice ${i + 1}/${plan.length}: ${g.hqFileName}…`);
+      }
+      const dstDoc = await pdfLib.PDFDocument.create();
+      const copiedPages = await dstDoc.copyPages(srcDoc, g.pageIndices);
+      copiedPages.forEach(pg => dstDoc.addPage(pg));
+      const splitBytes = await dstDoc.save();
+      splitFiles.push(wrapMemPdf(splitBytes, g.hqFileName, g.pageLines));
+    }
+
+    console.info(`[PMG Expiry] Auto-split ${file.name} into ${splitFiles.length} HQ-labelled SSJ PDFs:`, splitFiles.map(f => f.name));
+    return {
+      wasSplit: true,
+      renamedCount: splitFiles.length,
+      files: splitFiles,
+      plan
+    };
+  } catch (err) {
+    console.warn(`[PMG Expiry] Combined SSJ PDF split notice on ${file.name}:`, err?.message || err);
+    return { wasSplit: false, files: [file], renamedCount: 0 };
+  }
+}
+window.splitCombinedSsjPdfIfNeeded = splitCombinedSsjPdfIfNeeded;
 
 /**
  * Deterministic parser for digital SSJ Pharma PDFs (page-ordered visual text lines -> flat meta/item/lot rows).
@@ -3609,13 +3916,10 @@ function parseSsjDigitalPdfPagesToRows(pageLinesArray, fileName = '') {
 
   const parsedFn = typeof parseInvoiceOrCnFilename === 'function' ? parseInvoiceOrCnFilename(fileName) : {};
   let invoiceNo = parsedFn.docNumber || '';
-  let invoiceDate = '';
+  let invoiceDate = extractSsjDocumentDateFromText(allText);
 
-  const invNoMatch = allText.match(/(?:Invoice|Tax\s*Invoice|Doc(?:ument)?)\s*(?:No\.?|#)\s*[:.]?\s*([A-Z0-9-]{4,16})/i);
+  const invNoMatch = allText.match(/(?:Invoice|Tax\s*Invoice|Credit\s*(?:Memo|Note)|Doc(?:ument)?)\s*(?:No\.?|#)\s*[:.]?\s*([A-Z0-9-]{4,16})/i);
   if (invNoMatch && /\d{4,}/.test(invNoMatch[1])) invoiceNo = invNoMatch[1].trim();
-
-  const invDateMatch = allText.match(/(?:Invoice\s*)?Date\s*[:.]?\s*(\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4})/i);
-  if (invDateMatch) invoiceDate = normalizeInvoiceDateTextToDmy(invDateMatch[1]);
 
   const rows = [];
   rows.push({
@@ -3629,16 +3933,17 @@ function parseSsjDigitalPdfPagesToRows(pageLinesArray, fileName = '') {
   const isBoilerplateLine = (line) => {
     const t = line.trim();
     if (!t) return true;
-    if (/^(?:SSJ\s*Pharma|No\.\s*52|SRW,\s*MALAYSIA|Tel\s*:|TIN\s*No|SST\s*No|Bill\s*To|Deliver\s*To|Ship\s*To|PMG\s*PHARMACY|Page\s+\d+\s+of\s+\d+|Sales\s*Rep|Prepared\s*By|Received\s*By|Total\s*Amount|Sub\s*Total|Grand\s*Total|Net\s*Total|Ringgit|E\.\s*&\s*O\.E|Terms\s*:|Invoice\s*No|Tax\s*Invoice|Delivery\s*Order|Account\s*No|Customer\s*Code)/i.test(t)) return true;
+    if (/^(?:SSJ\s*Pharma|\(\d{8,}\)|No\.\s*52|SRW,\s*MALAYSIA|Tel\s*:|TIN\s*No|SST\s*No|Bill[-\s]to|Deliver\s*To|Ship\s*To|PMG\s*PHARMACY|G\/F,\s*NO\.7|PENRISSEN\s*ROAD|Kuching,\s*93250|Sarawak|MALAYSIA|Page\s+\d+\s*(?:of|\/)\s*\d+|Sales\s*Rep|Prepared\s*By|Received\s*By|Authorised\s*Signature|Subtotal|Total\s*MYR|Total\s*Amount|Sub\s*Total|Grand\s*Total|Net\s*Total|Comments|Notes\s*:|1\.\s*All\s*cheques|2\.\s*Goods\s*sold|BANK\s*DETAILS|Ringgit|E\.\s*&\s*O\.E|Terms\s*:|Invoice$|Invoice\s*No|Tax\s*Invoice|Credit\s*Memo|Delivery\s*Order|Order\s*No|Document\s*Date|Due\s*Date|Shipment\s*Date|Xilnex\s*GRN|POS\s*PO\s*Number|Account\s*No|Customer\s*Code)/i.test(t)) return true;
     if (/^No\.?\s+Item\s+Description/i.test(t)) return true;
-    if (/^(?:Unit\s*of|Measure|Quantity|MAL\/MDA|Unit\s*Price|Amount|Discount|SST)$/i.test(t)) return true;
+    if (/^(?:Unit\s*of(?:\s+Unit\s*Price)?|Measure|Quantity|MAL\/MDA|Unit\s*Price|Line\s*Amount|Excl\.?\s*VAT|Amount|Discount|SST)/i.test(t)) return true;
     if (/^[-_=]{4,}$/.test(t)) return true;
     return false;
   };
 
   // SSJ Item line: "<lineNo> <itemCode> <description> <qty> <uom> [MAL/MDA / price / amount ...]"
-  const UOM_REGEX = /^(UNIT|UNITS|BOX\d*|BOXES|BOT\d*|BTL\d*|BOTTLES?|PACK\d*|PACKS|PKT\d*|PKTS|TUBE\d*|TUBES|TUB\d*|TIN\d*|TINS|CAN\d*|CANS|JAR\d*|JARS|TAB\d*|TABS?|CAP\d*|CAPS?|STRIP\d*|STRIPS|SACH(?:ET)?\d*|SACHETS|PAIR\d*|PAIRS|SET\d*|SETS|ROLL\d*|ROLLS|PCS|PC|PIECES?|EA|EACH|BAG\d*|BAGS|CTN\d*|CTNS|DOZ\d*|VIAL\d*|VIALS|AMP\d*|AMPS|SYR\d*|PEN\d*|PENS|BAR\d*|BARS|CARD\d*|CARDS|KIT\d*|KITS|SHEET\d*|SHEETS|PAD\d*|PADS|TRAY\d*|TRAYS|BXS?|BTLS?)$/i;
-  const REG_CODE_REGEX = /^(?:MAL|NOT|GA|GB|GC|GD|MD|NC|PB|MDA|REG)[A-Z0-9-]{3,}$/i;
+  const UOM_REGEX = /^(UNIT|UNITS|BOX\d*|BOXES|BOT\d*|BTL\d*|BOTTLES?|PACK\d*|PACKS|PKT\d*|PKTS|TUBE\d*|TUBES|TUB\d*|TIN\d*|TINS|CAN\d*|CANS|JAR\d*|JARS|TAB\d*|TABS?|CAP\d*|CAPS?|STRIP\d*|STRIPS|SACH(?:ET)?\d*|SACHETS|PAIR\d*|PAIRS|SET\d*|SETS|ROLL\d*|ROLLS|PCS|PC|PIECES?|EA|EACH|BAG\d*|BAGS|CTN\d*|CTNS|DOZ\d*|VIAL\d*|VIALS|AMP\d*|AMPS|SYR\d*|PEN\d*|PENS|BAR\d*|BARS|CARD\d*|CARDS|KIT\d*|KITS|SHEET\d*|SHEETS|PAD\d*|PADS|TRAY\d*|TRAYS|VALUE[A-Z0-9]*|PROMO[A-Z0-9]*|TWIN\d*|TRIO\d*|BUNDLE\d*|COMBO\d*|BXS?|BTLS?)$/i;
+  const REG_CODE_REGEX = /^(?:MAL|NOT|GA|GB|GC|GD|MD|NC|PB|MDA|REG|IVDA|IVDB|IVDC|IVDD|GMD)[A-Z0-9-]{3,}$/i;
+  const PRICE_TOKEN_REGEX = /^-?\d[\d,]*\.\d{2}$/;
 
   const tryParseSsjItemLine = (line, pageNum) => {
     const clean = line.replace(/\s+/g, ' ').trim();
@@ -3656,23 +3961,33 @@ function parseSsjDigitalPdfPagesToRows(pageLinesArray, fileName = '') {
     let uomToken = '';
     for (let i = restTokens.length - 1; i >= 1; i--) {
       const tok = restTokens[i];
-      if (UOM_REGEX.test(tok)) {
-        const prev = restTokens[i - 1];
-        if (/^(?:\d+(?:\.\d+)?|-)$/.test(prev)) {
-          // Ensure tokens after UOM look like reg numbers, prices, amounts, or dashes (not product description words)
-          const tail = restTokens.slice(i + 1);
-          const tailLooksRight = tail.every(t =>
-            REG_CODE_REGEX.test(t) ||
-            /^-?\d[\d,.]*%?$/.test(t) ||
-            /^[-/]$/.test(t) ||
-            /^(?:RM|MAL|NOT|MDA|N\/A|NA|FOC|EXEMPT|ZERO)$/i.test(t)
-          );
-          if (tailLooksRight) {
-            qtyIdx = i - 1;
-            uomToken = tok.toUpperCase();
-            break;
-          }
-        }
+      const prev = restTokens[i - 1];
+      if (!/^(?:\d+(?:\.\d+)?|-)$/.test(prev)) continue;
+
+      const tail = restTokens.slice(i + 1);
+      const tailEndsWithPricePair = tail.length >= 2
+        && PRICE_TOKEN_REGEX.test(tail[tail.length - 1])
+        && PRICE_TOKEN_REGEX.test(tail[tail.length - 2]);
+      const isKnownUom = UOM_REGEX.test(tok);
+      // Fallback: if line ends with "<UnitPrice> <LineAmount>" (standard SSJ ERP row), accept any clean alphanumeric UOM token!
+      const isPriceAnchoredUom = tailEndsWithPricePair
+        && /^[A-Z]{2,10}[A-Z0-9]{0,5}$/i.test(tok)
+        && !PRICE_TOKEN_REGEX.test(tok)
+        && !REG_CODE_REGEX.test(tok);
+
+      if (!isKnownUom && !isPriceAnchoredUom) continue;
+
+      const tailLooksRight = tail.every((t, idx) =>
+        REG_CODE_REGEX.test(t) ||
+        /^-?\d[\d,.]*%?$/.test(t) ||
+        /^[-/]$/.test(t) ||
+        /^(?:RM|MAL|NOT|MDA|N\/A|NA|FOC|EXEMPT|ZERO)$/i.test(t) ||
+        (tailEndsWithPricePair && idx === 0 && /^[A-Z]{2,6}\d[A-Z0-9-]{4,}$/i.test(t))
+      );
+      if (tailLooksRight) {
+        qtyIdx = i - 1;
+        uomToken = tok.toUpperCase();
+        break;
       }
     }
 
@@ -3919,75 +4234,22 @@ async function renderPdfPagesToCleanImages(file, onStatus, maxPages = 12) {
 
 async function extractSsjInvoiceViaPdfJs(file, onStatus) {
   if (!file || resolveOcrMimeType(file) !== 'application/pdf') return null;
-  const pdfjsLib = await loadExpiryPdfJsLibrary();
-  if (!pdfjsLib || typeof pdfjsLib.getDocument !== 'function') return null;
 
   try {
-    if (typeof onStatus === 'function') onStatus(`Reading digital PDF text layer from ${file.name}…`);
-    const buf = await readRawFileAsArrayBuffer(file);
-    if (!buf || buf.byteLength === 0) return null;
+    let pageLinesArray = null;
+    let scannerMetaHit = file._pmgScannerMetaHit || '';
 
-    const pdfDoc = await pdfjsLib.getDocument({ data: new Uint8Array(buf.slice(0)) }).promise;
-
-    // Inspect PDF metadata for scanner/OCR tools (e.g. Epson L6290 ScanSmart, ABBYY, CamScanner)
-    let scannerMetaHit = '';
-    if (typeof pdfDoc.getMetadata === 'function') {
-      try {
-        const meta = await pdfDoc.getMetadata();
-        const info = meta?.info || {};
-        const metaStr = `${info.Creator || ''} ${info.Producer || ''} ${info.Subject || ''}`.trim();
-        const m = metaStr.match(SCANNER_PDF_META_REGEX);
-        if (m) scannerMetaHit = metaStr;
-      } catch (_) {}
-    }
-
-    const pageLinesArray = [];
-
-    for (let p = 1; p <= pdfDoc.numPages; p++) {
-      const page = await pdfDoc.getPage(p);
-      const tc = await page.getTextContent();
-      const rawItems = (tc && Array.isArray(tc.items)) ? tc.items : [];
-      // Group text fragments into visual rows by Y coordinate (tolerance ~3pt)
-      const rowBuckets = [];
-      for (const frag of rawItems) {
-        const rawStr = String(frag?.str || '');
-        const txt = rawStr.trim();
-        if (!txt) continue;
-        const x = Array.isArray(frag.transform) ? Number(frag.transform[4]) || 0 : 0;
-        const y = Array.isArray(frag.transform) ? Number(frag.transform[5]) || 0 : 0;
-        const w = Number(frag?.width) || 0;
-        let bucket = rowBuckets.find(b => Math.abs(b.y - y) <= 3.2);
-        if (!bucket) {
-          bucket = { y, parts: [] };
-          rowBuckets.push(bucket);
-        }
-        bucket.parts.push({
-          x,
-          w,
-          txt,
-          startsWithSpace: /^\s/.test(rawStr),
-          endsWithSpace: /\s$/.test(rawStr)
-        });
-      }
-      // Sort top-to-bottom (descending PDF Y), left-to-right (ascending X)
-      rowBuckets.sort((a, b) => b.y - a.y);
-      const lines = rowBuckets.map(b => {
-        b.parts.sort((a, b2) => a.x - b2.x);
-        let line = '';
-        for (let i = 0; i < b.parts.length; i++) {
-          const cur = b.parts[i];
-          if (i === 0) {
-            line = cur.txt;
-          } else {
-            const prev = b.parts[i - 1];
-            const gap = prev.w > 0 ? (cur.x - (prev.x + prev.w)) : 99;
-            const needSpace = prev.endsWithSpace || cur.startsWithSpace || prev.w <= 0 || gap > 1.2;
-            line += (needSpace ? ' ' : '') + cur.txt;
-          }
-        }
-        return line.replace(/\s+/g, ' ').trim();
-      }).filter(Boolean);
-      pageLinesArray.push(lines);
+    if (Array.isArray(file._pmgPreExtractedPageLines) && file._pmgPreExtractedPageLines.length > 0) {
+      pageLinesArray = file._pmgPreExtractedPageLines;
+    } else {
+      const pdfjsLib = await loadExpiryPdfJsLibrary();
+      if (!pdfjsLib || typeof pdfjsLib.getDocument !== 'function') return null;
+      if (typeof onStatus === 'function') onStatus(`Reading digital PDF text layer from ${file.name}…`);
+      const buf = await readRawFileAsArrayBuffer(file);
+      if (!buf || buf.byteLength === 0) return null;
+      const extracted = await extractOrderedLinesFromPdfBuffer(pdfjsLib, buf);
+      pageLinesArray = extracted.pageLinesArray;
+      scannerMetaHit = extracted.scannerMetaHit;
     }
 
     const rawRows = parseSsjDigitalPdfPagesToRows(pageLinesArray, file.name);
@@ -4547,7 +4809,20 @@ async function handleBatchInvoiceAndCnUpload(files, branch) {
       }
       try {
         const memFile = await snapshotFileInMemory(rawFile);
-        fileList.push(memFile);
+        const splitRes = await splitCombinedSsjPdfIfNeeded(memFile, (msg) => {
+          if (statusEl) {
+            statusEl.textContent = msg;
+            statusEl.className = 'text-xs text-indigo-700 font-semibold';
+          }
+        });
+        if (splitRes && Array.isArray(splitRes.files) && splitRes.files.length > 0) {
+          fileList.push(...splitRes.files);
+          if (splitRes.wasSplit && typeof showExpiryToast === 'function') {
+            showExpiryToast(`✂️ Auto-split ${rawFile.name} into ${splitRes.files.length} HQ-labelled SSJ invoices!`, 6000);
+          }
+        } else {
+          fileList.push(memFile);
+        }
       } catch (readErr) {
         const reason = (readErr && readErr.message) ? String(readErr.message) : String(readErr || 'Unreadable file');
         console.error(`[PMG Expiry] Could not read ${rawFile.name} from disk:`, readErr);
