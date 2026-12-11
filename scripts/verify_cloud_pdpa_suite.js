@@ -5067,6 +5067,121 @@ function createBrowserSandbox(fetchImpl) {
     assert.notStrictEqual(extracted[0].ocrModel, 'pdfjs-ssj-local', 'Result must come from Gemini Vision, not garbled local PDF.js');
   });
 
+  await testAsync('Zero-Missing-SKU Completeness Audit & Epson Scanner Auto-Recovery (v86): rejects Epson/scanner metadata & line-gap PDF.js parses, auto-recovers missed Gemini line numbers & stages 100% of billed SKUs for /receiving/', async () => {
+    const sb = createBrowserSandbox();
+    let geminiCallCount = 0;
+    sb.ctx.fetch = async (url, opts) => {
+      geminiCallCount++;
+      const bodyStr = String(opts?.body || '');
+      // Pass 1 intentionally skips Line #2 to test automatic completeness recovery!
+      if (geminiCallCount === 1) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [{
+              content: {
+                parts: [{
+                  text: JSON.stringify([
+                    { type: 'meta', vendor: 'SSJ Pharma Sdn Bhd', invoiceNo: '452888', invoiceDate: '11/12/2026' },
+                    { type: 'item', page: 1, lineNo: 1, itemCode: '114619', uom: 'BOT60', itemDescription: 'JH NUTRITION GUMMY BEARS - ORANGE', quantity: 2 },
+                    { type: 'lot', page: 1, batchNumber: '150126', expiryDate: '31/01/2028' },
+                    { type: 'item', page: 1, lineNo: 3, itemCode: '116360', uom: 'TIN', itemDescription: 'JH NUTRITION OXVGRAIN 1KG', quantity: 4 },
+                    { type: 'lot', page: 1, batchNumber: 'MV0652', expiryDate: '30/09/2027' }
+                  ])
+                }]
+              }
+            }]
+          })
+        };
+      }
+      // Pass 2 must specifically request Missing Line No.(s): 2
+      assert(bodyStr.includes('Missing Line No.(s): 2'), 'Recovery pass prompt must explicitly ask Gemini for missing Line #2');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify([
+                  { type: 'item', page: 1, lineNo: 2, itemCode: '120493', uom: 'BOT60', itemDescription: 'JH NUTRITION GUMMY BEARS - STRAWBERRY', quantity: 3 },
+                  { type: 'lot', page: 1, batchNumber: '030626', expiryDate: '30/06/2028' }
+                ])
+              }]
+            }
+          }]
+        })
+      };
+    };
+    sb.ctx.window.fetch = sb.ctx.fetch;
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'data.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'auth.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'db.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'hq_return_policy.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'expiry.js'), 'utf8'), sb.ctx);
+
+    const w = sb.ctx.window;
+
+    // 1. Unit-test checkInvoiceLineNumberGaps
+    const g1 = w.checkInvoiceLineNumberGaps([{ invoiceLineNo: 1 }, { invoiceLineNo: 2 }, { invoiceLineNo: 4 }, { invoiceLineNo: 5 }]);
+    assert.strictEqual(g1.hasGaps, true);
+    assert.deepStrictEqual(Array.from(g1.missingLineNos), [3]);
+
+    const gLead = w.checkInvoiceLineNumberGaps([{ invoiceLineNo: 2 }, { invoiceLineNo: 3 }]);
+    assert.strictEqual(gLead.hasGaps, true);
+    assert.deepStrictEqual(Array.from(gLead.missingLineNos), [1]);
+
+    const gExcerpt = w.checkInvoiceLineNumberGaps([{ invoiceLineNo: 35 }, { invoiceLineNo: 36 }, { invoiceLineNo: 37 }]);
+    assert.strictEqual(gExcerpt.hasGaps, false, 'Continuous multi-page excerpt (35..37) must not false-positive');
+
+    // 2. Simulate Epson L6290 ScanSmart PDF (even with superficially clean text, Epson metadata MUST bypass local PDF.js!)
+    const epsonLines = [
+      'SSJ Pharma Sdn Bhd',
+      'Tax Invoice No.: 452888',
+      'No. Item Description Quantity Unit of Measure',
+      '1 114619 JH NUTRITION GUMMY BEARS - ORANGE 2 BOT60',
+      'Lot No. : 150126 Expiration Date :31-01-28',
+      '3 116360 JH NUTRITION OXVGRAIN 1KG 4 TIN',
+      'Lot No. : MV0652 Expiration Date :30-09-27'
+    ];
+    w.pdfjsLib = {
+      GlobalWorkerOptions: {},
+      getDocument: () => ({
+        promise: Promise.resolve({
+          numPages: 1,
+          getMetadata: async () => ({ info: { Creator: 'EPSON ScanSmart', Producer: 'EPSON L6290 OCR' } }),
+          getPage: async () => ({
+            getTextContent: async () => ({
+              items: epsonLines.map((str, idx) => ({ str, transform: [1, 0, 0, 1, 20, 750 - idx * 14] }))
+            })
+          })
+        })
+      })
+    };
+    w.getGlobalGeminiKey = () => 'TEST_FAKE_KEY_FOR_V86';
+    w._pmgLastBatchCompletenessAudit = [];
+
+    const mockEpsonPdf = {
+      name: 'SSJ 452888 RM350.00 - DEC INV 2026.pdf',
+      type: 'application/pdf',
+      size: 2048,
+      arrayBuffer: async () => new Uint8Array([37, 80, 68, 70]).buffer
+    };
+
+    const items = await sb.ctx.extractInvoiceItemsFromPdf(mockEpsonPdf, 'Kota Sentosa');
+    assert.strictEqual(geminiCallCount, 2, 'Must run Gemini Pass 1 + automatic missing-line recovery Pass 2');
+    assert.strictEqual(items.length, 3, 'All 3 invoice lines (#1, #2, #3) must be returned after recovery');
+    assert.deepStrictEqual(Array.from(items.map(i => i.invoiceLineNo)), [1, 2, 3], 'Recovered Line #2 must be merged in exact lineNo order');
+    assert.strictEqual(items[1].itemCode, '120493');
+    assert.strictEqual(items[1].expiryDate, '30/06/2028');
+    const staged = w._pmgStagedReceivingByFile[mockEpsonPdf.name];
+    assert.strictEqual(staged.items.length, 3, 'All 3 SKUs (including auto-recovered Line #2) must be staged for /receiving/');
+    assert.strictEqual(w._pmgLastBatchCompletenessAudit.length, 1);
+    assert.deepStrictEqual(Array.from(w._pmgLastBatchCompletenessAudit[0].missingLineNos), [], 'Final audit must report 0 remaining gaps');
+    assert.deepStrictEqual(Array.from(w._pmgLastBatchCompletenessAudit[0].recoveredLineNos), [2], 'Final audit must record Line #2 as auto-recovered');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

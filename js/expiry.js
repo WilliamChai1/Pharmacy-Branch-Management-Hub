@@ -3829,6 +3829,94 @@ function assessPdfJsTextQuality(pairedItems) {
 }
 window.assessPdfJsTextQuality = assessPdfJsTextQuality;
 
+/**
+ * Checks numbered invoice lines (column "No.") for any skipped/missing rows BEFORE KIV or non-expiry filtering.
+ * Detects internal gaps (e.g. 1,2,3,5 -> missing #4) and missing leading lines when an invoice starts at #2-#5.
+ */
+function checkInvoiceLineNumberGaps(pairedItems) {
+  if (!Array.isArray(pairedItems) || pairedItems.length === 0) {
+    return { hasGaps: false, missingLineNos: [], minLineNo: 0, maxLineNo: 0, uniqueCount: 0 };
+  }
+  const seen = new Set();
+  for (const it of pairedItems) {
+    const n = parseInt(it?.invoiceLineNo, 10);
+    if (Number.isFinite(n) && n >= 1 && n <= 500) {
+      seen.add(n);
+    }
+  }
+  if (seen.size < 2) {
+    const only = seen.size === 1 ? Array.from(seen)[0] : 0;
+    return { hasGaps: false, missingLineNos: [], minLineNo: only, maxLineNo: only, uniqueCount: seen.size };
+  }
+  const sorted = Array.from(seen).sort((a, b) => a - b);
+  const minLineNo = sorted[0];
+  const maxLineNo = sorted[sorted.length - 1];
+  const missingLineNos = [];
+  // If invoice starts at #2..#5, flag missing top rows (#1..min-1); if an excerpt starts high (e.g. #35), check internal range
+  const checkStart = (minLineNo > 1 && minLineNo <= 5) ? 1 : minLineNo;
+  for (let n = checkStart; n <= maxLineNo; n++) {
+    if (!seen.has(n)) missingLineNos.push(n);
+  }
+  return {
+    hasGaps: missingLineNos.length > 0,
+    missingLineNos,
+    minLineNo,
+    maxLineNo,
+    uniqueCount: seen.size
+  };
+}
+window.checkInvoiceLineNumberGaps = checkInvoiceLineNumberGaps;
+
+const SCANNER_PDF_META_REGEX = /epson|scansmart|epson\s*scan|abbyy|finereader|scanner|camscanner|paper\s*capture|\bocr\b|tesseract|hp\s*scan|canon|brother|fujitsu|scansnap|xerox|ricoh|konica|kofax|omnipage|iris\s*ocr/i;
+
+/**
+ * Renders scanned/Epson PDF pages to crisp visual JPEGs via PDF.js canvas so corrupted
+ * invisible scanner OCR text layers are 100% stripped before sending to Gemini Vision AI.
+ */
+async function renderPdfPagesToCleanImages(file, onStatus, maxPages = 12) {
+  if (!file || typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+  const pdfjsLib = await loadExpiryPdfJsLibrary();
+  if (!pdfjsLib || typeof pdfjsLib.getDocument !== 'function') return null;
+  try {
+    const buf = await readRawFileAsArrayBuffer(file);
+    if (!buf || buf.byteLength === 0) return null;
+    const pdfDoc = await pdfjsLib.getDocument({ data: new Uint8Array(buf.slice(0)) }).promise;
+    const totalPages = pdfDoc.numPages || 0;
+    if (totalPages === 0 || totalPages > maxPages) return null;
+
+    const images = [];
+    for (let p = 1; p <= totalPages; p++) {
+      if (typeof onStatus === 'function') {
+        onStatus(`Rendering clean page image ${p}/${totalPages} of ${file.name} (stripping scanner OCR noise)…`);
+      }
+      const page = await pdfDoc.getPage(p);
+      if (!page || typeof page.getViewport !== 'function' || typeof page.render !== 'function') return null;
+      const baseVp = page.getViewport({ scale: 1.0 });
+      const maxDim = Math.max(baseVp.width || 1, baseVp.height || 1);
+      const scale = Math.min(2.1, Math.max(1.5, 2100 / maxDim));
+      const vp = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(vp.width);
+      canvas.height = Math.round(vp.height);
+      const ctx = canvas.getContext && canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.90);
+      canvas.width = 0;
+      canvas.height = 0;
+      const commaIdx = dataUrl.indexOf(',');
+      const b64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
+      if (b64) images.push(b64);
+    }
+    return images.length === totalPages ? images : null;
+  } catch (err) {
+    console.warn(`[PMG Expiry] Clean PDF page rasterization fallback notice on ${file.name}:`, err?.message || err);
+    return null;
+  }
+}
+
 async function extractSsjInvoiceViaPdfJs(file, onStatus) {
   if (!file || resolveOcrMimeType(file) !== 'application/pdf') return null;
   const pdfjsLib = await loadExpiryPdfJsLibrary();
@@ -3840,6 +3928,19 @@ async function extractSsjInvoiceViaPdfJs(file, onStatus) {
     if (!buf || buf.byteLength === 0) return null;
 
     const pdfDoc = await pdfjsLib.getDocument({ data: new Uint8Array(buf.slice(0)) }).promise;
+
+    // Inspect PDF metadata for scanner/OCR tools (e.g. Epson L6290 ScanSmart, ABBYY, CamScanner)
+    let scannerMetaHit = '';
+    if (typeof pdfDoc.getMetadata === 'function') {
+      try {
+        const meta = await pdfDoc.getMetadata();
+        const info = meta?.info || {};
+        const metaStr = `${info.Creator || ''} ${info.Producer || ''} ${info.Subject || ''}`.trim();
+        const m = metaStr.match(SCANNER_PDF_META_REGEX);
+        if (m) scannerMetaHit = metaStr;
+      } catch (_) {}
+    }
+
     const pageLinesArray = [];
 
     for (let p = 1; p <= pdfDoc.numPages; p++) {
@@ -3894,8 +3995,22 @@ async function extractSsjInvoiceViaPdfJs(file, onStatus) {
     const paired = pairInvoiceRowsToItems(rawRows);
     if (paired.length === 0) return null;
 
-    const quality = assessPdfJsTextQuality(paired);
-    Object.defineProperty(paired, 'textQuality', { value: quality, enumerable: false, configurable: true });
+    const baseQuality = assessPdfJsTextQuality(paired);
+    const lineGaps = checkInvoiceLineNumberGaps(paired);
+    const reasons = [];
+    if (scannerMetaHit) reasons.push(`scanner-pdf-metadata (${scannerMetaHit.slice(0, 60)})`);
+    if (!baseQuality.isClean) reasons.push(baseQuality.reason);
+    if (lineGaps.hasGaps) reasons.push(`missing-line-numbers (#${lineGaps.missingLineNos.join(', #')})`);
+
+    const combinedQuality = {
+      ...baseQuality,
+      isClean: reasons.length === 0,
+      isScannerPdf: Boolean(scannerMetaHit) || !baseQuality.isClean || lineGaps.hasGaps,
+      scannerMetaHit,
+      lineGaps,
+      reason: reasons.length > 0 ? reasons.join(' + ') : 'clean-digital'
+    };
+    Object.defineProperty(paired, 'textQuality', { value: combinedQuality, enumerable: false, configurable: true });
     return paired;
   } catch (err) {
     console.warn(`[PMG Expiry] Local PDF.js SSJ parse fallback notice on ${file.name}:`, err?.message || err);
@@ -4001,6 +4116,7 @@ async function extractInvoiceItemsFromPdf(file, branch, onStatus) {
   let lastError = null;
   let triedLocalSsjPdf = false;
   let degradedLocalSsjItems = null;
+  let recoveredLineNos = [];
   const isPdfFile = resolveOcrMimeType(file) === 'application/pdf';
 
   // 1. Instant, zero-token deterministic PDF.js fast-path for CLEAN digital SSJ Pharma PDFs
@@ -4016,15 +4132,15 @@ async function extractInvoiceItemsFromPdf(file, branch, onStatus) {
         console.info(`[PMG Expiry] Extracted ${items.length} SSJ line(s) instantaneously via local PDF.js text parser (${file.name}).`);
       } else {
         degradedLocalSsjItems = localSsjItems;
-        console.warn(`[PMG Expiry] Rejected garbled embedded OCR layer in ${file.name} (${q.reason}) — routing to Gemini Vision AI for crisp visual reading.`);
+        console.warn(`[PMG Expiry] Rejected local PDF.js text layer in ${file.name} (${q.reason}) — routing to Gemini Vision AI for complete visual extraction.`);
         if (typeof onStatus === 'function') {
-          onStatus(`Detected scanned OCR layer in ${file.name} — switching to Gemini Vision AI for accurate spacing…`);
+          onStatus(`Detected scanner/incomplete PDF layer in ${file.name} — switching to Gemini Vision AI for 100% completeness…`);
         }
       }
     }
   }
 
-  // 2. Gemini Multimodal Vision OCR (for scanned PDFs, garbled OCR layers, non-SSJ suppliers, and images)
+  // 2. Gemini Multimodal Vision OCR (for scanned PDFs, Epson OCR layers, missing-line PDFs, non-SSJ suppliers, and images)
   if (!items || items.length === 0) {
     // If Gemini API key is missing on a digital PDF (e.g. an SSJ invoice renamed without "SSJ"), try clean local SSJ text parser before failing
     if (!apiKey && isPdfFile && !triedLocalSsjPdf) {
@@ -4046,18 +4162,39 @@ async function extractInvoiceItemsFromPdf(file, branch, onStatus) {
   if (!items || items.length === 0) {
     if (!apiKey) {
       throw new Error(degradedLocalSsjItems
-        ? 'Scanned PDF has a garbled embedded OCR text layer — click the "API Key" button above to enter your Gemini API key for accurate AI visual reading.'
+        ? 'Scanned PDF has an unreliable/incomplete embedded OCR text layer — click the "API Key" button above to enter your Gemini API key for accurate AI visual reading.'
         : 'Gemini API key is not configured — click the "API Key" button above the upload box to enter your key.');
     }
 
-    let prepared = await prepareFileForGeminiOcr(file);
+    // For scanned/Epson PDFs with a bad invisible OCR layer, rasterize pages to clean JPEGs so the corrupted
+    // embedded text layer is 100% stripped before Gemini Vision reads the invoice!
+    let mediaParts = null;
+    if (isPdfFile && degradedLocalSsjItems) {
+      const cleanImages = await renderPdfPagesToCleanImages(file, onStatus, 12);
+      if (Array.isArray(cleanImages) && cleanImages.length > 0) {
+        mediaParts = cleanImages.map(b64 => ({
+          inlineData: { mimeType: 'image/jpeg', data: b64 }
+        }));
+      }
+    }
+    if (!mediaParts) {
+      const prepared = await prepareFileForGeminiOcr(file);
+      mediaParts = [{
+        inlineData: {
+          mimeType: prepared.mimeType,
+          data: prepared.base64Data
+        }
+      }];
+    }
+
     if (typeof onStatus === 'function') {
-      onStatus(`Analyzing ${file.name} layout & extracting line items via Gemini AI…`);
+      onStatus(`Analyzing ${file.name} layout & extracting ALL line items via Gemini AI…`);
     }
 
     const prompt = `
 You are an expert pharmaceutical invoice TRANSCRIBER for Malaysian pharmacy chains (SSJ Pharma, Zuellig Pharma, DKSH, Apex, Hovid, CCM, etc.).
-Read ALL pages of this invoice VISUALLY from the printed page image and output every printed row IN EXACT READING ORDER (page 1 top to bottom, then page 2 top to bottom, ...) as a flat JSON array.
+Read ALL pages of this invoice VISUALLY from the printed page image and output EVERY SINGLE numbered product row IN EXACT READING ORDER (page 1 top to bottom, then page 2 top to bottom, ...) as a flat JSON array.
+CRITICAL COMPLETENESS RULE: Do NOT skip ANY numbered line item — verify every number in the "No." column from 1 through the final line number on the last page (including short 1-line items, bottom-of-page rows, non-expiry items, and 0-qty KIV rows).
 You must NOT decide which lot belongs to which item and you must NOT invent, copy or shift any value. Only transcribe what is visually printed.
 
 Three kinds of row objects:
@@ -4088,70 +4225,60 @@ Return ONLY a valid JSON array of these row objects. No markdown, no explanation
       EXPIRY_OCR_FALLBACK_MODEL
     ];
 
-    const makeBody = (useThinkingConfig) => JSON.stringify({
-      contents: [{
-        parts: [
-          { text: prompt },
-          {
-            inlineData: {
-              mimeType: prepared.mimeType,
-              data: prepared.base64Data
+    const callGeminiWithPrompt = async (model, promptText, useThinking = true) => {
+      const buildPayload = (withThink) => JSON.stringify({
+        contents: [{
+          parts: [{ text: promptText }, ...mediaParts]
+        }],
+        generationConfig: withThink
+          ? {
+              responseMimeType: 'application/json',
+              maxOutputTokens: 65536,
+              thinkingConfig: { thinkingLevel: 'LOW' }
             }
-          }
-        ]
-      }],
-      generationConfig: useThinkingConfig
-        ? {
-            responseMimeType: 'application/json',
-            maxOutputTokens: 65536,
-            thinkingConfig: { thinkingLevel: 'LOW' }
-          }
-        : {
-            responseMimeType: 'application/json',
-            maxOutputTokens: 65536
-          }
-    });
+          : {
+              responseMimeType: 'application/json',
+              maxOutputTokens: 65536
+            }
+      });
 
-    let requestBodyWithThinking = makeBody(true);
-    let requestBodyPlain = makeBody(false);
-    prepared = null;
+      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const controller = new AbortController();
+      let timeoutId = setTimeout(() => controller.abort(), 90000);
+      try {
+        let res = await fetch(geminiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: buildPayload(useThinking),
+          signal: controller.signal
+        });
+        let resData = await res.json().catch(() => ({}));
+
+        // Retry cleanly without thinkingConfig if a model rejects thinkingConfig parameter
+        if (useThinking && resData?.error && /thinking/i.test(String(resData.error.message || ''))) {
+          res = await fetch(geminiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: buildPayload(false),
+            signal: controller.signal
+          });
+          resData = await res.json().catch(() => ({}));
+        }
+
+        if (resData.error || !resData.candidates || resData.candidates.length === 0) {
+          throw new Error(resData.error?.message || `HTTP ${res.status || ''} — Model ${model} returned empty response.`);
+        }
+        return extractGeminiNonThoughtText(resData);
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    };
 
     try {
       for (const model of modelsToTry) {
-        let timeoutId = null;
         try {
           if (typeof onStatus === 'function') onStatus(`Extracting ${file.name} with ${model}…`);
-          const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-          const controller = new AbortController();
-          timeoutId = setTimeout(() => controller.abort(), 90000);
-
-          let res = await fetch(geminiUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: requestBodyWithThinking,
-            signal: controller.signal
-          });
-          let resData = await res.json().catch(() => ({}));
-
-          // Retry cleanly without thinkingConfig if a model rejects thinkingConfig parameter
-          if (resData?.error && /thinking/i.test(String(resData.error.message || ''))) {
-            res = await fetch(geminiUrl, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: requestBodyPlain,
-              signal: controller.signal
-            });
-            resData = await res.json().catch(() => ({}));
-          }
-
-          clearTimeout(timeoutId);
-          timeoutId = null;
-
-          if (resData.error || !resData.candidates || resData.candidates.length === 0) {
-            throw new Error(resData.error?.message || `HTTP ${res.status || ''} — Model ${model} returned empty response.`);
-          }
-
-          const rawText = extractGeminiNonThoughtText(resData);
+          const rawText = await callGeminiWithPrompt(model, prompt, true);
           const list = parseGeminiInvoiceJsonRows(rawText);
           if (Array.isArray(list) && list.length > 0) {
             const paired = pairInvoiceRowsToItems(list);
@@ -4164,14 +4291,63 @@ Return ONLY a valid JSON array of these row objects. No markdown, no explanation
           }
           throw new Error(`Model ${model} returned JSON with 0 recognizable product lines.`);
         } catch (err) {
-          if (timeoutId) clearTimeout(timeoutId);
           console.warn(`[PMG Expiry] ${model} attempt failed on ${file.name}:`, err);
           lastError = err;
         }
       }
+
+      // Automatic Missing-Line Completeness Recovery Pass:
+      // If Gemini skipped any numbered invoice line (e.g. Line #7 or #19), run one fast targeted recovery call!
+      if (items && items.length > 0 && successfulModel) {
+        const gapCheck = checkInvoiceLineNumberGaps(items);
+        if (gapCheck.hasGaps && gapCheck.missingLineNos.length > 0 && gapCheck.missingLineNos.length <= 25) {
+          if (typeof onStatus === 'function') {
+            onStatus(`Verifying ${gapCheck.missingLineNos.length} missing line(s) (#${gapCheck.missingLineNos.join(', #')}) in ${file.name}…`);
+          }
+          const recoveryPrompt = `
+CRITICAL INVOICE COMPLETENESS RECOVERY:
+In the first pass of this invoice, the following numbered product line(s) in the "No." column were MISSED:
+Missing Line No.(s): ${gapCheck.missingLineNos.join(', ')}
+
+Carefully inspect ALL pages (including page tops, page bottoms, faint print, and short lines) and transcribe ONLY those missing numbered ITEM row(s) AND any LOT / Expiration Date row(s) printed immediately below each of them.
+Use the exact JSON array schema:
+- ITEM: {"type":"item","page":1,"lineNo":7,"itemCode":"123456","uom":"BOX","itemDescription":"PRODUCT NAME WITH PROPER SPACES","quantity":2}
+- LOT:  {"type":"lot","page":1,"batchNumber":"B1234","expiryDate":"31/12/2027"}
+If a line number truly does not exist on the invoice, omit it. Return ONLY a valid JSON array.
+`;
+          try {
+            const recRaw = await callGeminiWithPrompt(successfulModel, recoveryPrompt, true);
+            const recList = parseGeminiInvoiceJsonRows(recRaw);
+            if (Array.isArray(recList) && recList.length > 0) {
+              const recPaired = pairInvoiceRowsToItems(recList);
+              const existingLineNos = new Set(items.map(it => parseInt(it?.invoiceLineNo, 10)).filter(n => Number.isFinite(n)));
+              const missingSet = new Set(gapCheck.missingLineNos);
+              const newlyRecovered = recPaired.filter(it => {
+                const n = parseInt(it?.invoiceLineNo, 10);
+                return Number.isFinite(n) && missingSet.has(n) && !existingLineNos.has(n);
+              });
+              if (newlyRecovered.length > 0) {
+                newlyRecovered.forEach(it => {
+                  const n = parseInt(it.invoiceLineNo, 10);
+                  existingLineNos.add(n);
+                  recoveredLineNos.push(n);
+                });
+                items = [...items, ...newlyRecovered].sort((a, b) => {
+                  const na = parseInt(a?.invoiceLineNo, 10);
+                  const nb = parseInt(b?.invoiceLineNo, 10);
+                  if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+                  return 0;
+                });
+                console.info(`[PMG Expiry] Auto-recovered ${newlyRecovered.length} missed line(s) (#${recoveredLineNos.join(', #')}) on ${file.name}!`);
+              }
+            }
+          } catch (recErr) {
+            console.warn(`[PMG Expiry] Missing-line recovery notice on ${file.name}:`, recErr?.message || recErr);
+          }
+        }
+      }
     } finally {
-      requestBodyWithThinking = null;
-      requestBodyPlain = null;
+      mediaParts = null;
     }
   }
 
@@ -4203,6 +4379,22 @@ Return ONLY a valid JSON array of these row objects. No markdown, no explanation
   const resolvedInvoiceNo = (invoiceMeta?.invoiceNo || parsedFn.docNumber || file.name.replace(/\.[^/.]+$/, '')).trim();
   const resolvedInvoiceDate = (invoiceMeta?.invoiceDate || '').trim();
   const isSsjInvoice = /\bssj\b/i.test(resolvedVendor) || /\bssj\b/i.test(file.name);
+
+  // Record final line-number completeness audit BEFORE KIV / non-expiry filtering
+  const finalGapAudit = checkInvoiceLineNumberGaps(items);
+  if (!Array.isArray(window._pmgLastBatchCompletenessAudit)) {
+    window._pmgLastBatchCompletenessAudit = [];
+  }
+  window._pmgLastBatchCompletenessAudit.push({
+    fileName: file.name,
+    invoiceNo: resolvedInvoiceNo,
+    totalExtracted: items.length,
+    minLineNo: finalGapAudit.minLineNo,
+    maxLineNo: finalGapAudit.maxLineNo,
+    missingLineNos: finalGapAudit.missingLineNos,
+    recoveredLineNos: recoveredLineNos.slice(),
+    ocrModel: successfulModel
+  });
 
   // Drop rows that must never enter shelf-expiry stock:
   //  - quantity 0 (KIV / backorder / not delivered)
@@ -4413,6 +4605,7 @@ async function handleBatchInvoiceAndCnUpload(files, branch) {
       pendingOcrItems = [];
       window._pmgStagedReceivingByFile = {};
       window._pmgLastBatchOcrErrors = [];
+      window._pmgLastBatchCompletenessAudit = [];
       const sourceNames = [];
       const skippedOversized = [];
       const ocrErrors = preReadErrors.slice();
@@ -4597,6 +4790,37 @@ function openOcrReviewModal(fileName) {
       pubBadge.classList.remove('hidden');
     } else {
       pubBadge.classList.add('hidden');
+    }
+  }
+
+  const bannerContainer = document.getElementById('expiryOcrBannerContainer');
+  if (bannerContainer) {
+    const audits = Array.isArray(window._pmgLastBatchCompletenessAudit) ? window._pmgLastBatchCompletenessAudit : [];
+    const withGaps = audits.filter(a => Array.isArray(a.missingLineNos) && a.missingLineNos.length > 0);
+    const totalRecovered = audits.reduce((s, a) => s + ((a.recoveredLineNos && a.recoveredLineNos.length) || 0), 0);
+    const totalLines = audits.reduce((s, a) => s + (a.totalExtracted || 0), 0);
+    if (withGaps.length > 0) {
+      const gapLinesHtml = withGaps.map(a =>
+        `<li><b>Invoice #${escapeHtml(a.invoiceNo || a.fileName)}</b>: Missing Line #(s) <span class="font-mono font-extrabold text-rose-800">${a.missingLineNos.map(n => '#' + n).join(', ')}</span> (extracted ${a.totalExtracted} lines up to #${a.maxLineNo})</li>`
+      ).join('');
+      bannerContainer.innerHTML = `
+        <div class="mb-3 p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-1">
+          <div class="font-extrabold flex items-center gap-1.5">
+            <i class="fa-solid fa-triangle-exclamation text-amber-600"></i>
+            Completeness Check Warning — Some Invoice Line Numbers Were Not Detected on Scan:
+          </div>
+          <ul class="list-disc pl-5 space-y-0.5 text-[11px]">${gapLinesHtml}</ul>
+          <div class="text-[11px] text-amber-800">Please verify these line numbers on the paper invoice (they may be cut off, faint, or skipped by the scanner) before committing to Stock Receiving.</div>
+        </div>
+      `;
+    } else if (audits.length > 0 && totalLines > 0) {
+      bannerContainer.innerHTML = `
+        <div class="mb-3 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold flex items-center justify-between gap-2 flex-wrap">
+          <span><i class="fa-solid fa-circle-check text-emerald-600 mr-1.5"></i>Completeness Verified: All <b>${totalLines}</b> numbered invoice line(s) extracted across ${audits.length} invoice(s) (0 line-number gaps).${totalRecovered > 0 ? ` <span class="text-indigo-700">(Auto-recovered ${totalRecovered} missed line${totalRecovered > 1 ? 's' : ''}!)</span>` : ''}</span>
+        </div>
+      `;
+    } else {
+      bannerContainer.innerHTML = '';
     }
   }
 
