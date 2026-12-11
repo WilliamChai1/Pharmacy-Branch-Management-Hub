@@ -4790,6 +4790,115 @@ function createBrowserSandbox(fetchImpl) {
     assert(statusEl.className.includes('text-rose-700'), 'OCR failure status must be highlighted in rose/red');
   });
 
+  await testAsync('Windows OneDrive Re-Upload Snapshot & ProgressEvent Elimination (v82): upfront RAM snapshot survives OneDrive NTFS overwrite lock, PDF.js + /receiving/ staging succeed, and readFileAsBase64 never rejects with [object ProgressEvent]', async () => {
+    const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+    const swMatch = swSrc.match(/pmg-hub-cache-v(\d+)/);
+    assert(swMatch && parseInt(swMatch[1], 10) >= 82, 'sw.js must be bumped to pmg-hub-cache-v82+');
+
+    const sb = createBrowserSandbox();
+    sb.ctx.setTimeout = (fn, ms) => { if (!ms && typeof fn === 'function') Promise.resolve().then(fn); return 0; };
+    sb.ctx.window.setTimeout = sb.ctx.setTimeout;
+    const statusEl = { textContent: '', className: '' };
+    const spinnerEl = { classList: { add() {}, remove() {} } };
+    const modalEl = { classList: { add() {}, remove() {} } };
+    const pubCb = { checked: false };
+    const origGetEl = sb.ctx.document.getElementById;
+    sb.ctx.document.getElementById = (id) => {
+      if (id === 'expiryOcrStatus') return statusEl;
+      if (id === 'expiryOcrSpinner') return spinnerEl;
+      if (id === 'expiryOcrModal') return modalEl;
+      if (id === 'expiryOcrPublishToReceiving') return pubCb;
+      return origGetEl ? origGetEl(id) : null;
+    };
+
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'data.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'auth.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'db.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'hq_return_policy.js'), 'utf8'), sb.ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'expiry.js'), 'utf8'), sb.ctx);
+
+    const w = sb.ctx.window;
+
+    // 1. Simulate Chrome on Windows invalidating the disk-backed File handle the instant OneDrive writes to the same path
+    let osFileInvalidated = false;
+    let oneDriveWroteBytes = 0;
+    const diskBackedPdf = {
+      name: 'SSJ 451285 RM115.20 - DEC INV 2026.pdf',
+      type: 'application/pdf',
+      size: 64,
+      lastModified: 1765400000000,
+      arrayBuffer: async () => {
+        if (osFileInvalidated) {
+          const err = new Error('The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.');
+          err.name = 'NotReadableError';
+          throw err;
+        }
+        return new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55]).buffer;
+      }
+    };
+
+    w.pmgOneDriveSync = {
+      saveInvoiceOrCnToOneDrive: async (fileObj) => {
+        // Writing to the same OneDrive folder immediately invalidates the original OS disk-backed File handle!
+        osFileInvalidated = true;
+        const ab = await fileObj.arrayBuffer();
+        oneDriveWroteBytes = ab.byteLength;
+        return { success: true };
+      }
+    };
+
+    const ssjLines = [
+      'SSJ Pharma Sdn Bhd',
+      'Tax Invoice No.: 451285',
+      'Invoice Date : 11-12-26',
+      'No. Item Description Quantity Unit of Measure MAL/MDA',
+      '1 101807 PN GLUMET DC 500MG TAB 50X10S 2 BOX500 MAL12345678X',
+      'Lot No. : GL2609 Expiration Date :31-08-28'
+    ];
+    w.pdfjsLib = {
+      GlobalWorkerOptions: {},
+      getDocument: ({ data }) => {
+        assert(data && data.byteLength === 8, 'PDF.js must receive intact snapshotted bytes even after OS handle invalidation');
+        return {
+          promise: Promise.resolve({
+            numPages: 1,
+            getPage: async () => ({
+              getTextContent: async () => ({
+                items: ssjLines.map((str, idx) => ({ str, transform: [1, 0, 0, 1, 20, 750 - idx * 14] }))
+              })
+            })
+          })
+        };
+      }
+    };
+
+    await sb.ctx.handleBatchInvoiceAndCnUpload([diskBackedPdf], 'Kota Sentosa');
+    assert.strictEqual(osFileInvalidated, true, 'Test must simulate OneDrive NTFS overwrite invalidating original OS File');
+    assert.strictEqual(oneDriveWroteBytes, 8, 'OneDrive save must receive intact bytes from RAM snapshot');
+    assert.strictEqual(w._pmgLastBatchOcrErrors.length, 0, 'RAM snapshot must completely eliminate NotReadableError/ProgressEvent failures');
+    assert.strictEqual(w.getPendingOcrItems().length, 1, 'SSJ item must be extracted into pendingOcrItems');
+    assert.strictEqual(w.getPendingOcrItems()[0].itemCode, '101807');
+    assert(w._pmgStagedReceivingByFile['SSJ 451285 RM115.20 - DEC INV 2026.pdf'], 'SSJ invoice must be staged for /receiving/ publishing');
+    assert(!statusEl.textContent.includes('ProgressEvent'), 'Status text must never display [object ProgressEvent]');
+
+    // 2. Verify readFileAsBase64 converts FileReader error event into a real Error (never raw ProgressEvent)
+    sb.ctx.FileReader = class BrokenFileReader {
+      readAsDataURL() {
+        this.error = { name: 'NotReadableError', message: 'Underlying file changed on disk' };
+        if (typeof this.onerror === 'function') this.onerror({ type: 'error', toString: () => '[object ProgressEvent]' });
+      }
+    };
+    let caughtErr = null;
+    try {
+      await w.readFileAsBase64({ name: 'broken.pdf', size: 10 });
+    } catch (e) {
+      caughtErr = e;
+    }
+    assert(caughtErr && typeof caughtErr.message === 'string' && caughtErr.message.length > 0, 'readFileAsBase64 must reject with an Error containing a readable message');
+    assert(String(caughtErr.message).includes('NotReadableError'), 'Rejected error must include DOMException name');
+    assert(!String(caughtErr).includes('ProgressEvent'), 'Rejected error must never stringify to [object ProgressEvent]');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

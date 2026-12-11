@@ -1476,12 +1476,21 @@
         const vendorFolder = (parsedMeta.vendor || 'General').replace(/[<>:"/\\|?*]/g, '').trim() || 'General';
         const vendorDir = await catDir.getDirectoryHandle(vendorFolder, { create: true });
 
-        // 5. Write the file
+        // 5. Read bytes BEFORE opening writable handle so re-uploading a file from the same OneDrive folder never self-locks or truncates on Windows
         const fileName = file.name;
+        let writePayload = file;
+        if (file && typeof file.arrayBuffer === 'function' && (!file.size || file.size <= 50 * 1024 * 1024)) {
+          try {
+            writePayload = await file.arrayBuffer();
+          } catch (_) {
+            writePayload = file;
+          }
+        }
         const fileHandle = await vendorDir.getFileHandle(fileName, { create: true });
         const writable = await fileHandle.createWritable();
-        await writable.write(file);
+        await writable.write(writePayload);
         await writable.close();
+        writePayload = null;
 
         const relPath = `${bFolder}/${yearStr}/${monthStr}/${categoryFolder}/${vendorFolder}/${fileName}`;
         console.log(`[PMG OneDrive Sync] Successfully saved ${categoryFolder} to OneDrive: ${relPath}`);

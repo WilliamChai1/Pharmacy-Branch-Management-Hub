@@ -3404,6 +3404,86 @@ function resolveOcrMimeType(file) {
 }
 window.resolveOcrMimeType = resolveOcrMimeType;
 
+function arrayBufferToBase64(ab) {
+  const bytes = ab instanceof Uint8Array ? ab : new Uint8Array(ab || 0);
+  const chunkSize = 0x8000; // 32KB chunks prevent call-stack overflow on large PDFs
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode.apply(null, slice);
+  }
+  return btoa(binary);
+}
+
+function readRawFileAsArrayBuffer(file) {
+  if (!file) return Promise.reject(new Error('Invalid file'));
+  if (typeof file.arrayBuffer === 'function') {
+    return file.arrayBuffer().catch((err) => {
+      const msg = (err && err.message) ? `${err.name ? err.name + ': ' : ''}${err.message}` : String(err || 'Unreadable file');
+      throw new Error(msg);
+    });
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = reader.result;
+      reader.onload = null;
+      reader.onerror = null;
+      resolve(res);
+    };
+    reader.onerror = () => {
+      const domErr = reader.error;
+      reader.onload = null;
+      reader.onerror = null;
+      const reason = domErr
+        ? `${domErr.name || 'FileReadError'}${domErr.message ? ': ' + domErr.message : ''}`
+        : `Browser could not read "${file.name || 'file'}" from disk`;
+      reject(new Error(reason));
+    };
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+/**
+ * Snapshots a disk-backed File into an immutable, RAM-backed File copy BEFORE
+ * OneDrive writes to disk. Prevents Chrome's NotReadableError / ProgressEvent
+ * failure when re-uploading a PDF from the same OneDrive folder (where writing
+ * updates NTFS lastModified and invalidates the original OS File handle).
+ */
+async function snapshotFileInMemory(file) {
+  if (!file || file._pmgInMemorySnapshot) return file;
+  if (file.size && file.size > MAX_OCR_INLINE_PDF_BYTES) {
+    // Oversized (>20MB) files archive to OneDrive and skip OCR — avoid buffering in RAM
+    return file;
+  }
+  const mime = resolveOcrMimeType(file);
+  const rawBuf = await readRawFileAsArrayBuffer(file);
+  const copiedBytes = new Uint8Array(rawBuf.slice(0));
+
+  if (typeof File === 'function') {
+    try {
+      const memFile = new File([copiedBytes], file.name || 'invoice.pdf', {
+        type: mime,
+        lastModified: file.lastModified || Date.now()
+      });
+      memFile._pmgInMemorySnapshot = true;
+      return memFile;
+    } catch (_) {
+      // Fall through to portable memory-backed wrapper
+    }
+  }
+
+  return {
+    name: file.name || 'invoice.pdf',
+    type: mime,
+    size: copiedBytes.byteLength,
+    lastModified: file.lastModified || Date.now(),
+    _pmgInMemorySnapshot: true,
+    arrayBuffer: async () => copiedBytes.slice(0).buffer
+  };
+}
+window.snapshotFileInMemory = snapshotFileInMemory;
+
 async function prepareFileForGeminiOcr(file) {
   if (!file) throw new Error('Invalid file');
   const mime = resolveOcrMimeType(file);
@@ -3697,10 +3777,10 @@ async function extractSsjInvoiceViaPdfJs(file, onStatus) {
 
   try {
     if (typeof onStatus === 'function') onStatus(`Reading digital PDF text layer from ${file.name}…`);
-    const buf = typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : null;
+    const buf = await readRawFileAsArrayBuffer(file);
     if (!buf || buf.byteLength === 0) return null;
 
-    const pdfDoc = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+    const pdfDoc = await pdfjsLib.getDocument({ data: new Uint8Array(buf.slice(0)) }).promise;
     const pageLinesArray = [];
 
     for (let p = 1; p <= pdfDoc.numPages; p++) {
@@ -4148,8 +4228,35 @@ async function handleBatchInvoiceAndCnUpload(files, branch) {
   }
 
   try {
-    const fileList = Array.from(files);
-    const totalFiles = fileList.length;
+    const rawFiles = Array.from(files).filter(Boolean);
+    const totalFiles = rawFiles.length;
+    if (totalFiles === 0) return;
+
+    // 0. Snapshot every uploaded File into an immutable RAM-backed copy BEFORE OneDrive writes anything to disk.
+    //    If the user dragged PDFs directly out of the OneDrive Invoices folder, writing back to the same path
+    //    updates NTFS lastModified and causes Chrome to invalidate disk-backed File handles (NotReadableError / ProgressEvent).
+    const fileList = [];
+    const preReadErrors = [];
+    for (let k = 0; k < totalFiles; k++) {
+      const rawFile = rawFiles[k];
+      rawFiles[k] = null;
+      if (statusEl) {
+        statusEl.textContent = `[${k + 1}/${totalFiles}] Reading ${rawFile.name} into memory…`;
+        statusEl.className = 'text-xs text-gray-600 font-semibold';
+      }
+      try {
+        const memFile = await snapshotFileInMemory(rawFile);
+        fileList.push(memFile);
+      } catch (readErr) {
+        const reason = (readErr && readErr.message) ? String(readErr.message) : String(readErr || 'Unreadable file');
+        console.error(`[PMG Expiry] Could not read ${rawFile.name} from disk:`, readErr);
+        preReadErrors.push({
+          file: rawFile.name,
+          error: `Could not read file from disk (${reason}). If this file is inside OneDrive cloud-only mode, double-click it to download locally or copy it to Desktop before uploading.`
+        });
+      }
+    }
+
     let cnCount = 0;
     let invCount = 0;
     let oneDriveSavedCount = 0;
@@ -4157,13 +4264,13 @@ async function handleBatchInvoiceAndCnUpload(files, branch) {
 
     const targetBranch = branch || document.getElementById('expiryBranchFilter')?.value || 'Kota Sentosa';
 
-    for (let i = 0; i < totalFiles; i++) {
+    for (let i = 0; i < fileList.length; i++) {
       const file = fileList[i];
       if (!file) continue;
       const parsed = parseInvoiceOrCnFilename(file.name);
 
       if (statusEl) {
-        statusEl.textContent = `[${i + 1}/${totalFiles}] Saving to OneDrive: ${file.name}…`;
+        statusEl.textContent = `[${i + 1}/${fileList.length}] Saving to OneDrive: ${file.name}…`;
         statusEl.className = 'text-xs text-gray-600 font-semibold';
       }
 
@@ -4192,14 +4299,14 @@ async function handleBatchInvoiceAndCnUpload(files, branch) {
     // Refresh Accounts Submission Bar
     updateAccountsShareUi(targetBranch);
 
-    // If there are invoices that require OCR extraction
-    if (invoicesToExtract.length > 0) {
+    // If there are invoices that require OCR extraction (or pre-read errors to report)
+    if (invoicesToExtract.length > 0 || preReadErrors.length > 0) {
       pendingOcrItems = [];
       window._pmgStagedReceivingByFile = {};
       window._pmgLastBatchOcrErrors = [];
       const sourceNames = [];
       const skippedOversized = [];
-      const ocrErrors = [];
+      const ocrErrors = preReadErrors.slice();
 
       for (let j = 0; j < invoicesToExtract.length; j++) {
         const entry = invoicesToExtract[j];
@@ -4223,7 +4330,11 @@ async function handleBatchInvoiceAndCnUpload(files, branch) {
             sourceNames.push(file.name);
           }
         } catch (ocrErr) {
-          const errMsg = (ocrErr && ocrErr.message) ? String(ocrErr.message) : String(ocrErr || 'Unknown OCR error');
+          const errMsg = (ocrErr && ocrErr.message)
+            ? String(ocrErr.message)
+            : (ocrErr && ocrErr.type === 'error'
+              ? `Browser file read interrupted while reading "${file.name}"`
+              : String(ocrErr || 'Unknown OCR error'));
           console.error(`[PMG Expiry] OCR extraction error on ${file.name}:`, ocrErr);
           if (/exceeds 20MB/i.test(errMsg)) {
             skippedOversized.push(file.name);
@@ -4285,7 +4396,8 @@ async function handleBatchInvoiceAndCnUpload(files, branch) {
             : `⚠️ Invoice(s) already completed in a past closed shipment.${dupMsg}${partialFailMsg}`, ocrErrors.length > 0 ? 8000 : 5000);
         } else if (ocrErrors.length > 0) {
           const firstErr = ocrErrors[0];
-          const errText = `⚠️ Filed ${invCount} invoice(s) to OneDrive, but extraction failed on ${ocrErrors.length} file(s) (${firstErr.file}: ${firstErr.error})`;
+          const filedPrefix = invCount > 0 ? `Filed ${invCount} invoice(s) to OneDrive, but ` : '';
+          const errText = `⚠️ ${filedPrefix}extraction failed on ${ocrErrors.length} file(s) (${firstErr.file}: ${firstErr.error})`;
           if (statusEl) {
             statusEl.textContent = errText;
             statusEl.className = 'text-xs text-rose-700 font-semibold';
@@ -4322,7 +4434,13 @@ async function handleInvoicePdfExtraction(file, branch) {
   return handleBatchInvoiceAndCnUpload([file], branch);
 }
 
-function readFileAsBase64(file) {
+async function readFileAsBase64(file) {
+  if (!file) throw new Error('Invalid file');
+  // Prefer direct ArrayBuffer -> Base64 conversion (avoids FileReader ProgressEvent quirks)
+  if (typeof file.arrayBuffer === 'function') {
+    const ab = await readRawFileAsArrayBuffer(file);
+    return arrayBufferToBase64(ab);
+  }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -4332,14 +4450,19 @@ function readFileAsBase64(file) {
       const commaIdx = dataUrl.indexOf(',');
       resolve(commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl);
     };
-    reader.onerror = (err) => {
+    reader.onerror = () => {
+      const domErr = reader.error;
       reader.onload = null;
       reader.onerror = null;
-      reject(err);
+      const reason = domErr
+        ? `${domErr.name || 'FileReadError'}${domErr.message ? ': ' + domErr.message : ''}`
+        : `Failed to read "${file.name || 'file'}" as Base64`;
+      reject(new Error(reason));
     };
     reader.readAsDataURL(file);
   });
 }
+window.readFileAsBase64 = readFileAsBase64;
 
 // ─── REVIEW & COMMIT OCR ITEMS ───────────────────────────────────────────────
 function openOcrReviewModal(fileName) {
@@ -7386,9 +7509,10 @@ function setupExpiryEventListeners() {
     dropZone.addEventListener('click', () => fileInput.click());
     fileInput.addEventListener('change', e => {
       if (e.target.files && e.target.files.length) {
-        const branch = document.getElementById('expiryBranchFilter')?.value || 'Kota Sentosa';
-        handleBatchInvoiceAndCnUpload(e.target.files, branch);
+        const pickedFiles = Array.from(e.target.files);
         e.target.value = '';
+        const branch = document.getElementById('expiryBranchFilter')?.value || 'Kota Sentosa';
+        handleBatchInvoiceAndCnUpload(pickedFiles, branch);
       }
     });
     dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('border-blue-500', 'bg-blue-50/50'); });
@@ -7396,25 +7520,30 @@ function setupExpiryEventListeners() {
     dropZone.addEventListener('drop', e => {
       e.preventDefault();
       dropZone.classList.remove('border-blue-500', 'bg-blue-50/50');
-      if (e.dataTransfer.files && e.dataTransfer.files.length) {
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+        const droppedFiles = Array.from(e.dataTransfer.files);
         const branch = document.getElementById('expiryBranchFilter')?.value || 'Kota Sentosa';
-        handleBatchInvoiceAndCnUpload(e.dataTransfer.files, branch);
+        handleBatchInvoiceAndCnUpload(droppedFiles, branch);
       }
     });
   }
 }
 
 // ─── TOAST NOTIFICATION ──────────────────────────────────────────────────────
-function showExpiryToast(msg) {
+let _expiryToastHideTimer = null;
+let _expiryToastClearTimer = null;
+function showExpiryToast(msg, durationMs = 4000) {
   const toast = document.getElementById('expiryToast');
   if (!toast) return;
+  if (_expiryToastHideTimer) clearTimeout(_expiryToastHideTimer);
+  if (_expiryToastClearTimer) clearTimeout(_expiryToastClearTimer);
   toast.textContent = msg;
   toast.classList.remove('hidden', 'opacity-0');
   toast.classList.add('opacity-100');
-  setTimeout(() => {
+  _expiryToastHideTimer = setTimeout(() => {
     toast.classList.add('opacity-0');
-    setTimeout(() => toast.classList.add('hidden'), 300);
-  }, 4000);
+    _expiryToastClearTimer = setTimeout(() => toast.classList.add('hidden'), 300);
+  }, Number(durationMs) > 0 ? Number(durationMs) : 4000);
 }
 
 // ─── MANUAL QUICK ADD MODAL ──────────────────────────────────────────────────
