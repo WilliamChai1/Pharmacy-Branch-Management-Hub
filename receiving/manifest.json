@@ -1,0 +1,39 @@
+{
+  "id": "/Pharmacy-Branch-Management-Hub/receiving/",
+  "name": "PMG SSJ Stock Receiving",
+  "short_name": "SSJ Stock",
+  "description": "Mobile SSJ Weekly Invoice Stock Receiving, Multi-Box Tally Checker & Stock Expiry Sync for PMG Pharmacy Kota Sentosa.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#1e1b4b",
+  "theme_color": "#1e1b4b",
+  "categories": ["business", "productivity", "medical"],
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

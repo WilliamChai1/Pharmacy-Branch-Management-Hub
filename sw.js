@@ -1,7 +1,7 @@
 // sw.js — Service Worker for PMG Branch Operations & Management Hub
 'use strict';
 
-const CACHE_NAME = 'pmg-hub-cache-v82';
+const CACHE_NAME = 'pmg-hub-cache-v83';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -23,6 +23,9 @@ const STATIC_ASSETS = [
   './js/ssj-receiving.js',
   './receiving/',
   './receiving/index.html',
+  './receiving/manifest.json',
+  './receiving/icon-192.png',
+  './receiving/icon-512.png',
   './promo/',
   './promo/index.html',
   './promo/promo.js',
@@ -44,12 +47,12 @@ self.addEventListener('install', event => {
   );
 });
 
-// Activate: Delete all older caches and take control of all clients immediately
+// Activate: Delete only older Hub caches (preserve standalone /receiving/ PWA cache) and take control immediately
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys().then(keys => {
       return Promise.all(
-        keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key))
+        keys.filter(key => key !== CACHE_NAME && !key.startsWith('pmg-receiving-cache-')).map(key => caches.delete(key))
       );
     }).then(() => self.clients.claim())
   );

@@ -4899,6 +4899,30 @@ function createBrowserSandbox(fetchImpl) {
     assert(!String(caughtErr).includes('ProgressEvent'), 'Rejected error must never stringify to [object ProgressEvent]');
   });
 
+  await testAsync('SSJ Stock Receiving Standalone PWA Installability (v83): manifest.json, 192/512 PNG icons, scoped receiving/sw.js & 1-tap beforeinstallprompt wiring', async () => {
+    const recHtml = fs.readFileSync(path.join(ROOT, 'receiving', 'index.html'), 'utf8');
+    const manifestRaw = fs.readFileSync(path.join(ROOT, 'receiving', 'manifest.json'), 'utf8');
+    const recSw = fs.readFileSync(path.join(ROOT, 'receiving', 'sw.js'), 'utf8');
+    const manifest = JSON.parse(manifestRaw);
+
+    assert.strictEqual(manifest.display, 'standalone', 'receiving/manifest.json must use standalone display mode');
+    assert.strictEqual(manifest.start_url, './', 'receiving/manifest.json start_url must stay inside /receiving/');
+    assert.strictEqual(manifest.scope, './', 'receiving/manifest.json scope must be ./');
+    assert(manifest.id && manifest.id.includes('/receiving/'), 'receiving/manifest.json must have a unique id separate from root PMG Hub');
+    assert(Array.isArray(manifest.icons) && manifest.icons.some(i => i.sizes === '192x192') && manifest.icons.some(i => i.sizes === '512x512'), 'Manifest must provide both 192x192 and 512x512 icons');
+
+    for (const iconName of ['icon-192.png', 'icon-512.png']) {
+      const buf = fs.readFileSync(path.join(ROOT, 'receiving', iconName));
+      assert(buf.length > 500 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47, `receiving/${iconName} must be a valid PNG file`);
+    }
+
+    assert(recHtml.includes('rel="manifest" href="./manifest.json"'), 'receiving/index.html must link ./manifest.json');
+    assert(recHtml.includes('rel="apple-touch-icon"') && recHtml.includes('./icon-192.png'), 'receiving/index.html must link apple-touch-icon');
+    assert(recHtml.includes("navigator.serviceWorker.register('./sw.js'"), 'receiving/index.html must register scoped ./sw.js');
+    assert(recHtml.includes('beforeinstallprompt') && recHtml.includes('triggerReceivingPwaInstall'), 'receiving/index.html must wire 1-tap PWA install prompt');
+    assert(recSw.includes("addEventListener('fetch'") && recSw.includes('script.google.com'), 'receiving/sw.js must implement fetch handler while bypassing Google Apps Script cloud sync');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

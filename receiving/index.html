@@ -8,7 +8,11 @@
   <meta name="theme-color" content="#1e1b4b">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="SSJ Stock">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+  <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png">
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
@@ -45,7 +49,7 @@
         </div>
         <div class="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-extrabold">
           <span>PMG PHARMACY KOTA SENTOSA</span>
-          <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">v82</span>
+          <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">v83</span>
         </div>
         <h1 class="text-xl font-black text-slate-900 leading-tight">SSJ Stock Receiving &amp; Tally Checker</h1>
         <p class="text-xs text-slate-500 leading-relaxed">
@@ -77,6 +81,11 @@
           <i class="fa-solid fa-right-to-bracket"></i>
           <span>Sign In to Start Checking Stock</span>
         </button>
+        <button type="button" id="recLoginInstallBtn" onclick="triggerReceivingPwaInstall()"
+          class="hidden w-full py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-extrabold text-xs transition flex items-center justify-center gap-2 cursor-pointer">
+          <i class="fa-solid fa-mobile-screen-button"></i>
+          <span>Install SSJ Stock App to Home Screen</span>
+        </button>
       </form>
     </div>
   </section>
@@ -97,7 +106,7 @@
             <div class="min-w-0">
               <div class="flex items-center gap-1.5">
                 <h1 class="text-sm font-extrabold truncate">SSJ Stock Tally</h1>
-                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">v82</span>
+                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">v83</span>
               </div>
               <p class="text-[11px] text-teal-200 font-semibold truncate">
                 <i class="fa-solid fa-user-check mr-1"></i>Checker: <span id="recActiveCheckerName">—</span>
@@ -106,6 +115,12 @@
           </div>
 
           <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" id="recInstallAppBtn" onclick="triggerReceivingPwaInstall()"
+              class="hidden px-2 py-1.5 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/40 text-emerald-100 text-[11px] font-extrabold flex items-center gap-1 transition cursor-pointer"
+              title="Install SSJ Stock Receiving App">
+              <i class="fa-solid fa-download"></i>
+              <span class="hidden sm:inline">Install</span>
+            </button>
             <button type="button" id="recSyncStatusBtn" onclick="manualCloudRefresh()"
               class="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer"
               title="Tap to sync live with Google Cloud">
@@ -1044,9 +1059,59 @@
       setTimeout(() => renderAll(), 150);
     }
 
+    // PWA Service Worker & 1-Tap Install Prompt (Android Chrome + iOS Safari)
+    let _deferredPwaPrompt = null;
+    function isRunningStandalonePwa() {
+      return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+        || window.navigator.standalone === true;
+    }
+    function showInstallButtons(visible) {
+      ['recInstallAppBtn', 'recLoginInstallBtn'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('hidden', !visible);
+      });
+    }
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      _deferredPwaPrompt = e;
+      if (!isRunningStandalonePwa()) showInstallButtons(true);
+    });
+    window.addEventListener('appinstalled', () => {
+      _deferredPwaPrompt = null;
+      showInstallButtons(false);
+      showToast('✅ SSJ Stock Receiving App installed!');
+    });
+    async function triggerReceivingPwaInstall() {
+      if (_deferredPwaPrompt) {
+        _deferredPwaPrompt.prompt();
+        const choice = await _deferredPwaPrompt.userChoice.catch(() => null);
+        _deferredPwaPrompt = null;
+        if (choice && choice.outcome === 'accepted') {
+          showInstallButtons(false);
+        }
+        return;
+      }
+      const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+      if (isIos) {
+        showToast('📱 iPhone: Tap Share (⬆) at the bottom, then tap "Add to Home Screen".');
+      } else {
+        showToast('📱 Tap Chrome menu (⋮) → "Add to Home screen" → "Install".');
+      }
+    }
+
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js', { scope: './' })
+          .then(reg => { if (reg && typeof reg.update === 'function') reg.update().catch(() => {}); })
+          .catch(err => console.warn('[PMG Receiving PWA] SW register notice:', err));
+      });
+    }
+
     // Boot
     document.addEventListener('DOMContentLoaded', () => {
       bootAuthenticatedShell();
+      const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+      if (isIos && !isRunningStandalonePwa()) showInstallButtons(true);
     });
   </script>
 </body>
