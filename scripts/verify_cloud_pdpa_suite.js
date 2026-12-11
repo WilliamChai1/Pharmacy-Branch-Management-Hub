@@ -5182,6 +5182,95 @@ function createBrowserSandbox(fetchImpl) {
     assert.deepStrictEqual(Array.from(w._pmgLastBatchCompletenessAudit[0].recoveredLineNos), [2], 'Final audit must record Line #2 as auto-recovered');
   });
 
+  await testAsync('SSJ Stock Receiving Invoice Removal & CRDT Anti-Resurrection (v87): removes mistaken invoice from Hub + phones, prevents stale phone resurrection, deletes empty batch cleanly, and allows clean re-upload', async () => {
+    const cloudVaultStore = new Map();
+    const okJson = (obj) => ({
+      ok: true,
+      status: 200,
+      json: async () => JSON.parse(JSON.stringify(obj)),
+      text: async () => JSON.stringify(obj)
+    });
+    const makeMockFetch = () => async (url, opts = {}) => {
+      const method = String(opts.method || 'GET').toUpperCase();
+      if (method === 'GET') {
+        const parsed = new URL(url);
+        return okJson({ success: true, schedule: cloudVaultStore.get(parsed.searchParams.get('branch')) || null });
+      }
+      const body = JSON.parse(opts.body || '{}');
+      if (body.branch) cloudVaultStore.set(body.branch, body.schedule);
+      return okJson({ success: true });
+    };
+
+    const makeDevice = () => {
+      const sb = createBrowserSandbox();
+      sb.ctx.fetch = makeMockFetch();
+      sb.ctx.window.fetch = sb.ctx.fetch;
+      sb.ctx.TextEncoder = TextEncoder;
+      sb.ctx.TextDecoder = TextDecoder;
+      vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'data.js'), 'utf8'), sb.ctx);
+      vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8'), sb.ctx);
+      return sb.ctx.window.pmgSsjReceiving;
+    };
+
+    const hub = makeDevice();
+    const phone = makeDevice();
+
+    // 1. Hub uploads 2 invoices (#453675 with mistaken garbled OCR + #453680 good)
+    const ing1 = await hub.ingestFromExpiryUpload([
+      {
+        invoiceNo: '453675', vendor: 'SSJ Pharma Sdn Bhd', invoiceDate: '11/12/2026', isSsj: true,
+        items: [
+          { lineNo: 1, itemCode: '120493', uom: 'BOT60', itemDescription: 'jHNUTRmoNGUMMYBEARs- STRAWBER', invoicedQty: 2, batchNumber: '030626', expiryDate: '30/06/2028' }
+        ]
+      },
+      {
+        invoiceNo: '453680', vendor: 'SSJ Pharma Sdn Bhd', invoiceDate: '11/12/2026', isSsj: true,
+        items: [
+          { lineNo: 1, itemCode: '101807', uom: 'BOX500', itemDescription: 'PN GLUMET DC 500MG TAB', invoicedQty: 5, batchNumber: 'GL26', expiryDate: '31/08/2028' }
+        ]
+      }
+    ]);
+
+    // Phone syncs and caches BOTH invoices locally
+    await phone.syncWithCloud({ push: false });
+    assert.strictEqual(phone.searchOpenShipmentItems('').length, 2, 'Phone must initially see both invoices');
+
+    // 2. Manager removes mistaken invoice #453675 on Hub
+    const remRes = await hub.removeInvoiceFromShipment(ing1.batchId, '453675');
+    assert.strictEqual(remRes.success, true);
+    assert.strictEqual(remRes.removedLines, 1);
+    assert.strictEqual(remRes.batchDeleted, false, 'Shipment must remain open because #453680 is still present');
+    assert.strictEqual(hub.searchOpenShipmentItems('453675').length, 0, 'Hub must no longer list removed #453675');
+    assert.strictEqual(hub.searchOpenShipmentItems('453680').length, 1, 'Hub must retain #453680');
+
+    // 3. Stale phone syncs WITH push:true -> MUST NOT resurrect #453675!
+    await phone.syncWithCloud({ push: true });
+    assert.strictEqual(phone.searchOpenShipmentItems('453675').length, 0, 'Stale phone must purge removed #453675 and never resurrect it');
+    assert.strictEqual(phone.searchOpenShipmentItems('453680').length, 1, 'Phone must keep #453680');
+
+    // 4. Manager re-uploads CLEAN #453675 into the same open shipment -> MUST survive watermark & appear on phone!
+    const reIng = await hub.ingestFromExpiryUpload([
+      {
+        invoiceNo: '453675', vendor: 'SSJ Pharma Sdn Bhd', invoiceDate: '11/12/2026', isSsj: true,
+        items: [
+          { lineNo: 1, itemCode: '120493', uom: 'BOT60', itemDescription: 'JH NUTRITION GUMMY BEARS - STRAWBERRY', invoicedQty: 2, batchNumber: '030626', expiryDate: '30/06/2028' }
+        ]
+      }
+    ], { mergeIntoOpen: true });
+    assert.strictEqual(reIng.ingestedLines, 1, 'Clean re-uploaded #453675 must ingest cleanly');
+    await phone.syncWithCloud({ push: false });
+    const reItems = phone.searchOpenShipmentItems('453675');
+    assert.strictEqual(reItems.length, 1, 'Phone must receive cleanly re-uploaded #453675');
+    assert.strictEqual(reItems[0].itemDescription, 'JH NUTRITION GUMMY BEARS - STRAWBERRY');
+
+    // 5. Removing BOTH remaining invoices deletes the empty shipment cleanly on Hub AND phone!
+    await hub.removeInvoiceFromShipment(ing1.batchId, '453675');
+    const finalRem = await hub.removeInvoiceFromShipment(ing1.batchId, '453680');
+    assert.strictEqual(finalRem.batchDeleted, true, 'Removing last invoice in shipment must clean up empty shipment');
+    await phone.syncWithCloud({ push: true });
+    assert.strictEqual(phone.getOpenBatch(), null, 'Phone must also purge deleted empty shipment without resurrecting it');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

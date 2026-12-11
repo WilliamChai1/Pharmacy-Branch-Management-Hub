@@ -429,6 +429,7 @@
       branch: 'Kota Sentosa',
       activeBatchId: '',
       updatedAt: new Date(0).toISOString(),
+      deletedBatches: {},
       batches: {}
     };
   }
@@ -456,6 +457,7 @@
   function migrateAndNormalizeVault(vault) {
     if (!vault || typeof vault !== 'object') return createEmptyVault();
     if (!vault.batches || typeof vault.batches !== 'object') vault.batches = {};
+    if (!vault.deletedBatches || typeof vault.deletedBatches !== 'object') vault.deletedBatches = {};
 
     const allBatches = sortBatchesNewestFirst(vault.batches);
     const hasExplicitOpen = allBatches.some(b => b.status === 'OPEN');
@@ -464,6 +466,7 @@
     allBatches.forEach(b => {
       if (!Array.isArray(b.items)) b.items = [];
       if (!b.invoices || typeof b.invoices !== 'object') b.invoices = {};
+      if (!b.deletedInvoices || typeof b.deletedInvoices !== 'object') b.deletedInvoices = {};
       if (b.status !== 'OPEN' && b.status !== 'CLOSED') {
         // Legacy batch without status: only the single newest batch stays OPEN (if none already OPEN); all older ones migrate to CLOSED
         if (!hasExplicitOpen && b.batchId === newestOverallId) {
@@ -723,6 +726,17 @@
     const tRem = new Date(remoteVault.updatedAt || 0).getTime();
     out.updatedAt = new Date(Math.max(tLoc, tRem, Date.now())).toISOString();
 
+    // Merge deletedBatches tombstones (keep latest deletion timestamp per batchId)
+    const mergedDeletedBatches = {};
+    [localVault.deletedBatches || {}, remoteVault.deletedBatches || {}].forEach(map => {
+      Object.entries(map).forEach(([k, v]) => {
+        const ts = new Date(v || 0).getTime() || 0;
+        const prevTs = new Date(mergedDeletedBatches[k] || 0).getTime() || 0;
+        if (ts > prevTs) mergedDeletedBatches[k] = new Date(ts).toISOString();
+      });
+    });
+    out.deletedBatches = mergedDeletedBatches;
+
     const batchIds = new Set([
       ...Object.keys(localVault.batches || {}),
       ...Object.keys(remoteVault.batches || {})
@@ -731,21 +745,63 @@
     batchIds.forEach(bId => {
       const bLoc = localVault.batches?.[bId];
       const bRem = remoteVault.batches?.[bId];
+      const delBatchTs = new Date(mergedDeletedBatches[bId] || 0).getTime() || 0;
+
       if (!bLoc) {
+        const remCreatedTs = new Date(bRem.createdAt || 0).getTime() || 0;
+        if (delBatchTs > 0 && delBatchTs >= remCreatedTs) return;
         out.batches[bId] = JSON.parse(JSON.stringify(bRem));
         return;
       }
       if (!bRem) {
+        const locCreatedTs = new Date(bLoc.createdAt || 0).getTime() || 0;
+        if (delBatchTs > 0 && delBatchTs >= locCreatedTs) return;
         out.batches[bId] = JSON.parse(JSON.stringify(bLoc));
         return;
       }
 
       const btL = new Date(bLoc.updatedAt || 0).getTime();
       const btR = new Date(bRem.updatedAt || 0).getTime();
+      const batchCreatedTs = Math.max(
+        new Date(bLoc.createdAt || 0).getTime() || 0,
+        new Date(bRem.createdAt || 0).getTime() || 0
+      );
+      if (delBatchTs > 0 && delBatchTs >= batchCreatedTs) return;
+
+      // Merge per-invoice deletion watermarks (keep latest deletedAt timestamp per normalized invoice number)
+      const mergedDeletedInvoices = {};
+      [bLoc.deletedInvoices || {}, bRem.deletedInvoices || {}].forEach(map => {
+        Object.entries(map).forEach(([invK, delAt]) => {
+          const cleanK = String(invK || '').trim().toUpperCase();
+          if (!cleanK) return;
+          const ts = new Date(delAt || 0).getTime() || 0;
+          const prevTs = new Date(mergedDeletedInvoices[cleanK] || 0).getTime() || 0;
+          if (ts > prevTs) mergedDeletedInvoices[cleanK] = new Date(ts).toISOString();
+        });
+      });
+
+      // Merge invoice headers, dropping any header whose uploadedAt <= deletedInvoices watermark
+      const rawMergedInvoices = { ...(bLoc.invoices || {}), ...(bRem.invoices || {}) };
+      const mergedInvoices = {};
+      Object.entries(rawMergedInvoices).forEach(([invK, meta]) => {
+        const cleanK = String(invK || meta?.invoiceNo || '').trim().toUpperCase();
+        if (!cleanK) return;
+        const delTs = new Date(mergedDeletedInvoices[cleanK] || 0).getTime() || 0;
+        const upTs = new Date(meta?.uploadedAt || batchCreatedTs || 0).getTime() || 0;
+        if (delTs > 0 && upTs <= delTs) return;
+        // Prefer whichever invoice header has the newer uploadedAt timestamp
+        const locMeta = bLoc.invoices?.[invK];
+        const remMeta = bRem.invoices?.[invK];
+        const locUp = new Date(locMeta?.uploadedAt || 0).getTime() || 0;
+        const remUp = new Date(remMeta?.uploadedAt || 0).getTime() || 0;
+        mergedInvoices[invK] = (remMeta && remUp >= locUp) ? remMeta : (locMeta || meta);
+      });
+
       const mergedBatch = {
         ...(btR >= btL ? bLoc : bRem),
         ...(btR >= btL ? bRem : bLoc),
-        invoices: { ...(bLoc.invoices || {}), ...(bRem.invoices || {}) },
+        invoices: mergedInvoices,
+        deletedInvoices: mergedDeletedInvoices,
         items: []
       };
 
@@ -791,15 +847,25 @@
         mergedBatch.hqReportExportedBy = expSrc.hqReportExportedBy || '';
       }
 
+      const isItemTombstoned = (it, srcBatch) => {
+        const invKey = String(it?.invoiceNo || '').trim().toUpperCase();
+        if (!invKey) return false;
+        const delTs = new Date(mergedDeletedInvoices[invKey] || 0).getTime() || 0;
+        if (delTs <= 0) return false;
+        const srcInvMeta = srcBatch?.invoices?.[invKey];
+        const addedTs = new Date(it.createdAt || srcInvMeta?.uploadedAt || srcBatch?.createdAt || 0).getTime() || 0;
+        return addedTs <= delTs;
+      };
+
       const itemMap = new Map();
       const orderKeys = [];
       (bLoc.items || []).forEach(it => {
-        if (!it || !it.lineId) return;
+        if (!it || !it.lineId || isItemTombstoned(it, bLoc)) return;
         itemMap.set(it.lineId, it);
         orderKeys.push(it.lineId);
       });
       (bRem.items || []).forEach(it => {
-        if (!it || !it.lineId) return;
+        if (!it || !it.lineId || isItemTombstoned(it, bRem)) return;
         if (itemMap.has(it.lineId)) {
           const locIt = itemMap.get(it.lineId);
           // Protect closed shipment items from post-close edits made on a stale unsynced phone
@@ -1371,11 +1437,13 @@
         updatedAt: batchCreatedIso,
         createdBy: uploader,
         invoices: {},
+        deletedInvoices: {},
         items: []
       };
     }
 
     const batch = vault.batches[batchId];
+    if (!batch.deletedInvoices || typeof batch.deletedInvoices !== 'object') batch.deletedInvoices = {};
     const existingById = new Map((batch.items || []).map(it => [it.lineId, it]));
     let addedLines = 0;
     let addedInvoices = 0;
@@ -1385,6 +1453,11 @@
       const cleanInvNo = String(inv.invoiceNo || inv.docNumber || `INV-${invIdx + 1}`).trim().toUpperCase();
       const vendorName = String(inv.vendor || 'SSJ Pharma Sdn Bhd').trim();
 
+      // Ensure freshly re-uploaded invoice timestamp is strictly newer than any prior deletion watermark
+      const prevDelTs = new Date(batch.deletedInvoices?.[cleanInvNo] || 0).getTime() || 0;
+      const baseIngestTs = new Date(batchCreatedIso).getTime() || Date.now();
+      const invUploadIso = new Date(Math.max(baseIngestTs, Date.now(), prevDelTs + 5)).toISOString();
+
       if (!batch.invoices[cleanInvNo]) addedInvoices++;
       batch.invoices[cleanInvNo] = {
         invoiceNo: cleanInvNo,
@@ -1392,7 +1465,7 @@
         invoiceDate: inv.invoiceDate || '',
         amount: inv.amount || '',
         sourceFile: inv.sourceFile || '',
-        uploadedAt: batchCreatedIso,
+        uploadedAt: invUploadIso,
         uploadedBy: uploader,
         lineCount: inv.items.length
       };
@@ -1466,7 +1539,8 @@
             hqResolvedBy: '',
             hqResolutionNote: '',
             hqResolvedUpdatedAt: '',
-            updatedAt: batchCreatedIso
+            createdAt: invUploadIso,
+            updatedAt: invUploadIso
           };
           batch.items.push(newLine);
           existingById.set(lineId, newLine);
@@ -1475,9 +1549,10 @@
       });
     });
 
-    batch.updatedAt = batchCreatedIso;
+    const finalTs = new Date(Math.max(new Date(batchCreatedIso).getTime() || 0, Date.now())).toISOString();
+    batch.updatedAt = finalTs;
     vault.activeBatchId = computeOpenBatchIdFromMap(vault.batches);
-    vault.updatedAt = batchCreatedIso;
+    vault.updatedAt = finalTs;
     _hubViewingBatchId = batchId;
     saveLocalVault(vault);
     enqueuePendingOp({ type: 'ingest', batchId, count: addedLines });
@@ -1493,6 +1568,79 @@
       alreadyReceived,
       autoClosedBatchId,
       needsDecision: false
+    };
+  }
+
+  /**
+   * Removes an entire invoice (all its SKUs + invoice metadata) from a shipment in SSJ Stock Receiving.
+   * Uses a CRDT deletion watermark (batch.deletedInvoices[invNo] + vault.deletedBatches[batchId] if empty)
+   * so teammates' phones purge the removed invoice on next sync and can NEVER resurrect it — while still
+   * allowing the manager to cleanly re-upload the corrected invoice PDF immediately afterward.
+   */
+  async function removeInvoiceFromShipment(batchId, invoiceNo, options = {}) {
+    const vault = loadLocalVault();
+    const batch = batchId ? vault.batches?.[batchId] : null;
+    const cleanInvNo = String(invoiceNo || '').trim().toUpperCase();
+    if (!batch || !cleanInvNo) {
+      return { success: false, removedLines: 0, batchDeleted: false, reason: 'NOT_FOUND' };
+    }
+
+    const beforeCount = (batch.items || []).length;
+    const remainingItems = (batch.items || []).filter(
+      it => String(it?.invoiceNo || '').trim().toUpperCase() !== cleanInvNo
+    );
+    const removedLines = beforeCount - remainingItems.length;
+
+    const prevInvUpTs = new Date(batch.invoices?.[cleanInvNo]?.uploadedAt || 0).getTime() || 0;
+    const prevBatchTs = new Date(batch.updatedAt || batch.createdAt || 0).getTime() || 0;
+    const maxItemTs = (batch.items || []).reduce((mx, it) => {
+      if (String(it?.invoiceNo || '').trim().toUpperCase() !== cleanInvNo) return mx;
+      return Math.max(mx, new Date(it.createdAt || it.updatedAt || 0).getTime() || 0);
+    }, 0);
+    const delIso = new Date(Math.max(Date.now(), prevInvUpTs + 5, prevBatchTs + 5, maxItemTs + 5)).toISOString();
+
+    if (!batch.deletedInvoices || typeof batch.deletedInvoices !== 'object') batch.deletedInvoices = {};
+    batch.deletedInvoices[cleanInvNo] = delIso;
+
+    // Remove matching invoice header keys (case-insensitive safety)
+    Object.keys(batch.invoices || {}).forEach(k => {
+      if (String(k || '').trim().toUpperCase() === cleanInvNo) {
+        delete batch.invoices[k];
+      }
+    });
+
+    batch.items = remainingItems;
+    batch.updatedAt = delIso;
+
+    let batchDeleted = false;
+    if (batch.items.length === 0) {
+      if (!vault.deletedBatches || typeof vault.deletedBatches !== 'object') vault.deletedBatches = {};
+      vault.deletedBatches[batchId] = delIso;
+      delete vault.batches[batchId];
+      batchDeleted = true;
+      if (_hubViewingBatchId === batchId) {
+        _hubViewingBatchId = '';
+      }
+    }
+
+    vault.activeBatchId = computeOpenBatchIdFromMap(vault.batches);
+    vault.updatedAt = delIso;
+    saveLocalVault(vault);
+    enqueuePendingOp({ type: 'remove_invoice', batchId, invoiceNo: cleanInvNo, removedLines, batchDeleted });
+
+    if (!options.skipCloudSync) {
+      await syncWithCloud({ push: true });
+    }
+
+    notifyListeners();
+    renderHubSummaryBanner();
+    return {
+      success: true,
+      batchId,
+      invoiceNo: cleanInvNo,
+      removedLines,
+      remainingLinesInBatch: batchDeleted ? 0 : batch.items.length,
+      batchDeleted
     };
   }
 
@@ -2932,6 +3080,32 @@
     renderHubReportModalBody();
   }
 
+  async function removeInvoiceFromHubPrompt(batchId, invoiceNo) {
+    const vault = loadLocalVault();
+    const batch = batchId ? vault.batches?.[batchId] : null;
+    const cleanInvNo = String(invoiceNo || '').trim().toUpperCase();
+    if (!batch || !cleanInvNo) return;
+
+    const lineCount = (batch.items || []).filter(
+      it => String(it?.invoiceNo || '').trim().toUpperCase() === cleanInvNo
+    ).length;
+    const msg = `Remove Invoice #${cleanInvNo} (${lineCount} SKU${lineCount === 1 ? '' : 's'}) from "${batch.title || batch.batchId}"?\n\n` +
+      `• This will also remove #${cleanInvNo} from teammates' /receiving/ phones on sync.\n` +
+      `• You can immediately re-upload the corrected PDF afterwards.\n` +
+      `• Your OneDrive archive file is NOT deleted.`;
+    if (typeof confirm === 'function' && !confirm(msg)) return;
+
+    const res = await removeInvoiceFromShipment(batchId, cleanInvNo);
+    renderHubSummaryBanner();
+    renderHubReportModalBody();
+    if (res.success && typeof window !== 'undefined' && typeof window.showExpiryToast === 'function') {
+      window.showExpiryToast(
+        `🗑️ Removed Invoice #${cleanInvNo} (${res.removedLines} SKU${res.removedLines === 1 ? '' : 's'}) from SSJ Stock Receiving & synced to phones!`,
+        6000
+      );
+    }
+  }
+
   function clearHubReportSearch() {
     const input = typeof document !== 'undefined' ? document.getElementById('ssjHubReportSearch') : null;
     if (input) input.value = '';
@@ -3252,6 +3426,26 @@
     const filtered = searchResult.rows;
     const showShipmentCol = searchResult.isCrossShipmentSearch;
 
+    const invoiceChipsHtml = searchResult.matchedInvoices.length > 0 ? `
+      <div class="flex items-center gap-1.5 flex-wrap">
+        <span class="text-[10px] font-bold uppercase text-slate-600">Invoices (${searchResult.matchedInvoices.length}):</span>
+        ${searchResult.matchedInvoices.slice(0, 20).map(inv => `
+          <span class="inline-flex items-center rounded-full border overflow-hidden text-[11px] font-mono font-extrabold shadow-2xs ${inv.notTally > 0 ? 'bg-rose-50 border-rose-300 text-rose-900' : 'bg-white border-indigo-200 text-indigo-900'}">
+            <button type="button" onclick="window.pmgSsjReceiving.filterHubByInvoiceNo('${escHtml(inv.invoiceNo)}')"
+              class="px-2.5 py-0.5 hover:bg-indigo-100/70 transition cursor-pointer"
+              title="Filter table to Invoice #${escHtml(inv.invoiceNo)} (${escHtml(inv.shipmentTitle)})">
+              #${escHtml(inv.invoiceNo)} · ${inv.tallied}/${inv.total}✓${inv.notTally > 0 ? ` · ${inv.notTally}⚠️` : ''}
+            </button>
+            <button type="button" onclick="window.pmgSsjReceiving.removeInvoiceFromHubPrompt('${escHtml(inv.batchId)}', '${escHtml(inv.invoiceNo)}')"
+              class="px-2 py-0.5 bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border-l border-rose-200 transition cursor-pointer font-sans font-bold text-[10px] flex items-center gap-1"
+              title="Remove Invoice #${escHtml(inv.invoiceNo)} from SSJ Stock Receiving & phones">
+              <i class="fa-solid fa-trash-can"></i><span>Remove</span>
+            </button>
+          </span>
+        `).join('')}
+      </div>
+    ` : '';
+
     const searchBannerHtml = (searchQRaw || isViewingAll) ? `
       <div class="mb-3 p-3 rounded-xl bg-indigo-50/90 border border-indigo-200 flex flex-col gap-2 text-xs">
         <div class="flex items-center justify-between gap-2 flex-wrap">
@@ -3268,20 +3462,13 @@
             </button>
           ` : ''}
         </div>
-        ${searchResult.matchedInvoices.length > 0 && searchResult.matchedInvoices.length <= 12 ? `
-          <div class="flex items-center gap-1.5 flex-wrap">
-            <span class="text-[10px] font-bold uppercase text-indigo-700">Invoices:</span>
-            ${searchResult.matchedInvoices.map(inv => `
-              <button type="button" onclick="window.pmgSsjReceiving.filterHubByInvoiceNo('${escHtml(inv.invoiceNo)}')"
-                class="px-2 py-0.5 rounded-full text-[11px] font-mono font-extrabold border transition cursor-pointer ${inv.notTally > 0 ? 'bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100' : 'bg-white border-indigo-200 text-indigo-900 hover:bg-indigo-100'}"
-                title="Filter by Invoice #${escHtml(inv.invoiceNo)} (${escHtml(inv.shipmentTitle)})">
-                #${escHtml(inv.invoiceNo)} · ${inv.tallied}/${inv.total}✓${inv.notTally > 0 ? ` · ${inv.notTally}⚠️` : ''}
-              </button>
-            `).join('')}
-          </div>
-        ` : ''}
+        ${invoiceChipsHtml}
       </div>
-    ` : '';
+    ` : (invoiceChipsHtml ? `
+      <div class="mb-3 p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+        ${invoiceChipsHtml}
+      </div>
+    ` : '');
 
     body.innerHTML = tabsHtml + searchBannerHtml + `
       <div class="overflow-x-auto border border-slate-200 rounded-xl">
@@ -3464,6 +3651,8 @@
     searchHubHistoryInvoices,
     clearHubReportSearch,
     filterHubByInvoiceNo,
+    removeInvoiceFromShipment,
+    removeInvoiceFromHubPrompt,
     startNewReceivingBatchPrompt,
     switchActiveBatch,
     subscribe,
