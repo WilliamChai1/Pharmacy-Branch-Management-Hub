@@ -5398,6 +5398,169 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(Object.keys(w._pmgStagedReceivingByFile).length, 2, 'Both split invoices must be staged cleanly for /receiving/');
   });
 
+  await testAsync('AirDoc Retinal Screening Bilingual MY-Law-Compliant WhatsApp Campaign, PDPA Multi-CSV Dedup & ?service=airdoc Member Fee Card (v89)', async () => {
+    // 1. Verify official bilingual poster asset exists and is a valid JPEG
+    const posterPath = path.join(ROOT, 'promo', 'assets', 'airdoc-retinal-screening.jpg');
+    assert(fs.existsSync(posterPath), 'Missing promo/assets/airdoc-retinal-screening.jpg');
+    const posterBytes = fs.readFileSync(posterPath);
+    assert(posterBytes.length > 10000 && posterBytes[0] === 0xFF && posterBytes[1] === 0xD8 && posterBytes[2] === 0xFF, 'airdoc-retinal-screening.jpg must be a valid JPEG');
+
+    // 2. Verify exact byte-for-byte parity between promo/promo.js and js/promo-broadcast.js
+    const promoSrc = fs.readFileSync(path.join(ROOT, 'promo', 'promo.js'), 'utf8');
+    const mirrorSrc = fs.readFileSync(path.join(ROOT, 'js', 'promo-broadcast.js'), 'utf8');
+    assert.strictEqual(promoSrc, mirrorSrc, 'promo/promo.js and js/promo-broadcast.js must remain byte-for-byte identical');
+
+    // 3. Boot Promo sandbox, switch to AirDoc preset, and verify bilingual MY-law-compliant messaging & poster
+    const sbPromo = createBrowserSandbox();
+    vm.runInContext(promoSrc, sbPromo.ctx);
+    sbPromo.ctx.loadPromoCampaigns();
+    sbPromo.ctx.loadPromoComposerState();
+    sbPromo.ctx.loadPromoAntiBanConfig();
+
+    const airPreset = sbPromo.win.AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN;
+    assert(airPreset && airPreset.id === 'airdoc-retinal-screening-ks01', 'AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN must be exported');
+    assert.strictEqual(airPreset.defaultLanguage, 'bilingual', 'AirDoc preset must default to bilingual (ZH + BM)');
+    assert(airPreset.defaultBookingUrl.includes('patient/index.html?book=1&service=airdoc'), 'AirDoc booking URL must pre-target ?book=1&service=airdoc');
+
+    sbPromo.win.switchPromoCampaign(airPreset.id);
+    assert.strictEqual(sbPromo.win.promoActiveCampaign.id, 'airdoc-retinal-screening-ks01');
+    assert.strictEqual(sbPromo.win.promoComposerState.language, 'bilingual');
+
+    const bmPoster = sbPromo.win.getPosterForLanguage('bm');
+    const zhPoster = sbPromo.win.getPosterForLanguage('zh');
+    assert(bmPoster.url.includes('airdoc-retinal-screening.jpg') && zhPoster.url.includes('airdoc-retinal-screening.jpg'), 'Both poster slots must resolve to airdoc-retinal-screening.jpg');
+
+    const sampleCusts = [
+      { id: 'T1', name: 'TAN AH KOW', phone: '60128881111' },
+      { id: 'T2', name: 'SITI BINTI AHMAD', phone: '60138882222' },
+      { id: 'T3', name: 'WONG MEI LING', phone: '60148883333' }
+    ];
+    for (const c of sampleCusts) {
+      const msgs = [
+        sbPromo.win.generatePersonalizedMessage(c, { forceClassic: true }),
+        sbPromo.win.generatePersonalizedMessage(c)
+      ];
+      for (const m of msgs) {
+        assert(m.includes('patient/index.html?book=1&service=airdoc'), 'AirDoc WhatsApp message must include direct ?book=1&service=airdoc appointment link');
+        assert(/[\u4e00-\u9fa5]/.test(m) && /(Saringan|Farmasis William|Tekan pautan|Lihat maklumat)/i.test(m), 'AirDoc WhatsApp message must be bilingual Chinese + Bahasa Malaysia');
+        // Malaysia Healthcare Law Guard: NO prices, NO discount/promo hype, NO MASA 1956 cure/diagnosis claims, NO Poisons Act drug names
+        assert(!/RM\s*39|39\.90|RM\s*\d+/i.test(m), `AirDoc WhatsApp broadcast must NEVER show prices (MASA/MDA compliance): ${m}`);
+        assert(!/\b(cure|treat|prevent blindness|diagnose|merawat|menyembuh|mencegah buta)\b|治疗|根治|确诊|优惠价|特价/i.test(m), `AirDoc WhatsApp broadcast must NOT contain cure/diagnosis/price-discount claims: ${m}`);
+        assert(!/\b(amlodipine|metformin|atorvastatin|simvastatin|losartan|perindopril)\b/i.test(m), 'AirDoc WhatsApp broadcast must NEVER mention prescription drug names (Poisons Act / PDPA)');
+        assert(m.includes('并非医疗诊断') && /bukan diagnosis perubatan/i.test(m), 'AirDoc WhatsApp message must include bilingual wellness-screening-only disclaimer');
+      }
+    }
+
+    // 4. Verify multi-CSV merge & phone deduplication + PDPA stripping of medication/item names
+    const htnBatch = [
+      { id: 'H1', name: 'TAN AH KOW', phone: '012-888 1111', lastDate: '2026-12-01', salespersons: ['William'], history: [{ pack: 'AMLODIPINE 5MG TAB' }] },
+      { id: 'H2', name: 'SITI BINTI AHMAD', phone: '60138882222', lastDate: '2026-12-02', salespersons: ['Lolita'], history: [{ pack: 'PERINDOPRIL 4MG TAB' }] }
+    ];
+    const dmLipidBatch = [
+      { id: 'D1', name: 'TAN AH KOW', phone: '60128881111', lastDate: '2026-12-05', salespersons: ['William'], history: [{ pack: 'METFORMIN 500MG + ATORVASTATIN 20MG' }] },
+      { id: 'D2', name: 'WONG MEI LING', phone: '0148883333', lastDate: '2026-12-06', salespersons: ['Kenix'], history: [{ pack: 'ATORVASTATIN 20MG TAB' }] }
+    ];
+    const r1 = sbPromo.win.importCustomersIntoActiveCampaign(htnBatch);
+    assert.strictEqual(r1.added, 2);
+    const r2 = sbPromo.win.importCustomersIntoActiveCampaign(dmLipidBatch);
+    assert.strictEqual(r2.added, 1, 'Overlapping HTN + DM/Lipid patient phone must be deduplicated automatically');
+    assert.strictEqual(r2.skippedDuplicates, 1);
+    assert.strictEqual(r2.total, 3);
+
+    const payloadJson = JSON.stringify(sbPromo.ctx.buildPromoCloudPayload());
+    assert(!/AMLODIPINE|PERINDOPRIL|METFORMIN|ATORVASTATIN/i.test(payloadJson), 'PDPA Guard: Health screening cloud payload must strip all prescription medication names');
+    assert(payloadJson.includes('60128881111') && payloadJson.includes('60148883333'), 'Deduplicated contacts must persist into cloud payload presetCustomerOverrides');
+
+    // 5. Verify Customer Self-Booking Portal (patient/index.html & js/patient.js) ?book=1&service=airdoc auto-selection & RM 39.90 Member Fee Card
+    const patientHtml = fs.readFileSync(path.join(ROOT, 'patient', 'index.html'), 'utf8');
+    assert(patientHtml.includes('value="airdoc_screening"'), 'patient/index.html must include airdoc_screening radio option');
+    assert(patientHtml.includes('id="custAirDocInfoCard"'), 'patient/index.html must include #custAirDocInfoCard member fee transparency card');
+    assert(patientHtml.includes('RM 39.90'), 'patient/index.html AirDoc card must disclose RM 39.90 member fee inside booking portal');
+    assert(patientHtml.includes('id="shareAirDocBookingUrlInput"'), 'patient/index.html Share Booking Modal must include direct AirDoc link input');
+
+    const patientSrc = fs.readFileSync(path.join(ROOT, 'js', 'patient.js'), 'utf8');
+    const makeEl = (id, tag = 'div') => {
+      const classes = new Set();
+      return {
+        id,
+        tagName: tag.toUpperCase(),
+        value: '',
+        checked: false,
+        required: false,
+        disabled: false,
+        textContent: '',
+        innerHTML: '',
+        placeholder: '',
+        className: '',
+        options: [],
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        classList: {
+          add: (c) => classes.add(c),
+          remove: (c) => classes.delete(c),
+          contains: (c) => classes.has(c)
+        }
+      };
+    };
+    const els = {
+      custTimeSlotContainer: makeEl('custTimeSlotContainer'),
+      custRefillExtensionNotice: makeEl('custRefillExtensionNotice'),
+      custAirDocInfoCard: makeEl('custAirDocInfoCard'),
+      custBookSubmitText: makeEl('custBookSubmitText', 'span'),
+      custDateLabel: makeEl('custDateLabel', 'span'),
+      custBookTime: makeEl('custBookTime', 'select'),
+      custOptAirDocTitle: makeEl('custOptAirDocTitle', 'span'),
+      custAirDocFeeCardTitle: makeEl('custAirDocFeeCardTitle', 'div'),
+      custAirDocFeeLabel: makeEl('custAirDocFeeLabel', 'div'),
+      custAirDocFeeUnit: makeEl('custAirDocFeeUnit', 'span'),
+      custAirDocFeePayNote: makeEl('custAirDocFeePayNote', 'p'),
+      custAirDocPoint1: makeEl('custAirDocPoint1', 'span'),
+      custAirDocPoint2: makeEl('custAirDocPoint2', 'span'),
+      custAirDocPoint3: makeEl('custAirDocPoint3', 'span'),
+      custAirDocDisclaimer: makeEl('custAirDocDisclaimer', 'p'),
+      custBranchSelect: makeEl('custBranchSelect', 'input'),
+      custBookDate: makeEl('custBookDate', 'input'),
+      custPharmacistSelect: makeEl('custPharmacistSelect', 'select')
+    };
+    els.custAirDocInfoCard.classList.add('hidden');
+    els.custBranchSelect.value = 'Kota Sentosa';
+    const airDocRadio = makeEl('airDocRadio', 'input');
+    airDocRadio.value = 'airdoc_screening';
+
+    const sbPat = createBrowserSandbox();
+    sbPat.win.location = {
+      href: 'https://williamchai1.github.io/Pharmacy-Branch-Management-Hub/patient/index.html?book=1&service=airdoc',
+      origin: 'https://williamchai1.github.io',
+      pathname: '/Pharmacy-Branch-Management-Hub/patient/index.html',
+      search: '?book=1&service=airdoc'
+    };
+    sbPat.ctx.location = sbPat.win.location;
+    const origGetById = sbPat.doc.getElementById.bind(sbPat.doc);
+    sbPat.doc.getElementById = (id) => els[id] || origGetById(id);
+    sbPat.doc.querySelector = (sel) => {
+      if (sel.includes('value="airdoc_screening"')) return airDocRadio;
+      if (sel.includes('custBookingType"]:checked')) return airDocRadio.checked ? airDocRadio : null;
+      return null;
+    };
+    vm.runInContext(patientSrc, sbPat.ctx);
+
+    await sbPat.win.initCustomerBooking('Kota Sentosa');
+    assert.strictEqual(airDocRadio.checked, true, '?book=1&service=airdoc must auto-select airdoc_screening radio option');
+    assert.strictEqual(els.custAirDocInfoCard.classList.contains('hidden'), false, '?book=1&service=airdoc must reveal #custAirDocInfoCard member fee card');
+    assert.strictEqual(els.custBookSubmitText.textContent, 'Confirm & Book AirDoc Screening');
+
+    // Verify trilingual switching translates AirDoc card cleanly into Chinese & BM
+    sbPat.ctx.setBookingLanguage('zh');
+    assert(els.custAirDocFeeLabel.textContent.includes('PMG 会员筛查费'), 'Chinese mode must translate AirDoc member fee label');
+    assert(els.custBookSubmitText.textContent.includes('AirDoc 眼底筛查'), 'Chinese mode must translate AirDoc submit button');
+    sbPat.ctx.setBookingLanguage('ms');
+    assert(els.custAirDocFeeLabel.textContent.includes('Yuran Saringan Ahli PMG'), 'BM mode must translate AirDoc member fee label');
+
+    // Switching back to standard in_person hides AirDoc card
+    sbPat.ctx.toggleBookingType('in_person');
+    assert.strictEqual(els.custAirDocInfoCard.classList.contains('hidden'), true, 'Switching away from AirDoc must hide #custAirDocInfoCard');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

@@ -133,7 +133,7 @@
             class="rounded border-gray-300 text-emerald-600 focus:ring-emerald-500">
           <span>Reuse WhatsApp Tab (Saves RAM)</span>
         </label>
-        <span id="promoAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300" title="Active PMG Hub build version">v88</span>
+        <span id="promoAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300" title="Active PMG Hub build version">v89</span>
       </div>
     </div>
   </header>
@@ -885,7 +885,7 @@
         <div class="flex items-center justify-between border-b pb-3">
           <h3 class="font-bold text-base text-gray-900 flex items-center gap-2">
             <i class="fa-solid fa-file-csv text-emerald-600"></i>
-            <span>Upload POS Customer Sales CSV</span>
+            <span>Upload POS Customer CSV(s)</span>
           </h3>
           <button type="button" onclick="closeUploadCustomerCsvModal()" class="text-gray-400 hover:text-gray-600 text-lg">
             &times;
@@ -893,15 +893,33 @@
         </div>
 
         <p class="text-xs text-gray-500 leading-relaxed">
-          Upload any CSV exported from your POS system (including files with <code>@@##Write Time</code> headers and <code>Client Name</code> / <code>Recipient Contact</code> / <code>Client Mobile</code> columns). The broadcaster will automatically extract Customer Names, Mobile Numbers, Purchase Quantities, and Dates.
+          Upload one or multiple CSV files exported from POS (e.g. Hypertension, Dyslipidemia &amp; Diabetes lists). Automatically extracts Names &amp; WhatsApp Mobile Numbers, deduplicates overlapping customers by phone, and strips medication names for Health Screening PDPA safety.
         </p>
+
+        <!-- Import Mode Selector -->
+        <div class="space-y-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
+          <label class="flex items-start gap-2.5 cursor-pointer text-xs">
+            <input type="radio" id="promoCsvModeMergeActive" name="promoCsvImportMode" value="merge" class="mt-0.5 text-emerald-600 focus:ring-emerald-500">
+            <div>
+              <div class="font-extrabold text-slate-900">Merge &amp; Deduplicate into Current Campaign</div>
+              <div class="text-[11px] text-slate-500">Adds unique phones into <strong id="promoCsvActiveCampaignName" class="text-emerald-700">Active Campaign</strong> (keeps poster &amp; compliant message template).</div>
+            </div>
+          </label>
+          <label class="flex items-start gap-2.5 cursor-pointer text-xs pt-1 border-t border-slate-200">
+            <input type="radio" id="promoCsvModeNewCampaign" name="promoCsvImportMode" value="new" checked class="mt-0.5 text-emerald-600 focus:ring-emerald-500">
+            <div>
+              <div class="font-bold text-slate-800">Create a Brand-New Product Campaign</div>
+              <div class="text-[11px] text-slate-500">Starts a separate new campaign entry in the dropdown.</div>
+            </div>
+          </label>
+        </div>
 
         <div class="border-2 border-dashed border-gray-300 hover:border-emerald-500 rounded-2xl p-6 text-center transition cursor-pointer bg-gray-50 hover:bg-emerald-50/30"
           onclick="document.getElementById('promoCsvModalFileInput').click()">
           <i class="fa-solid fa-cloud-arrow-up text-3xl text-emerald-600 mb-2"></i>
-          <p class="text-xs font-bold text-gray-700">Click to Choose or Drag CSV File Here</p>
-          <p class="text-[10px] text-gray-400 mt-1">Supports standard retail POS sales CSV exports</p>
-          <input type="file" id="promoCsvModalFileInput" accept=".csv" class="hidden" onchange="handlePromoCsvFileInput(event)">
+          <p class="text-xs font-bold text-gray-700">Click to Choose 1 or Multiple CSV Files</p>
+          <p class="text-[10px] text-gray-400 mt-1">Supports standard retail POS exports (multi-select enabled)</p>
+          <input type="file" id="promoCsvModalFileInput" accept=".csv" multiple class="hidden" onchange="handlePromoCsvFileInput(event)">
         </div>
 
         <div class="flex items-center justify-end gap-2">
@@ -974,7 +992,7 @@
   <!-- PROMO SCRIPTS (js/data.js provides openUniversalWhatsApp & automatic Google Apps Script URL Shortener) -->
   <script src="../js/data.js?v=20261124_antiban_v1"></script>
   <script src="../js/fy2027-kpi-engine.js?v=20261204_post_meeting_v78"></script>
-  <script src="promo.js?v=20261124_antiban_v1"></script>
+  <script src="promo.js?v=20261213_airdoc_v89"></script>
   <script>
     document.addEventListener('DOMContentLoaded', () => {
       if (typeof initPromoBroadcastModule === 'function') {

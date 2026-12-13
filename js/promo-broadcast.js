@@ -64,6 +64,266 @@ const FLEXSURE_GOLD_PRESET_CAMPAIGN = {
   customers: [{"id":"FG_CUST_1","name":"VINCENT A/L THARUMAN MANIAM","phone":"60196557356","totalQty":4,"totalSpent":420.0,"lastDate":"01-11-26","firstDate":"28-07-26","salespersons":["Christina Lee Ying Ying","HANIESHA LOUNA ANAK DAGENG"],"history":[{"date":"01-11-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"Christina Lee Ying Ying"},{"date":"28-07-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"HANIESHA LOUNA ANAK DAGENG"}]},{"id":"FG_CUST_2","name":"JONG SZE POH","phone":"60138864892","totalQty":1,"totalSpent":110.0,"lastDate":"01-11-26","firstDate":"01-11-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"01-11-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_3","name":"NELLY ANAK SIYUD","phone":"60138448936","totalQty":11,"totalSpent":1150.0,"lastDate":"31-10-26","firstDate":"05-05-26","salespersons":["FIONA FIENA ANAK JAMES","KENIX LING WANG YING","Daniela Janet Anak Mustapha"],"history":[{"date":"31-10-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"FIONA FIENA ANAK JAMES"},{"date":"31-10-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"FIONA FIENA ANAK JAMES"},{"date":"01-09-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"KENIX LING WANG YING"},{"date":"01-09-26","qty":2,"price":110.0,"pack":"145848 - BOT","sp":"KENIX LING WANG YING"},{"date":"22-06-26","qty":3,"price":110.0,"pack":"145848 - BOT","sp":"FIONA FIENA ANAK JAMES"},{"date":"05-05-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"Daniela Janet Anak Mustapha"}]},{"id":"FG_CUST_4","name":"TING KIE NGUOK","phone":"60166635567","totalQty":1,"totalSpent":110.0,"lastDate":"30-10-26","firstDate":"30-10-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"30-10-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_5","name":"WAI CHING HUNG","phone":"60168589580","totalQty":5,"totalSpent":550.0,"lastDate":"28-10-26","firstDate":"01-05-26","salespersons":["Muhammad Nur Farizin Bin Abdullah","Ting Kwang Yu","JONG PEI CHOO","LOLITA WONG LIN","HANIESHA LOUNA ANAK DAGENG"],"history":[{"date":"28-10-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"Muhammad Nur Farizin Bin Abdullah"},{"date":"21-09-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"Ting Kwang Yu"},{"date":"09-08-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"},{"date":"17-06-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"LOLITA WONG LIN"},{"date":"01-05-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"HANIESHA LOUNA ANAK DAGENG"}]},{"id":"FG_CUST_6","name":"TANG SING CHUNG","phone":"60198396753","totalQty":2,"totalSpent":220.0,"lastDate":"26-10-26","firstDate":"06-10-26","salespersons":["Muhammad Nur Farizin Bin Abdullah","CHAI YEE SIAN"],"history":[{"date":"26-10-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"Muhammad Nur Farizin Bin Abdullah"},{"date":"06-10-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"CHAI YEE SIAN"}]},{"id":"FG_CUST_7","name":"HO KIM SENG","phone":"60138041186","totalQty":3,"totalSpent":320.0,"lastDate":"07-10-26","firstDate":"26-07-26","salespersons":["JONG PEI CHOO","NURHAFIZAH BINTI PAULI"],"history":[{"date":"07-10-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"NURHAFIZAH BINTI PAULI"},{"date":"26-07-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_8","name":"JI KYIEW LING","phone":"60198463807","totalQty":1,"totalSpent":110.0,"lastDate":"30-09-26","firstDate":"30-09-26","salespersons":["Muhammad Nur Farizin Bin Abdullah"],"history":[{"date":"30-09-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"Muhammad Nur Farizin Bin Abdullah"}]},{"id":"FG_CUST_9","name":"YONG BUI MIN","phone":"60168921136","totalQty":3,"totalSpent":330.0,"lastDate":"23-09-26","firstDate":"23-09-26","salespersons":["FIONA FIENA ANAK JAMES"],"history":[{"date":"23-09-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"FIONA FIENA ANAK JAMES"},{"date":"23-09-26","qty":2,"price":110.0,"pack":"145848 - BOT","sp":"FIONA FIENA ANAK JAMES"}]},{"id":"FG_CUST_10","name":"WONG NGIE CHING","phone":"60198391522","totalQty":9,"totalSpent":880.0,"lastDate":"20-09-26","firstDate":"20-09-26","salespersons":["Ting Kwang Yu"],"history":[{"date":"20-09-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"Ting Kwang Yu"},{"date":"20-09-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"Ting Kwang Yu"},{"date":"20-09-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"Ting Kwang Yu"},{"date":"20-09-26","qty":2,"price":110.0,"pack":"145848 - BOT","sp":"Ting Kwang Yu"},{"date":"20-09-26","qty":4,"price":110.0,"pack":"145848 - BOT","sp":"Ting Kwang Yu"}]},{"id":"FG_CUST_11","name":"MUHAMMAD NIZAM","phone":"601118730745","totalQty":1,"totalSpent":110.0,"lastDate":"17-09-26","firstDate":"17-09-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"17-09-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_12","name":"AUDREY ANAK GAPOH","phone":"60198592831","totalQty":1,"totalSpent":110.0,"lastDate":"16-09-26","firstDate":"16-09-26","salespersons":["HANIESHA LOUNA ANAK DAGENG"],"history":[{"date":"16-09-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"HANIESHA LOUNA ANAK DAGENG"}]},{"id":"FG_CUST_13","name":"JONG PEI CHOO","phone":"60146936922","totalQty":1,"totalSpent":66.0,"lastDate":"11-09-26","firstDate":"11-09-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"11-09-26","qty":1,"price":66.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_14","name":"KAM BOON LAN","phone":"601125597198","totalQty":1,"totalSpent":110.0,"lastDate":"07-09-26","firstDate":"07-09-26","salespersons":["HANIESHA LOUNA ANAK DAGENG"],"history":[{"date":"07-09-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"HANIESHA LOUNA ANAK DAGENG"}]},{"id":"FG_CUST_15","name":"CHIN YUN SHANG","phone":"60168866572","totalQty":1,"totalSpent":110.0,"lastDate":"07-09-26","firstDate":"07-09-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"07-09-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_16","name":"LAU CHING CHING","phone":"60198894658","totalQty":1,"totalSpent":110.0,"lastDate":"06-09-26","firstDate":"06-09-26","salespersons":["HANIESHA LOUNA ANAK DAGENG"],"history":[{"date":"06-09-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"HANIESHA LOUNA ANAK DAGENG"}]},{"id":"FG_CUST_17","name":"BONG SIAW PHIN","phone":"60165783452","totalQty":1,"totalSpent":110.0,"lastDate":"05-09-26","firstDate":"05-09-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"05-09-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_18","name":"CHONG SIEW YAN","phone":"60138268866","totalQty":9,"totalSpent":903.5,"lastDate":"04-09-26","firstDate":"02-05-26","salespersons":["JONG PEI CHOO","FIONA FIENA ANAK JAMES"],"history":[{"date":"04-09-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"FIONA FIENA ANAK JAMES"},{"date":"18-07-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"JONG PEI CHOO"},{"date":"30-05-26","qty":3,"price":110.0,"pack":"145848 - BOT","sp":"FIONA FIENA ANAK JAMES"},{"date":"02-05-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_19","name":"LUCY LIM","phone":"60168940856","totalQty":1,"totalSpent":110.0,"lastDate":"29-08-26","firstDate":"29-08-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"29-08-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_20","name":"CHIN YEW KWEE","phone":"60192889960","totalQty":4,"totalSpent":430.0,"lastDate":"28-08-26","firstDate":"08-06-26","salespersons":["HANIESHA LOUNA ANAK DAGENG"],"history":[{"date":"28-08-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"HANIESHA LOUNA ANAK DAGENG"},{"date":"28-08-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"HANIESHA LOUNA ANAK DAGENG"},{"date":"08-06-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"HANIESHA LOUNA ANAK DAGENG"}]},{"id":"FG_CUST_21","name":"KIU CHONG CHAI","phone":"60128921997","totalQty":2,"totalSpent":220.0,"lastDate":"27-08-26","firstDate":"19-08-26","salespersons":["KENIX LING WANG YING","Daniela Janet Anak Mustapha"],"history":[{"date":"27-08-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"KENIX LING WANG YING"},{"date":"19-08-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"Daniela Janet Anak Mustapha"}]},{"id":"FG_CUST_22","name":"HOANG HUA ING","phone":"60109826659","totalQty":1,"totalSpent":110.0,"lastDate":"24-08-26","firstDate":"24-08-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"24-08-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_23","name":"GAN HOOK LEE","phone":"60148865888","totalQty":1,"totalSpent":110.0,"lastDate":"23-08-26","firstDate":"23-08-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"23-08-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_24","name":"NOOR SELASIAH","phone":"60146860181","totalQty":3,"totalSpent":300.0,"lastDate":"22-08-26","firstDate":"22-08-26","salespersons":["Muhammad Nur Farizin Bin Abdullah"],"history":[{"date":"22-08-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"Muhammad Nur Farizin Bin Abdullah"},{"date":"22-08-26","qty":2,"price":110.0,"pack":"145848 - BOT","sp":"Muhammad Nur Farizin Bin Abdullah"}]},{"id":"FG_CUST_25","name":"CHUNG LEE CHU @ CHUNG KIAN HUA","phone":"996600596366","totalQty":1,"totalSpent":110.0,"lastDate":"22-08-26","firstDate":"22-08-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"22-08-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_26","name":"SATINA ANAK BERINAU","phone":"60138275056","totalQty":3,"totalSpent":300.0,"lastDate":"21-08-26","firstDate":"21-08-26","salespersons":["FIONA FIENA ANAK JAMES"],"history":[{"date":"21-08-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"FIONA FIENA ANAK JAMES"},{"date":"21-08-26","qty":2,"price":110.0,"pack":"145848 - BOT","sp":"FIONA FIENA ANAK JAMES"}]},{"id":"FG_CUST_27","name":"MARGARET MARY BINTI STEPHEN LAISIH","phone":"60138528453","totalQty":2,"totalSpent":210.0,"lastDate":"15-08-26","firstDate":"15-08-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"15-08-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_28","name":"ABU BAKAR BIN SERAH","phone":"60168133023","totalQty":1,"totalSpent":110.0,"lastDate":"14-08-26","firstDate":"14-08-26","salespersons":["NURHAFIZAH BINTI PAULI"],"history":[{"date":"14-08-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"NURHAFIZAH BINTI PAULI"}]},{"id":"FG_CUST_29","name":"LIEW SIAW LEE","phone":"60168086929","totalQty":4,"totalSpent":393.5,"lastDate":"12-08-26","firstDate":"03-06-26","salespersons":["NURHAFIZAH BINTI PAULI"],"history":[{"date":"12-08-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"NURHAFIZAH BINTI PAULI"},{"date":"03-06-26","qty":3,"price":110.0,"pack":"145848 - BOT","sp":"NURHAFIZAH BINTI PAULI"}]},{"id":"FG_CUST_30","name":"CHIN TI FUNG","phone":"601172508358","totalQty":2,"totalSpent":210.0,"lastDate":"09-08-26","firstDate":"09-08-26","salespersons":["HANIESHA LOUNA ANAK DAGENG"],"history":[{"date":"09-08-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"HANIESHA LOUNA ANAK DAGENG"}]},{"id":"FG_CUST_31","name":"CHOK SUK CHENG","phone":"60128118556","totalQty":6,"totalSpent":550.0,"lastDate":"08-08-26","firstDate":"08-08-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"08-08-26","qty":6,"price":630.0,"pack":"145848 - CTN6","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_32","name":"CHAI MIN NGEE","phone":"60198767238","totalQty":6,"totalSpent":550.0,"lastDate":"08-08-26","firstDate":"08-08-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"08-08-26","qty":6,"price":630.0,"pack":"145848 - CTN6","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_33","name":"PATRICK ANAK SINKA","phone":"601119840883","totalQty":2,"totalSpent":220.0,"lastDate":"07-08-26","firstDate":"27-05-26","salespersons":["JONG PEI CHOO","LOLITA WONG LIN"],"history":[{"date":"07-08-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"},{"date":"27-05-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"LOLITA WONG LIN"}]},{"id":"FG_CUST_34","name":"NANGOK @ NAGIE ANAK MEMBUAS","phone":"996600393069","totalQty":2,"totalSpent":210.0,"lastDate":"04-08-26","firstDate":"04-08-26","salespersons":["KENIX LING WANG YING"],"history":[{"date":"04-08-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"KENIX LING WANG YING"}]},{"id":"FG_CUST_35","name":"JONAS ANAK TAGAU","phone":"60198273410","totalQty":1,"totalSpent":110.0,"lastDate":"30-07-26","firstDate":"30-07-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"30-07-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_36","name":"ANGELIA RONIS ANAK NYOEL","phone":"60128522483","totalQty":1,"totalSpent":110.0,"lastDate":"30-07-26","firstDate":"30-07-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"30-07-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_37","name":"HU TUNG NIENG","phone":"60109609188","totalQty":1,"totalSpent":110.0,"lastDate":"30-07-26","firstDate":"30-07-26","salespersons":["NURHAFIZAH BINTI PAULI"],"history":[{"date":"30-07-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"NURHAFIZAH BINTI PAULI"}]},{"id":"FG_CUST_38","name":"KANG TIONG KIAT","phone":"60178832010","totalQty":2,"totalSpent":210.0,"lastDate":"29-07-26","firstDate":"29-07-26","salespersons":["Daniela Janet Anak Mustapha"],"history":[{"date":"29-07-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"Daniela Janet Anak Mustapha"}]},{"id":"FG_CUST_39","name":"CHIN CHIU HIAN","phone":"60138196336","totalQty":1,"totalSpent":110.0,"lastDate":"29-07-26","firstDate":"29-07-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"29-07-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_40","name":"WONG NGEE HUAT","phone":"60138492226","totalQty":2,"totalSpent":210.0,"lastDate":"22-07-26","firstDate":"22-07-26","salespersons":["Daniela Janet Anak Mustapha"],"history":[{"date":"22-07-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"Daniela Janet Anak Mustapha"}]},{"id":"FG_CUST_41","name":"VALERIE CHRISCA ANAK AGO","phone":"601115909660","totalQty":3,"totalSpent":320.0,"lastDate":"20-07-26","firstDate":"20-07-26","salespersons":["FIONA FIENA ANAK JAMES"],"history":[{"date":"20-07-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"FIONA FIENA ANAK JAMES"},{"date":"20-07-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"FIONA FIENA ANAK JAMES"}]},{"id":"FG_CUST_42","name":"SIPEN BIN YAMAN","phone":"60165893959","totalQty":1,"totalSpent":110.0,"lastDate":"13-07-26","firstDate":"13-07-26","salespersons":["CHAI YEE SIAN"],"history":[{"date":"13-07-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"CHAI YEE SIAN"}]},{"id":"FG_CUST_43","name":"CHAI FUI CHIN","phone":"60148973552","totalQty":2,"totalSpent":210.0,"lastDate":"09-07-26","firstDate":"09-07-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"09-07-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_44","name":"HILDA HA SWEE HIONG","phone":"60168611963","totalQty":1,"totalSpent":110.0,"lastDate":"09-07-26","firstDate":"09-07-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"09-07-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_45","name":"SIM CHAI HUA","phone":"60146876177","totalQty":1,"totalSpent":110.0,"lastDate":"09-07-26","firstDate":"09-07-26","salespersons":["HANIESHA LOUNA ANAK DAGENG"],"history":[{"date":"09-07-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"HANIESHA LOUNA ANAK DAGENG"}]},{"id":"FG_CUST_46","name":"CHRISTINA WANDY ANAK DENNISON","phone":"601125051598","totalQty":1,"totalSpent":110.0,"lastDate":"07-07-26","firstDate":"07-07-26","salespersons":["NURHAFIZAH BINTI PAULI"],"history":[{"date":"07-07-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"NURHAFIZAH BINTI PAULI"}]},{"id":"FG_CUST_47","name":"ANIN ANAK NOPEY","phone":"60197035449","totalQty":1,"totalSpent":110.0,"lastDate":"06-07-26","firstDate":"06-07-26","salespersons":["HANIESHA LOUNA ANAK DAGENG"],"history":[{"date":"06-07-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"HANIESHA LOUNA ANAK DAGENG"}]},{"id":"FG_CUST_48","name":"LIM SEK CHZE","phone":"60168583995","totalQty":2,"totalSpent":220.0,"lastDate":"04-07-26","firstDate":"07-06-26","salespersons":["ERICA HO MING HUONG","JONG PEI CHOO"],"history":[{"date":"04-07-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"ERICA HO MING HUONG"},{"date":"07-06-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_49","name":"WILLIE MINA ANAK HUSSIEN","phone":"60134851977","totalQty":1,"totalSpent":110.0,"lastDate":"25-06-26","firstDate":"25-06-26","salespersons":["FIONA FIENA ANAK JAMES"],"history":[{"date":"25-06-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"FIONA FIENA ANAK JAMES"}]},{"id":"FG_CUST_50","name":"JOYCE ANAK JAMONG","phone":"60128996521","totalQty":1,"totalSpent":110.0,"lastDate":"13-06-26","firstDate":"13-06-26","salespersons":["FIONA FIENA ANAK JAMES"],"history":[{"date":"13-06-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"FIONA FIENA ANAK JAMES"}]},{"id":"FG_CUST_51","name":"CHONG SZE THAT","phone":"60149999131","totalQty":1,"totalSpent":110.0,"lastDate":"13-06-26","firstDate":"13-06-26","salespersons":["HANIESHA LOUNA ANAK DAGENG"],"history":[{"date":"13-06-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"HANIESHA LOUNA ANAK DAGENG"}]},{"id":"FG_CUST_52","name":"KONG MOI HUA","phone":"60138956632","totalQty":1,"totalSpent":110.0,"lastDate":"11-06-26","firstDate":"11-06-26","salespersons":["NURHAFIZAH BINTI PAULI"],"history":[{"date":"11-06-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"NURHAFIZAH BINTI PAULI"}]},{"id":"FG_CUST_53","name":"APUK ANAK SENGEK","phone":"601139283518","totalQty":1,"totalSpent":110.0,"lastDate":"10-06-26","firstDate":"10-06-26","salespersons":["Daniela Janet Anak Mustapha"],"history":[{"date":"10-06-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"Daniela Janet Anak Mustapha"}]},{"id":"FG_CUST_54","name":"ROMELA ANAK FRANCIS","phone":"601119384300","totalQty":4,"totalSpent":410.0,"lastDate":"04-06-26","firstDate":"09-05-26","salespersons":["FIONA FIENA ANAK JAMES","HANIESHA LOUNA ANAK DAGENG"],"history":[{"date":"04-06-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"HANIESHA LOUNA ANAK DAGENG"},{"date":"09-05-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"FIONA FIENA ANAK JAMES"}]},{"id":"FG_CUST_55","name":"MIGUI ANAK ENDOK","phone":"60128524832","totalQty":1,"totalSpent":110.0,"lastDate":"29-05-26","firstDate":"29-05-26","salespersons":["NURHAFIZAH BINTI PAULI"],"history":[{"date":"29-05-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"NURHAFIZAH BINTI PAULI"}]},{"id":"FG_CUST_56","name":"LEE CHAI FEN","phone":"60168777794","totalQty":3,"totalSpent":283.5,"lastDate":"28-05-26","firstDate":"28-05-26","salespersons":["LOLITA WONG LIN"],"history":[{"date":"28-05-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"LOLITA WONG LIN"},{"date":"28-05-26","qty":3,"price":110.0,"pack":"145848 - BOT","sp":"LOLITA WONG LIN"}]},{"id":"FG_CUST_57","name":"LAI MUK LAN","phone":"60198193386","totalQty":2,"totalSpent":200.0,"lastDate":"24-05-26","firstDate":"24-05-26","salespersons":["KENIX LING WANG YING"],"history":[{"date":"24-05-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"KENIX LING WANG YING"}]},{"id":"FG_CUST_58","name":"IDI ANAK GALI","phone":"60198669264","totalQty":2,"totalSpent":200.0,"lastDate":"23-05-26","firstDate":"23-05-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"23-05-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_59","name":"TAN PENG KING","phone":"60138268899","totalQty":3,"totalSpent":310.0,"lastDate":"15-05-26","firstDate":"15-05-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"15-05-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"JONG PEI CHOO"},{"date":"15-05-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_60","name":"ALI ANAK BOSEN","phone":"60138089619","totalQty":2,"totalSpent":200.0,"lastDate":"12-05-26","firstDate":"12-05-26","salespersons":["CHAI YEE SIAN"],"history":[{"date":"12-05-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"CHAI YEE SIAN"}]},{"id":"FG_CUST_61","name":"PHANG KHUEN @ PHANG KHUEN FA","phone":"60612511","totalQty":1,"totalSpent":110.0,"lastDate":"12-05-26","firstDate":"12-05-26","salespersons":["CHAI YEE SIAN"],"history":[{"date":"12-05-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"CHAI YEE SIAN"}]},{"id":"FG_CUST_62","name":"TIAN NYAK FANG@TIAN CHIEW HIONG","phone":"60198884271","totalQty":2,"totalSpent":200.0,"lastDate":"11-05-26","firstDate":"11-05-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"11-05-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_63","name":"WONG SIEW KIONG","phone":"60138045962","totalQty":2,"totalSpent":200.0,"lastDate":"09-05-26","firstDate":"09-05-26","salespersons":["FIONA FIENA ANAK JAMES"],"history":[{"date":"09-05-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"FIONA FIENA ANAK JAMES"}]},{"id":"FG_CUST_64","name":"CHIN HON THIEN","phone":"996600135051","totalQty":2,"totalSpent":200.0,"lastDate":"09-05-26","firstDate":"09-05-26","salespersons":["JONG PEI CHOO"],"history":[{"date":"09-05-26","qty":2,"price":210.0,"pack":"145848 - 2 BOT","sp":"JONG PEI CHOO"}]},{"id":"FG_CUST_65","name":"LEE MEE YEE","phone":"60189760810","totalQty":1,"totalSpent":110.0,"lastDate":"03-05-26","firstDate":"03-05-26","salespersons":["LOLITA WONG LIN"],"history":[{"date":"03-05-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"LOLITA WONG LIN"}]},{"id":"FG_CUST_66","name":"HELEN ANAK KILI","phone":"60138054564","totalQty":1,"totalSpent":110.0,"lastDate":"01-05-26","firstDate":"01-05-26","salespersons":["NURHAFIZAH BINTI PAULI"],"history":[{"date":"01-05-26","qty":1,"price":110.0,"pack":"145848 - BOT","sp":"NURHAFIZAH BINTI PAULI"}]}]
 };
 
+// ─── PRESET SEED DATA 4: AIRDOC AI RETINAL & VASCULAR HEALTH SCREENING (BILINGUAL, MY-LAW COMPLIANT) ───
+const AIRDOC_BOOKING_URL = 'https://williamchai1.github.io/Pharmacy-Branch-Management-Hub/patient/index.html?book=1&service=airdoc';
+
+const AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN = {
+  id: 'airdoc-retinal-screening-ks01',
+  name: '👁️ AIRDOC AI RETINAL & VASCULAR SCREENING (BILINGUAL)',
+  productName: 'AirDoc AI 眼底与微血管健康筛查 | Saringan Kesihatan Retina & Salur Darah',
+  productCode: 'AIRDOC_SCREENING',
+  campaignType: 'health_screening',
+  defaultPrice: 0, // Intentionally 0: Malaysia healthcare advertising rules prohibit price display in public broadcasts (member fee disclosed transparently inside booking portal)
+  isPreset: true,
+  createdAt: '2026-12-13T00:00:00.000Z',
+  defaultLanguage: 'bilingual',
+  defaultBookingUrl: AIRDOC_BOOKING_URL,
+  defaultOfferDetails: '• 快速无痛，无需滴散瞳药水（约 5 分钟）| Cepat & tidak menyakitkan, tanpa ubat titis mata (~5 minit)\n• 清晰检视眼底与微血管健康趋势 | Memantau kesihatan retina & salur darah halus secara berkala\n• 由 William 执业药剂师一对一讲解报告与健康建议 | Penerangan laporan 1-ke-1 & nasihat kesihatan oleh Farmasis William',
+  defaultOfferDetailsEn: '• Fast & painless retinal wellness scan (~5 minutes, no eye drops needed)\n• Non-invasive view of retinal & micro-vessel wellness indicators\n• Includes 1-on-1 report explanation & health guidance by Pharmacist William Chai',
+  defaultOfferDetailsBm: '• Pantas & tidak menyakitkan (~5 minit, tanpa ubat titis mata)\n• Memantau kesihatan retina & salur darah halus secara tidak invasif\n• Termasuk penerangan laporan 1-ke-1 & nasihat kesihatan oleh Farmasis William',
+  defaultOfferDetailsZh: '• 快速无痛，无需滴散瞳药水（全程约 5 分钟）\n• 无创清晰检视眼底与微血管健康指标，提早掌握健康趋势\n• 包含 William 执业药剂师一对一详细报告讲解与日常健康建议',
+  defaultPromoPeriod: '预约制（William 执业药剂师亲自解读）| Mengikut Temujanji bersama Farmasis William',
+  defaultPromoPeriodEn: 'By Appointment with Pharmacist William Chai',
+  defaultPromoPeriodBm: 'Mengikut Temujanji bersama Farmasis William',
+  defaultPromoPeriodZh: '预约制（William 执业药剂师亲自解读）',
+  defaultPosterUrlBm: 'assets/airdoc-retinal-screening.jpg',
+  defaultPosterNameBm: 'airdoc-retinal-screening.jpg',
+  defaultPosterUrlZh: 'assets/airdoc-retinal-screening.jpg',
+  defaultPosterNameZh: 'airdoc-retinal-screening.jpg',
+  customTemplates: {
+    bilingual: `您好 / Salam sejahtera {name} 👋
+这里是 PMG Pharmacy {branch} 的 William 执业药剂师（Farmasis William）。
+
+👁️ *眼睛是健康之窗 · 每年一次眼底与微血管健康筛查*
+*Mata Cermin Kesihatan · Saringan Kesihatan Retina & Salur Darah Tahunan*
+
+眼睛是全身唯一可以直接、无创观察微血管健康状况的窗口。对于平时定期关注血压、血脂或血糖管理的成年人，每年进行一次眼底健康筛查格外有意义。
+
+Mata merupakan satu-satunya bahagian tubuh di mana keadaan salur darah halus boleh diperhatikan secara langsung tanpa kesakitan. Saringan tahunan ini amat digalakkan khususnya bagi dewasa yang memantau tekanan darah, kolesterol atau paras gula secara berkala.
+
+✨ *AirDoc AI 眼底健康筛查特点 / Kelebihan Saringan AirDoc:*
+{offer_details}
+
+📅 *点击下方链接查看筛查详情并预约时段 / Tekan pautan di bawah untuk maklumat penuh & tempah slot:*
+👉 {booking_link}
+
+📍 *地点 / Lokasi:* PMG Pharmacy {branch}
+📞 *联络 / Hubungi:*
+{contact}
+
+_(温馨提示：此项为健康筛查评估服务，并非医疗诊断；如有需要，药剂师将建议进一步就医检查。/ Nota: Saringan kesihatan sahaja, bukan diagnosis perubatan.)_`,
+
+    zh: `您好 {name} 👋
+这里是 PMG Pharmacy {branch} 的 William 执业药剂师。
+
+👁️ *眼睛是健康之窗 · 每年一次眼底与微血管健康筛查*
+
+眼睛是全身唯一可以直接、无创观察微血管健康状况的窗口。对于平时定期关注血压、血脂或血糖管理的成年人，每年进行一次眼底健康筛查格外有意义。
+
+✨ *AirDoc AI 眼底健康筛查特点：*
+{offer_details}
+
+📅 *点击下方链接查看筛查详情并预约您的专属时段：*
+👉 {booking_link}
+
+📍 *门店地点：* PMG Pharmacy {branch}
+📞 *联络电话：*
+{contact}
+
+_(温馨提示：此项为健康筛查评估服务，并非医疗诊断；如有需要，药剂师将建议您进一步就医检查。)_`,
+
+    bm: `Salam sejahtera {name} 👋
+Saya Farmasis William daripada PMG Pharmacy {branch}.
+
+👁️ *Mata Cermin Kesihatan · Saringan Kesihatan Retina & Salur Darah Tahunan*
+
+Mata merupakan satu-satunya bahagian tubuh di mana keadaan salur darah halus boleh diperhatikan secara langsung tanpa kesakitan. Saringan tahunan ini amat digalakkan khususnya bagi dewasa yang memantau tekanan darah, kolesterol atau paras gula secara berkala.
+
+✨ *Kelebihan Saringan AirDoc:*
+{offer_details}
+
+📅 *Tekan pautan di bawah untuk melihat maklumat penuh saringan & menempah slot masa anda:*
+👉 {booking_link}
+
+📍 *Lokasi:* PMG Pharmacy {branch}
+📞 *Hubungi:*
+{contact}
+
+_(Nota: Perkhidmatan ini adalah saringan kesihatan sahaja dan bukan diagnosis perubatan. Rujukan doktor akan dinasihatkan sekiranya perlu.)_`,
+
+    en: `Hello {name} 👋
+Warm regards from Pharmacist William at PMG Pharmacy {branch}.
+
+👁️ *Eyes: A Window to Your Health · Annual Retinal & Micro-Vessel Wellness Screening*
+
+The retina is the only part of the body where tiny blood vessels can be viewed directly and non-invasively. An annual retinal wellness screening is especially worthwhile for adults who routinely monitor their blood pressure, cholesterol, or blood sugar.
+
+✨ *AirDoc AI Retinal Screening Highlights:*
+{offer_details}
+
+📅 *Tap the link below to view full screening details and book your appointment slot:*
+👉 {booking_link}
+
+📍 *Location:* PMG Pharmacy {branch}
+📞 *Contact:*
+{contact}
+
+_(Note: This is a wellness screening service only and not a medical diagnosis. Doctor evaluation will be advised if needed.)_`
+  },
+  customDynamicStyles: {
+    bilingual: [
+      `{greeting} {name} 👋
+这里是 PMG Pharmacy {branch} 的 William 执业药剂师（Farmasis William）。
+
+👁️ *眼睛是健康之窗 · 每年一次眼底与微血管健康筛查*
+*Mata Cermin Kesihatan · Saringan Kesihatan Retina & Salur Darah Tahunan*
+
+{眼睛是全身唯一可以直接、无创观察微血管健康状况的窗口|很多人不知道，眼底其实是全身唯一可以直接观察细小微血管的窗口}。对于平时定期关注血压、血脂或血糖管理的成年人，每年做一次眼底健康筛查非常安心。
+
+{Mata merupakan satu-satunya bahagian tubuh di mana salur darah halus dapat dilihat secara langsung tanpa kesakitan|Tahukah anda, pemeriksaan retina membolehkan keadaan salur darah halus dipantau dengan pantas dan selesa}. Saringan tahunan ini amat digalakkan bagi dewasa yang memantau tekanan darah, kolesterol atau paras gula secara berkala.
+
+✨ *筛查亮点 / Kelebihan Saringan AirDoc:*
+{offer_details}
+
+📅 *{点击下方链接查看完整详情并选择预约时段|欢迎点击预约链接查看详情与可选时间} / Tekan pautan di bawah untuk info penuh & tempah slot:*
+👉 {booking_link}
+
+📍 PMG Pharmacy {branch}
+{contact}
+
+_(温馨提示：此项为健康筛查评估服务，并非医疗诊断。/ Nota: Saringan kesihatan sahaja, bukan diagnosis perubatan.)_`,
+
+      `{greeting} {name}，{祝您健康安康|希望您最近一切安好}！🌿
+这里是 PMG Pharmacy {branch} 的 William 执业药剂师（Farmasis William）。
+
+想和您分享一项{非常实用|简单又安心}的年度健康筛查 —— *AirDoc AI 眼底与微血管健康筛查*（*Saringan Kesihatan Retina & Salur Darah*）。
+
+{无论平时是否有定期关注血压、血脂或血糖，每年检查一次眼底微血管都能帮助我们更早了解身体状态|对于注重血压、胆固醇或血糖健康管理的成年人，定期做眼底健康筛查是一项很好的健康习惯}。
+
+Bagi dewasa yang menjaga kesihatan tekanan darah, kolesterol atau paras gula, pemeriksaan retina setahun sekali amat bermakna untuk memantau kesihatan mata dan salur darah halus lebih awal.
+
+✨ *筛查特色 / Maklumat Ringkas:*
+{offer_details}
+
+🗓️ *查看完整筛查详情并预约时间 / Lihat maklumat penuh & pilih slot masa anda:*
+👉 {booking_link}
+
+📍 PMG Pharmacy {branch}
+{contact}
+
+_(温馨提示：此项为健康筛查评估服务，并非医疗诊断。/ Nota: Saringan kesihatan sahaja, bukan diagnosis perubatan.)_`,
+
+      `{greeting} {name} 👋
+来自 PMG Pharmacy {branch} William 执业药剂师的贴心健康提醒（Peringatan Kesihatan daripada Farmasis William）：
+
+👁️ *守护视力与微血管健康 · AirDoc AI 眼底筛查*
+*Lindungi Penglihatan & Salur Darah Halus · Saringan Retina AirDoc*
+
+{无需散瞳、快速无痛，只需约 5 分钟即可完成眼底拍照筛查|全程快速、舒适且无需滴眼药水，完成后将由我亲自为您讲解筛查报告}。特别推荐给平时有关注血压、血脂或血糖管理的顾客每年定期检查一次。
+
+Cepat, selesa dan tanpa ubat titis mata — laporan saringan akan diterangkan secara peribadi oleh Farmasis William. Amat disyorkan setahun sekali buat dewasa yang memantau tekanan darah, kolesterol atau paras gula.
+
+✨ *服务包含 / Termasuk:*
+{offer_details}
+
+📅 *立即点击链接查看详情与预约时段 / Tekan pautan untuk info penuh & tempah temujanji:*
+👉 {booking_link}
+
+📍 PMG Pharmacy {branch}
+{contact}
+
+_(温馨提示：此项为健康筛查服务，并非医疗诊断；如有需要可协助建议进一步就医。/ Nota: Saringan kesihatan sahaja, bukan diagnosis perubatan.)_`
+    ],
+    zh: [
+      `{greeting} {name} 👋
+这里是 PMG Pharmacy {branch} 的 William 执业药剂师。
+
+👁️ *眼睛是健康之窗 · 每年一次眼底与微血管健康筛查*
+
+{眼睛是全身唯一可以直接、无创观察微血管健康状况的窗口|很多人不知道，透过眼底拍照就能直观了解细小微血管的健康状态}。对于平时定期关注血压、血脂或血糖管理的成年人，每年进行一次眼底健康筛查格外安心。
+
+✨ *AirDoc AI 眼底筛查特点：*
+{offer_details}
+
+📅 *点击下方链接查看筛查详情并选择预约时段：*
+👉 {booking_link}
+
+📍 PMG Pharmacy {branch}
+{contact}
+
+_(温馨提示：此项为健康筛查评估服务，并非医疗诊断；如有需要，药剂师将建议进一步就医检查。)_`,
+      `{greeting} {name}，{祝您平安健康|希望您近来一切顺心}！🌿
+我是 PMG Pharmacy {branch} 的 William 执业药剂师。
+
+想提醒您，*AirDoc AI 眼底与微血管健康筛查* 现已开放预约。{全程快速无痛、无需滴散瞳药水，完成后我会亲自一对一为您解读报告|只需约 5 分钟即可完成无创眼底健康筛查，并附药剂师一对一讲解}，特别适合平时定期关注血压、血脂或血糖管理的成年人每年检查一次。
+
+✨ *筛查内容：*
+{offer_details}
+
+🗓️ *点击链接查看完整详情及预约时间：*
+👉 {booking_link}
+
+📍 PMG Pharmacy {branch}
+{contact}
+
+_(注：此项为健康筛查评估，并非医疗诊断。)_`
+    ],
+    bm: [
+      `{greeting} {name} 👋
+Saya Farmasis William daripada PMG Pharmacy {branch}.
+
+👁️ *Mata Cermin Kesihatan · Saringan Kesihatan Retina & Salur Darah Tahunan*
+
+{Mata merupakan satu-satunya bahagian tubuh di mana salur darah halus boleh diperhatikan secara langsung tanpa kesakitan|Pemeriksaan retina membolehkan keadaan mata dan salur darah halus dipantau dengan pantas dan selesa}. Saringan tahunan ini amat digalakkan khususnya bagi dewasa yang memantau tekanan darah, kolesterol atau paras gula secara berkala.
+
+✨ *Kelebihan Saringan AirDoc:*
+{offer_details}
+
+📅 *Tekan pautan di bawah untuk maklumat penuh saringan & tempah slot masa anda:*
+👉 {booking_link}
+
+📍 PMG Pharmacy {branch}
+{contact}
+
+_(Nota: Perkhidmatan ini adalah saringan kesihatan sahaja dan bukan diagnosis perubatan.)_`,
+      `{greeting} {name}, {semoga sentiasa sihat sejahtera|salam ceria} daripada Farmasis William di PMG Pharmacy {branch}! 🌿
+
+Saya ingin berkongsi tentang *Saringan Kesihatan Retina & Salur Darah AirDoc* yang {pantas, selesa dan tanpa ubat titis mata|mengambil masa sekitar 5 minit sahaja tanpa kesakitan}. Amat sesuai dilakukan setahun sekali bagi dewasa yang menjaga kesihatan tekanan darah, kolesterol atau paras gula.
+
+✨ *Apa yang termasuk:*
+{offer_details}
+
+🗓️ *Lihat maklumat lanjut & pilih slot temujanji anda di sini:*
+👉 {booking_link}
+
+📍 PMG Pharmacy {branch}
+{contact}
+
+_(Nota: Saringan kesihatan sahaja, bukan diagnosis perubatan.)_`
+    ],
+    en: [
+      `{greeting} {name} 👋
+Warm regards from Pharmacist William at PMG Pharmacy {branch}.
+
+👁️ *Eyes: A Window to Your Health · Annual Retinal & Micro-Vessel Wellness Screening*
+
+The retina is the only part of the body where tiny blood vessels can be viewed directly and non-invasively. An annual retinal wellness screening is especially worthwhile for adults who routinely monitor their blood pressure, cholesterol, or blood sugar.
+
+✨ *AirDoc AI Retinal Screening Highlights:*
+{offer_details}
+
+📅 *Tap below to view full screening details and book your slot:*
+👉 {booking_link}
+
+📍 PMG Pharmacy {branch}
+{contact}
+
+_(Note: Wellness screening service only, not a medical diagnosis.)_`
+    ]
+  },
+  customers: []
+};
+
 // ─── SURNAMES & MALAYSIAN NAME CLASSIFIER ─────────────────────────────────────
 const PROMO_CHINESE_SURNAMES = new Set([
   'ang','au','aw','bai','ban','bao','bee','beh','biu','boey','bok','bong','boon','cha','chai','cham','chan','chang','chao',
@@ -321,9 +581,11 @@ const STORAGE_FLEXSURE_SEEDED_V2 = 'pmg_promo_flexsure_gold_seeded_v2';
 const STORAGE_PROMO_OPTOUTS      = 'pmg_promo_optout_phones_v1';
 const STORAGE_PROMO_SEND_LOG     = 'pmg_promo_send_log_v1';
 const STORAGE_PROMO_ANTIBAN      = 'pmg_promo_antiban_config_v1';
+const STORAGE_PROMO_PRESET_CUSTOMERS = 'pmg_promo_preset_customers_v1';
 
 let promoCampaigns = [];
 let promoActiveCampaign = null;
+let promoPresetCustomerOverrides = {}; // { [presetCampaignId]: Array<Customer> }
 let promoCachedPosterBlob = null;
 let promoCachedPosterBlobBm = null;
 let promoCachedPosterBlobZh = null;
@@ -438,15 +700,50 @@ window.initPromoBroadcastModule = initPromoBroadcastModule;
 
 function isPresetCampaignId(id) {
   return (
+    id === AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN.id ||
     id === FLEXSURE_GOLD_PRESET_CAMPAIGN.id ||
     id === SHEEP_PLACENTA_PRESET_CAMPAIGN.id ||
     id === NUTRI_ALPHA_PRESET_CAMPAIGN.id
   );
 }
 
+function loadPromoPresetCustomerOverrides() {
+  promoPresetCustomerOverrides = {};
+  try {
+    const raw = localStorage.getItem(STORAGE_PROMO_PRESET_CUSTOMERS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        promoPresetCustomerOverrides = parsed;
+      }
+    }
+  } catch (e) {
+    console.warn('[PMG Promo] Error loading preset customer overrides:', e);
+  }
+}
+
+function savePromoPresetCustomerOverrides() {
+  try {
+    localStorage.setItem(STORAGE_PROMO_PRESET_CUSTOMERS, JSON.stringify(promoPresetCustomerOverrides));
+    schedulePromoGoogleCloudPush();
+  } catch (e) {
+    console.error('[PMG Promo] Failed to save preset customer overrides:', e);
+  }
+}
+
 function applyCampaignDefaultsToComposer(campaign, saveState = true) {
   if (!campaign) return;
+  const prevCampaignId = promoComposerState.campaignId || '';
   promoComposerState.campaignId = campaign.id || '';
+  if (campaign.defaultLanguage) {
+    promoComposerState.language = campaign.defaultLanguage;
+  } else if (prevCampaignId === AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN.id && promoComposerState.language === 'bilingual') {
+    promoComposerState.language = 'auto';
+  }
+  // Reset cached template overrides when switching across campaigns so health_screening & product promo templates never bleed into each other
+  if (prevCampaignId && prevCampaignId !== campaign.id) {
+    promoComposerState.templates = { bm: '', zh: '', bilingual: '', en: '', custom: '' };
+  }
   if (campaign.defaultOfferDetailsEn) promoComposerState.offerDetailsEn = campaign.defaultOfferDetailsEn;
   if (campaign.defaultOfferDetailsBm) promoComposerState.offerDetailsBm = campaign.defaultOfferDetailsBm;
   if (campaign.defaultOfferDetailsZh) promoComposerState.offerDetailsZh = campaign.defaultOfferDetailsZh;
@@ -476,7 +773,19 @@ function applyCampaignDefaultsToComposer(campaign, saveState = true) {
 }
 
 function loadPromoCampaigns() {
-  promoCampaigns = [FLEXSURE_GOLD_PRESET_CAMPAIGN, SHEEP_PLACENTA_PRESET_CAMPAIGN, NUTRI_ALPHA_PRESET_CAMPAIGN];
+  loadPromoPresetCustomerOverrides();
+  promoCampaigns = [
+    AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN,
+    FLEXSURE_GOLD_PRESET_CAMPAIGN,
+    SHEEP_PLACENTA_PRESET_CAMPAIGN,
+    NUTRI_ALPHA_PRESET_CAMPAIGN
+  ];
+  // Hydrate any saved imported customer lists for preset campaigns (e.g. AirDoc chronic-care outreach list)
+  promoCampaigns.forEach(c => {
+    if (c && c.id && Array.isArray(promoPresetCustomerOverrides[c.id]) && promoPresetCustomerOverrides[c.id].length > 0) {
+      c.customers = promoPresetCustomerOverrides[c.id];
+    }
+  });
   try {
     const raw = localStorage.getItem(STORAGE_PROMO_CAMPAIGNS);
     if (raw) {
@@ -907,12 +1216,18 @@ function getCustomerEffectiveLanguage(cust) {
 
 function getActivePromoTemplateText(targetLang) {
   const lang = targetLang || promoComposerState.language || 'auto';
+  const campCustomTemplates = (promoActiveCampaign && promoActiveCampaign.customTemplates && typeof promoActiveCampaign.customTemplates === 'object')
+    ? promoActiveCampaign.customTemplates
+    : null;
   if (lang === 'custom') {
-    return (promoComposerState.templates && promoComposerState.templates.custom) || promoComposerState.customText || PROMO_DEFAULT_TEMPLATES.bm;
+    return (promoComposerState.templates && promoComposerState.templates.custom) || promoComposerState.customText || (campCustomTemplates && campCustomTemplates.bilingual) || PROMO_DEFAULT_TEMPLATES.bm;
   }
-  const effectiveLang = (lang === 'auto') ? 'bm' : lang;
+  const effectiveLang = (lang === 'auto') ? (promoActiveCampaign && promoActiveCampaign.defaultLanguage ? promoActiveCampaign.defaultLanguage : 'bm') : lang;
   if (promoComposerState.templates && promoComposerState.templates[effectiveLang] && promoComposerState.templates[effectiveLang].trim()) {
     return promoComposerState.templates[effectiveLang];
+  }
+  if (campCustomTemplates && campCustomTemplates[effectiveLang]) {
+    return campCustomTemplates[effectiveLang];
   }
   return PROMO_DEFAULT_TEMPLATES[effectiveLang] || PROMO_DEFAULT_TEMPLATES.bm;
 }
@@ -1423,6 +1738,13 @@ function getActiveDynamicStyleInfo(customer) {
   }
   const effLang = getCustomerEffectiveLanguage(customer);
   const langKey = (effLang === 'zh' || effLang === 'en' || effLang === 'bilingual') ? effLang : 'bm';
+  const campDynamicPool = (promoActiveCampaign.customDynamicStyles && Array.isArray(promoActiveCampaign.customDynamicStyles[langKey]) && promoActiveCampaign.customDynamicStyles[langKey].length > 0)
+    ? promoActiveCampaign.customDynamicStyles[langKey]
+    : null;
+  if (campDynamicPool) {
+    const idx = getCustomerVariantIndex(customer, promoActiveCampaign.id, campDynamicPool.length);
+    return { enabled: true, isAi: false, index: idx, total: campDynamicPool.length, label: `🎲 Screening Style ${idx + 1}/${campDynamicPool.length}` };
+  }
   const aiList = (promoAntiBanConfig.aiVariations && Array.isArray(promoAntiBanConfig.aiVariations[langKey]) && promoAntiBanConfig.aiVariations[langKey].length > 0)
     ? promoAntiBanConfig.aiVariations[langKey]
     : null;
@@ -1437,12 +1759,12 @@ function getActiveDynamicStyleInfo(customer) {
 }
 
 function shuffleCustomerPromoVariation(customerId) {
-  const targetId = customerId || promoPreviewCustomerId || (promoActiveCampaign && promoActiveCampaign.customers && promoActiveCampaign.customers[0] && promoActiveCampaign.customers[0].id);
+  const targetId = customerId || promoPreviewCustomerId || (promoActiveCampaign && promoActiveCampaign.customers && promoActiveCampaign.customers[0] && promoActiveCampaign.customers[0].id) || 'SAMPLE_PREVIEW';
   if (!targetId) return;
   promoCustomerVariantOffset[targetId] = (Number(promoCustomerVariantOffset[targetId]) || 0) + 1;
   promoPreviewCustomerId = targetId;
   renderPromoChatPreview();
-  const cust = promoActiveCampaign && (promoActiveCampaign.customers || []).find(c => c.id === targetId);
+  const cust = (promoActiveCampaign && (promoActiveCampaign.customers || []).find(c => c.id === targetId)) || { id: targetId, name: 'Sample Customer', phone: '60123456789' };
   if (cust) {
     const info = getActiveDynamicStyleInfo(cust);
     showPromoToast(`Switched preview for ${formatTitleCase(cust.name)} → ${info.label}`);
@@ -1457,36 +1779,48 @@ function generatePersonalizedMessage(customer, options = {}) {
   const langKey = (effLang === 'zh' || effLang === 'en' || effLang === 'bilingual') ? effLang : 'bm';
   const useDynamic = options.forceClassic ? false : Boolean(promoAntiBanConfig && promoAntiBanConfig.enabled);
 
+  const campCustomTemplates = (promoActiveCampaign.customTemplates && typeof promoActiveCampaign.customTemplates === 'object')
+    ? promoActiveCampaign.customTemplates
+    : null;
+  const campDynamicPool = (promoActiveCampaign.customDynamicStyles && Array.isArray(promoActiveCampaign.customDynamicStyles[langKey]) && promoActiveCampaign.customDynamicStyles[langKey].length > 0)
+    ? promoActiveCampaign.customDynamicStyles[langKey]
+    : null;
+
   let template = '';
   const userEditedCustom = promoComposerState.language === 'custom';
   const savedTemplateForLang = promoComposerState.templates && promoComposerState.templates[langKey]
     ? promoComposerState.templates[langKey].trim()
     : '';
-  const defaultTemplateForLang = (PROMO_DEFAULT_TEMPLATES[langKey] || PROMO_DEFAULT_TEMPLATES.bm).trim();
+  const defaultTemplateForLang = ((campCustomTemplates && campCustomTemplates[langKey]) || PROMO_DEFAULT_TEMPLATES[langKey] || PROMO_DEFAULT_TEMPLATES.bm).trim();
   const userCustomizedDefaultText = Boolean(savedTemplateForLang && savedTemplateForLang !== defaultTemplateForLang);
 
   if (useDynamic && !userEditedCustom && !userCustomizedDefaultText) {
-    // Use AI-rewritten variations if generated for this language, otherwise 5 distinct conversational pharmacy styles
-    const aiPool = (promoAntiBanConfig.aiVariations && Array.isArray(promoAntiBanConfig.aiVariations[langKey]) && promoAntiBanConfig.aiVariations[langKey].length > 0)
-      ? promoAntiBanConfig.aiVariations[langKey]
-      : null;
-    const pool = aiPool || PROMO_DYNAMIC_STYLES[langKey] || PROMO_DYNAMIC_STYLES.bm;
-    const idx = getCustomerVariantIndex(customer, promoActiveCampaign.id, pool.length);
-    template = pool[idx];
+    if (campDynamicPool) {
+      const idx = getCustomerVariantIndex(customer, promoActiveCampaign.id, campDynamicPool.length);
+      template = campDynamicPool[idx];
+    } else {
+      // Use AI-rewritten variations if generated for this language, otherwise 5 distinct conversational pharmacy styles
+      const aiPool = (promoAntiBanConfig.aiVariations && Array.isArray(promoAntiBanConfig.aiVariations[langKey]) && promoAntiBanConfig.aiVariations[langKey].length > 0)
+        ? promoAntiBanConfig.aiVariations[langKey]
+        : null;
+      const pool = aiPool || PROMO_DYNAMIC_STYLES[langKey] || PROMO_DYNAMIC_STYLES.bm;
+      const idx = getCustomerVariantIndex(customer, promoActiveCampaign.id, pool.length);
+      template = pool[idx];
+    }
   } else if (userEditedCustom) {
-    template = (promoComposerState.templates && promoComposerState.templates.custom) || promoComposerState.customText || PROMO_DEFAULT_TEMPLATES.bm;
+    template = (promoComposerState.templates && promoComposerState.templates.custom) || promoComposerState.customText || defaultTemplateForLang;
   } else if (promoComposerState.language === 'auto') {
     if (savedTemplateForLang) {
       template = promoComposerState.templates[langKey];
     } else {
-      template = PROMO_DEFAULT_TEMPLATES[langKey] || PROMO_DEFAULT_TEMPLATES.bm;
+      template = defaultTemplateForLang;
     }
   } else {
     const mode = promoComposerState.language;
     if (promoComposerState.templates && promoComposerState.templates[mode] && promoComposerState.templates[mode].trim()) {
       template = promoComposerState.templates[mode];
     } else {
-      template = PROMO_DEFAULT_TEMPLATES[mode] || PROMO_DEFAULT_TEMPLATES.bm;
+      template = (campCustomTemplates && campCustomTemplates[mode]) || PROMO_DEFAULT_TEMPLATES[mode] || PROMO_DEFAULT_TEMPLATES.bm;
     }
   }
 
@@ -1520,6 +1854,7 @@ function generatePersonalizedMessage(customer, options = {}) {
   const contact = getFormattedContactString(effLang);
   const shopPhone = promoComposerState.shopPhone || '+60149773924';
   const pharmacistPhone = promoComposerState.pharmacistPhone || '01110990693';
+  const bookingLink = (promoActiveCampaign && promoActiveCampaign.defaultBookingUrl) || AIRDOC_BOOKING_URL;
   const lastDate = customer.lastDate || 'Sebelum ini';
   const greeting = getTimeOfDayGreeting(langKey, options.refDate || null);
   const historyNote = getCustomerHistoryContext(customer, langKey);
@@ -1544,6 +1879,7 @@ function generatePersonalizedMessage(customer, options = {}) {
     .replace(/\{contact\}/g, contact)
     .replace(/\{shop_phone\}/g, shopPhone)
     .replace(/\{pharmacist_phone\}/g, pharmacistPhone)
+    .replace(/\{booking_link\}/g, bookingLink)
     .replace(/\{last_date\}/g, lastDate);
 
   // Append polite customer opt-out footer (unless disabled or forceClassic)
@@ -1635,7 +1971,7 @@ function renderPromoKpis() {
 
 function updatePromoLangFilterDropdownCounts(customers) {
   const select = document.getElementById('promoLangSelect');
-  if (!select || !Array.isArray(customers)) return;
+  if (!select || typeof select.querySelector !== 'function' || !Array.isArray(customers)) return;
   let zhCount = 0;
   let bmCount = 0;
   customers.forEach(c => {
@@ -1993,21 +2329,36 @@ function renderPromoChatPreview() {
 
   const customers = promoActiveCampaign ? (promoActiveCampaign.customers || []) : [];
   let sample = customers[0];
+  let isSamplePreview = false;
 
   if (promoPreviewCustomerId) {
     sample = customers.find(c => c.id === promoPreviewCustomerId) || sample;
   }
 
   if (!sample) {
-    container.innerHTML = '<p class="text-gray-400 italic">No customers loaded for preview.</p>';
-    return;
+    if (promoActiveCampaign) {
+      sample = {
+        id: 'SAMPLE_PREVIEW',
+        name: 'Tan Ah Kow / Siti Ahmad',
+        phone: '60123456789',
+        totalQty: 1,
+        totalSpent: 0,
+        lastDate: ''
+      };
+      isSamplePreview = true;
+    } else {
+      container.innerHTML = '<p class="text-gray-400 italic">No customers loaded for preview.</p>';
+      return;
+    }
   }
 
   const effLang = getCustomerEffectiveLanguage(sample);
-  const langLabel = effLang === 'zh' ? '🇨🇳 华语 (Mandarin)' : '🇲🇾 Bahasa Malaysia / EN';
+  const langLabel = effLang === 'bilingual'
+    ? '🌐 Bilingual (华语 + BM)'
+    : (effLang === 'zh' ? '🇨🇳 华语 (Mandarin)' : (effLang === 'en' ? '🇬🇧 English' : '🇲🇾 Bahasa Malaysia / EN'));
   const posterInfo = getPosterForLanguage(effLang);
   const posterTag = posterInfo.url
-    ? (posterInfo.langSlot === 'zh' ? ' · 🖼️ 华语 Poster' : ' · 🖼️ EN/BM Poster')
+    ? (posterInfo.langSlot === 'zh' ? ' · 🖼️ 华语 Poster' : ' · 🖼️ Poster Ready')
     : '';
 
   const styleInfo = getActiveDynamicStyleInfo(sample);
@@ -2016,7 +2367,9 @@ function renderPromoChatPreview() {
     : '';
 
   if (badge) {
-    badge.innerHTML = `Previewing for: <strong>${formatTitleCase(sample.name)}</strong> (${sample.phone || 'No phone'}) · <span class="font-bold text-emerald-800">${langLabel}${posterTag}</span>${stylePill}`;
+    badge.innerHTML = isSamplePreview
+      ? `Sample Preview: <strong>${formatTitleCase(sample.name)}</strong> · <span class="font-bold text-emerald-800">${langLabel}${posterTag}</span>${stylePill}`
+      : `Previewing for: <strong>${formatTitleCase(sample.name)}</strong> (${sample.phone || 'No phone'}) · <span class="font-bold text-emerald-800">${langLabel}${posterTag}</span>${stylePill}`;
   }
 
   const shuffleBtn = document.getElementById('promoPreviewShuffleBtn');
@@ -2036,7 +2389,7 @@ function renderPromoChatPreview() {
   }
 
   // Pre-warm shortened opt-out URL for previewed customer so preview reflects short link seamlessly
-  if (promoAntiBanConfig && promoAntiBanConfig.optOutFooterMode === 'link' && typeof window !== 'undefined' && typeof window.pmgShortenUrlsBatch === 'function') {
+  if (!isSamplePreview && promoAntiBanConfig && promoAntiBanConfig.optOutFooterMode === 'link' && typeof window !== 'undefined' && typeof window.pmgShortenUrlsBatch === 'function') {
     const rawOptUrl = buildCustomerOptOutUrl(sample);
     const cachedUrl = (typeof window.pmgGetCachedShortUrl === 'function') ? window.pmgGetCachedShortUrl(rawOptUrl) : rawOptUrl;
     if (rawOptUrl && cachedUrl === rawOptUrl) {
@@ -2118,14 +2471,30 @@ function renderPromoCustomerTable() {
   if (countEl) countEl.textContent = `${items.length} Customers`;
 
   if (items.length === 0) {
-    tbody.innerHTML = `
-      <tr>
-        <td colspan="6" class="text-center py-12 text-gray-400">
-          <i class="fa-solid fa-users-slash text-4xl mb-3 text-gray-300 block"></i>
-          No customers found matching your filters.
-          <p class="text-xs text-gray-400 mt-1">Try resetting the search or filter tabs above.</p>
-        </td>
-      </tr>`;
+    const hasZeroTotal = !promoActiveCampaign || !Array.isArray(promoActiveCampaign.customers) || promoActiveCampaign.customers.length === 0;
+    tbody.innerHTML = hasZeroTotal
+      ? `
+        <tr>
+          <td colspan="6" class="text-center py-10 px-4 text-gray-500">
+            <i class="fa-solid fa-file-csv text-4xl mb-3 text-emerald-500 block"></i>
+            <p class="text-sm font-extrabold text-slate-800">Ready for Customer List Import</p>
+            <p class="text-xs text-gray-500 mt-1 max-w-md mx-auto leading-relaxed">
+              Upload one or more POS customer CSV files (e.g. Hypertension, Dyslipidemia &amp; Diabetes lists). Duplicates are merged automatically by phone number, and medication names are stripped for Malaysia PDPA compliance.
+            </p>
+            <button type="button" onclick="openUploadCustomerCsvModal()" class="mt-4 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-sm transition cursor-pointer">
+              <i class="fa-solid fa-file-circle-plus"></i>
+              <span>Upload Customer CSV into This Campaign</span>
+            </button>
+          </td>
+        </tr>`
+      : `
+        <tr>
+          <td colspan="6" class="text-center py-12 text-gray-400">
+            <i class="fa-solid fa-users-slash text-4xl mb-3 text-gray-300 block"></i>
+            No customers found matching your filters.
+            <p class="text-xs text-gray-400 mt-1">Try resetting the search or filter tabs above.</p>
+          </td>
+        </tr>`;
     return;
   }
 
@@ -2597,6 +2966,23 @@ function showPromoToast(msg) {
 // ─── CSV UPLOAD & IMPORT ──────────────────────────────────────────────────────
 function openUploadCustomerCsvModal() {
   const modal = document.getElementById('promoCsvUploadModal');
+  const mergeRadio = document.getElementById('promoCsvModeMergeActive');
+  const newRadio = document.getElementById('promoCsvModeNewCampaign');
+  const activeNameEl = document.getElementById('promoCsvActiveCampaignName');
+  const isHealthOrEmpty = Boolean(
+    promoActiveCampaign && (
+      promoActiveCampaign.campaignType === 'health_screening' ||
+      !Array.isArray(promoActiveCampaign.customers) ||
+      promoActiveCampaign.customers.length === 0
+    )
+  );
+  if (activeNameEl && promoActiveCampaign) {
+    activeNameEl.textContent = promoActiveCampaign.name || promoActiveCampaign.productName || 'Current Campaign';
+  }
+  if (mergeRadio && newRadio) {
+    mergeRadio.checked = isHealthOrEmpty;
+    newRadio.checked = !isHealthOrEmpty;
+  }
   if (modal) modal.classList.remove('hidden');
 }
 window.openUploadCustomerCsvModal = openUploadCustomerCsvModal;
@@ -2768,21 +3154,117 @@ function parseCsvFileToCustomers(csvText) {
   };
 }
 
+function sanitizeCustomerForHealthScreeningPdpa(customer, idxFallback = 1) {
+  const cleanPhone = cleanPhoneForWhatsApp(customer && customer.phone);
+  return {
+    id: (customer && customer.id) || ('SCR_' + Date.now() + '_' + idxFallback),
+    name: (customer && customer.name ? String(customer.name).trim() : '') || 'Valued Customer',
+    phone: cleanPhone || (customer && customer.phone ? String(customer.phone).trim() : ''),
+    totalQty: 1,
+    totalSpent: 0,
+    lastDate: (customer && customer.lastDate) || '',
+    firstDate: (customer && customer.firstDate) || '',
+    salespersons: [],
+    history: [] // PDPA 2010: Strip all prescription drug / product names before storing or cloud-syncing
+  };
+}
+
+function importCustomersIntoActiveCampaign(incomingCustomers, options = {}) {
+  if (!promoActiveCampaign || !Array.isArray(incomingCustomers)) {
+    return { added: 0, skippedDuplicates: 0, total: 0 };
+  }
+  const replace = Boolean(options.replace);
+  const stripClinical = promoActiveCampaign.campaignType === 'health_screening' || Boolean(options.stripClinical);
+  const existingList = replace ? [] : (Array.isArray(promoActiveCampaign.customers) ? promoActiveCampaign.customers.slice() : []);
+
+  const seenKeys = new Set();
+  existingList.forEach(c => {
+    const p = cleanPhoneForWhatsApp(c && c.phone);
+    const k = p || String((c && c.name) || '').trim().toUpperCase();
+    if (k) seenKeys.add(k);
+  });
+
+  let added = 0;
+  let skippedDuplicates = 0;
+  incomingCustomers.forEach((rawCust, idx) => {
+    const cleanPhone = cleanPhoneForWhatsApp(rawCust && rawCust.phone);
+    const nameKey = String((rawCust && rawCust.name) || '').trim().toUpperCase();
+    const dedupKey = cleanPhone || nameKey;
+    if (!dedupKey) return;
+    if (seenKeys.has(dedupKey)) {
+      skippedDuplicates++;
+      return;
+    }
+    seenKeys.add(dedupKey);
+    const entry = stripClinical
+      ? sanitizeCustomerForHealthScreeningPdpa(rawCust, existingList.length + idx + 1)
+      : {
+          ...rawCust,
+          id: rawCust.id || ('CUST_' + (existingList.length + idx + 1)),
+          phone: cleanPhone || rawCust.phone || ''
+        };
+    entry.id = `${promoActiveCampaign.id === AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN.id ? 'AIR' : 'CUST'}_${existingList.length + 1}_${cleanPhone ? cleanPhone.slice(-4) : idx}`;
+    existingList.push(entry);
+    added++;
+  });
+
+  promoActiveCampaign.customers = existingList;
+  if (promoActiveCampaign.isPreset) {
+    promoPresetCustomerOverrides[promoActiveCampaign.id] = existingList;
+    savePromoPresetCustomerOverrides();
+  } else {
+    saveCustomPromoCampaigns();
+  }
+
+  promoCurrentPage = 1;
+  promoPreviewCustomerId = null;
+  renderPromoBroadcastUI();
+  return { added, skippedDuplicates, total: existingList.length };
+}
+window.importCustomersIntoActiveCampaign = importCustomersIntoActiveCampaign;
+
 function handlePromoCsvFileInput(event) {
-  const file = event.target.files && event.target.files[0];
-  if (!file) return;
+  const files = event.target.files ? Array.from(event.target.files) : [];
+  if (files.length === 0) return;
 
-  const reader = new FileReader();
-  reader.onload = (e) => {
+  const mergeRadio = document.getElementById('promoCsvModeMergeActive');
+  const shouldMergeIntoActive = Boolean(
+    mergeRadio
+      ? mergeRadio.checked
+      : (promoActiveCampaign && promoActiveCampaign.campaignType === 'health_screening')
+  );
+
+  const readFileAsText = (file) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => resolve(e.target.result);
+    reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+    reader.readAsText(file);
+  });
+
+  Promise.all(files.map(readFileAsText)).then((csvTexts) => {
     try {
-      const csvText = e.target.result;
-      const parsed = parseCsvFileToCustomers(csvText);
+      const combinedCustomers = [];
+      let primaryParsed = null;
+      csvTexts.forEach(txt => {
+        const parsed = parseCsvFileToCustomers(txt);
+        if (!primaryParsed && parsed.customers.length > 0) primaryParsed = parsed;
+        parsed.customers.forEach(c => combinedCustomers.push(c));
+      });
 
-      if (parsed.customers.length === 0) {
-        alert('No valid customer records could be found in this CSV.');
+      if (combinedCustomers.length === 0) {
+        alert('No valid customer records could be found in the selected CSV file(s).');
         return;
       }
 
+      if (shouldMergeIntoActive && promoActiveCampaign) {
+        const res = importCustomersIntoActiveCampaign(combinedCustomers, { replace: false });
+        closeUploadCustomerCsvModal();
+        const dupNote = res.skippedDuplicates > 0 ? ` (${res.skippedDuplicates} duplicates auto-merged)` : '';
+        showPromoToast(`Added ${res.added} unique customers into ${promoActiveCampaign.name}${dupNote}! Total: ${res.total}`);
+        return;
+      }
+
+      const parsed = primaryParsed || { productName: 'New Campaign', productCode: '', customers: combinedCustomers };
       const campaignName = prompt('Enter a name for this Promotional Campaign:', parsed.productName || 'New Campaign');
       if (!campaignName) return;
 
@@ -2810,7 +3292,7 @@ function handlePromoCsvFileInput(event) {
           defaultPosterUrlZh: matchedPreset.defaultPosterUrlZh,
           defaultPosterNameZh: matchedPreset.defaultPosterNameZh
         } : {}),
-        customers: parsed.customers
+        customers: combinedCustomers
       };
 
       promoCampaigns.push(newCampaign);
@@ -2818,12 +3300,15 @@ function handlePromoCsvFileInput(event) {
       closeUploadCustomerCsvModal();
       switchPromoCampaign(newCampaign.id);
 
-      showPromoToast(`Successfully imported ${parsed.customers.length} unique customers for ${newCampaign.name}!`);
+      showPromoToast(`Successfully imported ${combinedCustomers.length} unique customers for ${newCampaign.name}!`);
     } catch (err) {
       alert('Failed to parse CSV: ' + err.message);
+    } finally {
+      try { if (event && event.target) event.target.value = ''; } catch (_) {}
     }
-  };
-  reader.readAsText(file);
+  }).catch((err) => {
+    alert('Failed to read CSV file: ' + (err && err.message ? err.message : err));
+  });
 }
 window.handlePromoCsvFileInput = handlePromoCsvFileInput;
 
@@ -2881,6 +3366,35 @@ function mergePromoCloudData(cloudData) {
     }
   }
 
+  if (cloudData.presetCustomerOverrides && typeof cloudData.presetCustomerOverrides === 'object') {
+    for (const presetId in cloudData.presetCustomerOverrides) {
+      const cloudList = cloudData.presetCustomerOverrides[presetId];
+      if (!Array.isArray(cloudList) || cloudList.length === 0) continue;
+      const localList = Array.isArray(promoPresetCustomerOverrides[presetId]) ? promoPresetCustomerOverrides[presetId] : [];
+      const mergedMap = new Map();
+      localList.forEach(c => {
+        const k = cleanPhoneForWhatsApp(c && c.phone) || String((c && c.name) || '').toUpperCase();
+        if (k) mergedMap.set(k, c);
+      });
+      let addedFromCloud = 0;
+      cloudList.forEach(c => {
+        const k = cleanPhoneForWhatsApp(c && c.phone) || String((c && c.name) || '').toUpperCase();
+        if (k && !mergedMap.has(k)) {
+          mergedMap.set(k, c);
+          addedFromCloud++;
+        }
+      });
+      if (addedFromCloud > 0 || localList.length === 0) {
+        const merged = Array.from(mergedMap.values());
+        promoPresetCustomerOverrides[presetId] = merged;
+        const targetCamp = promoCampaigns.find(c => c && c.id === presetId);
+        if (targetCamp) targetCamp.customers = merged;
+        try { localStorage.setItem(STORAGE_PROMO_PRESET_CUSTOMERS, JSON.stringify(promoPresetCustomerOverrides)); } catch (_) {}
+        changed = true;
+      }
+    }
+  }
+
   if (Array.isArray(cloudData.customCampaigns)) {
     cloudData.customCampaigns.forEach(c => {
       if (c && c.id && !isPresetCampaignId(c.id)) {
@@ -2926,11 +3440,12 @@ function mergePromoCloudData(cloudData) {
 function buildPromoCloudPayload() {
   const nowIso = new Date().toISOString();
   return {
-    version: '2.1',
+    version: '2.2',
     lastUpdated: nowIso,
     updatedBy: promoComposerState.pharmacistName || 'Pharmacist',
     branch: promoComposerState.branchName || 'Kota Sentosa',
     progressMap: promoProgressMap,
+    presetCustomerOverrides: promoPresetCustomerOverrides,
     composerState: {
       campaignId: (promoActiveCampaign && promoActiveCampaign.id) || promoComposerState.campaignId || '',
       offerDetails: promoComposerState.offerDetails,
@@ -3433,8 +3948,8 @@ function loadVipMiniMemberDayTemplateIntoComposer() {
 function renderPromoFy2027GrowthStudio() {
   const host = document.getElementById('promoFy2027GrowthStudio');
   if (!host) return;
-  if (host.dataset.rendered === '1') return; // preserve user-typed script/budget while toggling campaign table
-  host.dataset.rendered = '1';
+  if (host.dataset && host.dataset.rendered === '1') return; // preserve user-typed script/budget while toggling campaign table
+  if (host.dataset) host.dataset.rendered = '1';
 
   const vipCount = (promoActiveCampaign?.customers || []).filter(c => (Number(c.totalQty) || 0) >= 2 || (Number(c.totalSpent) || 0) >= 200).length;
 
@@ -4153,6 +4668,8 @@ if (typeof window !== 'undefined') {
   window.NUTRI_ALPHA_PRESET_CAMPAIGN = NUTRI_ALPHA_PRESET_CAMPAIGN;
   window.SHEEP_PLACENTA_PRESET_CAMPAIGN = SHEEP_PLACENTA_PRESET_CAMPAIGN;
   window.FLEXSURE_GOLD_PRESET_CAMPAIGN = FLEXSURE_GOLD_PRESET_CAMPAIGN;
+  window.AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN = AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN;
+  window.AIRDOC_BOOKING_URL = AIRDOC_BOOKING_URL;
   window.PROMO_DEFAULT_TEMPLATES = PROMO_DEFAULT_TEMPLATES;
   window.PROMO_DYNAMIC_STYLES = PROMO_DYNAMIC_STYLES;
   window.formatTitleCase = formatTitleCase;
@@ -4178,6 +4695,8 @@ if (typeof window !== 'undefined') {
   window.getCustomerSentStatus = getCustomerSentStatus;
   window.setCustomerSentStatus = setCustomerSentStatus;
   window.parseCsvFileToCustomers = parseCsvFileToCustomers;
+  window.sanitizeCustomerForHealthScreeningPdpa = sanitizeCustomerForHealthScreeningPdpa;
+  window.importCustomersIntoActiveCampaign = importCustomersIntoActiveCampaign;
   window.copyPosterToClipboard = copyPosterToClipboard;
   window.getPosterForLanguage = getPosterForLanguage;
   window.buildGoogleFlowAvatarPromptPack = buildGoogleFlowAvatarPromptPack;

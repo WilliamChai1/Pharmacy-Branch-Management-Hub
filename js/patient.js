@@ -12866,9 +12866,12 @@ function updateShareBookingUrl() {
     baseUrl = baseUrl.replace(/\/index\.html$/i, '').replace(/\/$/, '') + '/patient/index.html';
   }
   const bookingUrl = `${baseUrl}?book=1`;
+  const airDocBookingUrl = `${baseUrl}?book=1&service=airdoc`;
 
   const inputEl = document.getElementById('shareBookingUrlInput');
   if (inputEl) inputEl.value = bookingUrl;
+  const airDocInputEl = document.getElementById('shareAirDocBookingUrlInput');
+  if (airDocInputEl) airDocInputEl.value = airDocBookingUrl;
 }
 
 function copyShareBookingUrl() {
@@ -12885,6 +12888,22 @@ function copyShareBookingUrl() {
     alert('Link copied to clipboard: ' + inputEl.value);
   });
 }
+
+function copyShareAirDocBookingUrl() {
+  const inputEl = document.getElementById('shareAirDocBookingUrlInput');
+  if (!inputEl) return;
+  inputEl.select();
+  navigator.clipboard.writeText(inputEl.value).then(() => {
+    const textEl = document.getElementById('copyAirDocBookingBtnText');
+    if (textEl) {
+      textEl.textContent = 'Copied!';
+      setTimeout(() => { textEl.textContent = 'Copy'; }, 2000);
+    }
+  }).catch(() => {
+    alert('AirDoc booking link copied to clipboard: ' + inputEl.value);
+  });
+}
+window.copyShareAirDocBookingUrl = copyShareAirDocBookingUrl;
 
 function shareBookingViaWhatsApp() {
   const inputEl = document.getElementById('shareBookingUrlInput');
@@ -12950,6 +12969,17 @@ const BOOKING_I18N = {
     opt1Title: '🩺 In-Person Consultation & Health Screening',
     opt1Badge: 'In-Person Visit',
     opt1Desc: 'Meet our pharmacist in-person for blood pressure & glucose checks, comprehensive chronic health reviews, and clinical consultation.',
+    optAirDocTitle: '👁️ AirDoc AI Retinal & Vascular Health Screening',
+    optAirDocBadge: 'AI Retinal Scan · ~5 Mins',
+    optAirDocDesc: 'Fast, painless, non-invasive retinal & micro-vessel wellness screening (no eye drops required), with 1-on-1 report review by Pharmacist William Chai.',
+    airDocFeeCardTitle: 'AirDoc Screening Details & Member Fee Schedule',
+    airDocFeeLabel: 'PMG Member Screening Fee',
+    airDocFeeUnit: '/ session',
+    airDocFeePayNote: 'Transparent member service fee — payable at the pharmacy counter upon visit (no online prepayment required).',
+    airDocPoint1: 'Fast & painless retinal scan (~5 minutes, no eye drops needed)',
+    airDocPoint2: 'Non-invasive view of retinal & micro-vessel wellness indicators',
+    airDocPoint3: 'Includes 1-on-1 report review & health guidance by Pharmacist William Chai',
+    airDocDisclaimer: 'Note: This is a wellness screening service only and not a medical diagnosis. Our pharmacist will advise medical doctor evaluation if needed.',
     opt2Title: '💊 Routine Medication & Supplement Refill (+1 Month Extension)',
     opt2Badge: 'Refill & +1 Month Extension',
     opt2Desc: 'If your blood pressure, blood glucose, and health metrics are stable, request medication refills in advance and extend your next follow-up by 1 month.',
@@ -12972,6 +13002,7 @@ const BOOKING_I18N = {
     icLabel: 'IC / Passport Number (Optional)',
     icPlaceholder: 'e.g. 750812-13-5567',
     submitInPerson: 'Confirm & Book Appointment',
+    submitAirDoc: 'Confirm & Book AirDoc Screening',
     submitRefill: 'Submit Refill & 1-Month Extension Request',
     submitting: '<i class="fa-solid fa-spinner fa-spin mr-2"></i> Registering appointment with pharmacy...',
     submitDatePassed: 'Selected Date Has Passed',
@@ -13000,6 +13031,8 @@ const BOOKING_I18N = {
     alertFillRequired: 'Please fill in your name, phone number, and preferred date.',
     successTitleApt: 'Appointment Confirmed!',
     successSubApt: 'Your in-person consultation appointment has been directly registered in our pharmacy system.',
+    successTitleAirDoc: 'AirDoc Screening Appointment Confirmed!',
+    successSubAirDoc: 'Your AirDoc AI Retinal & Vascular Health Screening slot is registered with Pharmacist William Chai. Member fee (RM 39.90 / session) is payable at the pharmacy counter upon visit.',
     successTitleRefill: 'Extension Request Submitted!',
     successSubRefill: 'Your chronic medication refill and 1-month follow-up extension request has been submitted. Our pharmacist will review your history, prepare your medications, and update your next reminder date.',
     confirmRefLabel: 'Reference Code:',
@@ -13009,6 +13042,7 @@ const BOOKING_I18N = {
     confirmDateLabelRefill: 'Expected Refill Date:',
     confirmServiceLabel: 'Request Type:',
     confirmServiceApt: 'In-Person Consultation & Health Screening',
+    confirmServiceAirDoc: 'AirDoc AI Retinal & Vascular Health Screening (Member Fee: RM 39.90)',
     confirmServiceRefill: '1-Month Refill Extension (Pending Approval)',
     successWaBtn: 'Send Booking Details to Pharmacist WhatsApp',
     successCopyBtn: 'Save Copy to My WhatsApp',
@@ -13024,6 +13058,17 @@ const BOOKING_I18N = {
     opt1Title: '🩺 Rundingan Bersemuka & Pemeriksaan Kesihatan',
     opt1Badge: 'Lawatan Bersemuka',
     opt1Desc: 'Berjumpa ahli farmasi kami secara bersemuka untuk pemeriksaan tekanan darah, glukosa, semakan ubat kronik dan nasihat klinikal.',
+    optAirDocTitle: '👁️ Saringan Kesihatan Retina & Salur Darah AirDoc AI',
+    optAirDocBadge: 'Imbasan Retina AI · ~5 Minit',
+    optAirDocDesc: 'Saringan retina & salur darah halus yang pantas, tidak menyakitkan dan tanpa ubat titis mata, termasuk penerangan laporan 1-ke-1 bersama Farmasis William Chai.',
+    airDocFeeCardTitle: 'Maklumat Saringan AirDoc & Jadual Yuran Ahli',
+    airDocFeeLabel: 'Yuran Saringan Ahli PMG',
+    airDocFeeUnit: '/ sesi',
+    airDocFeePayNote: 'Yuran perkhidmatan ahli yang telus — dibayar di kaunter farmasi semasa lawatan (tiada bayaran dalam talian diperlukan).',
+    airDocPoint1: 'Pantas & tidak menyakitkan (~5 minit, tanpa ubat titis mata)',
+    airDocPoint2: 'Memantau petunjuk kesihatan retina & salur darah halus secara tidak invasif',
+    airDocPoint3: 'Termasuk penerangan laporan 1-ke-1 & nasihat kesihatan oleh Farmasis William Chai',
+    airDocDisclaimer: 'Nota: Perkhidmatan ini adalah saringan kesihatan sahaja dan bukan diagnosis perubatan. Ahli farmasi akan menasihatkan pemeriksaan doktor sekiranya perlu.',
     opt2Title: '💊 Ulangan Ubat Kronik & Suplemen (+1 Bulan Lanjutan)',
     opt2Badge: 'Ulangan & +1 Bulan Lanjutan',
     opt2Desc: 'Jika tekanan darah, gula darah, dan metrik kesihatan anda stabil, mohon bekalan ubat lebih awal dan lanjutkan temujanji seterusnya sebanyak 1 bulan.',
@@ -13046,6 +13091,7 @@ const BOOKING_I18N = {
     icLabel: 'No. Kad Pengenalan / Pasport (Pilihan)',
     icPlaceholder: 'cth. 750812-13-5567',
     submitInPerson: 'Sahkan & Tempah Temujanji',
+    submitAirDoc: 'Sahkan & Tempah Saringan AirDoc',
     submitRefill: 'Hantar Permohonan Ulangan & Lanjutan 1 Bulan',
     submitting: '<i class="fa-solid fa-spinner fa-spin mr-2"></i> Mendaftarkan temujanji dengan farmasi...',
     submitDatePassed: 'Tarikh Pilihan Telah Berlalu',
@@ -13074,6 +13120,8 @@ const BOOKING_I18N = {
     alertFillRequired: 'Sila isi nama, nombor telefon dan tarikh pilihan anda.',
     successTitleApt: 'Temujanji Berjaya Disahkan!',
     successSubApt: 'Temujanji perundingan bersemuka anda telah didaftarkan terus ke dalam sistem farmasi kami.',
+    successTitleAirDoc: 'Temujanji Saringan AirDoc Disahkan!',
+    successSubAirDoc: 'Slot Saringan Kesihatan Retina & Salur Darah AirDoc anda telah didaftarkan bersama Farmasis William Chai. Yuran saringan ahli (RM 39.90 / sesi) dibayar di kaunter farmasi semasa lawatan.',
     successTitleRefill: 'Permohonan Berjaya Dihantar!',
     successSubRefill: 'Permohonan ulangan ubat kronik dan lanjutan temujanji 1 bulan anda telah dihantar. Ahli farmasi kami akan menyemak rekod, menyediakan ubat anda, dan mengemas kini tarikh peringatan seterusnya.',
     confirmRefLabel: 'Kod Rujukan:',
@@ -13083,6 +13131,7 @@ const BOOKING_I18N = {
     confirmDateLabelRefill: 'Tarikh Pengambilan Ubat:',
     confirmServiceLabel: 'Jenis Permohonan:',
     confirmServiceApt: 'Rundingan Bersemuka & Pemeriksaan Kesihatan',
+    confirmServiceAirDoc: 'Saringan Kesihatan Retina & Salur Darah AirDoc AI (Yuran Ahli: RM 39.90)',
     confirmServiceRefill: 'Ulangan Ubat & Lanjutan 1 Bulan (Menunggu Kelulusan)',
     successWaBtn: 'Hantar Maklumat ke WhatsApp Ahli Farmasi',
     successCopyBtn: 'Simpan Salinan ke WhatsApp Saya',
@@ -13098,6 +13147,17 @@ const BOOKING_I18N = {
     opt1Title: '🩺 到店面诊与全面健康筛查',
     opt1Badge: '到店面诊',
     opt1Desc: '与我们的执业药剂师面对面交流，进行血压与血糖检查、长期慢病用药评估及专业健康咨询。',
+    optAirDocTitle: '👁️ AirDoc AI 眼底与微血管健康筛查',
+    optAirDocBadge: 'AI 眼底筛查 · 约 5 分钟',
+    optAirDocDesc: '快速无痛、无需滴散瞳药水的无创眼底健康拍照筛查，包含 William 执业药剂师一对一详细报告讲解。',
+    airDocFeeCardTitle: 'AirDoc 眼底筛查详情与会员费用说明',
+    airDocFeeLabel: 'PMG 会员筛查费',
+    airDocFeeUnit: '/ 次',
+    airDocFeePayNote: '透明会员筛查费用 — 到店完成检查后于柜台支付即可（无需线上预付）。',
+    airDocPoint1: '快速无痛眼底拍照（约 5 分钟完成，无需滴散瞳药水）',
+    airDocPoint2: '无创检视眼底与细小微血管健康趋势指标',
+    airDocPoint3: '包含 William 执业药剂师一对一报告讲解与日常健康建议',
+    airDocDisclaimer: '温馨提示：此项为健康筛查评估服务，并非医疗诊断；如有需要，药剂师将建议进一步就医检查。',
     opt2Title: '💊 常备慢病药物与保健品续订（+顺延 1 个月复诊）',
     opt2Badge: '续药与顺延 1 个月',
     opt2Desc: '如果您的血压、血糖及健康指标平稳，可提前申请常备药物续订，并将下一次复查提醒自动顺延 1 个月。',
@@ -13120,6 +13180,7 @@ const BOOKING_I18N = {
     icLabel: '身份证 / 护照号码（选填）',
     icPlaceholder: '例：750812-13-5567',
     submitInPerson: '确认并提交面诊预约',
+    submitAirDoc: '确认并预约 AirDoc 眼底筛查',
     submitRefill: '提交续药与顺延 1 个月申请',
     submitting: '<i class="fa-solid fa-spinner fa-spin mr-2"></i> 正在向药剂行登记预约...',
     submitDatePassed: '所选日期已过期',
@@ -13148,6 +13209,8 @@ const BOOKING_I18N = {
     alertFillRequired: '请填写您的姓名、联络电话及预约日期。',
     successTitleApt: '面诊预约已成功登记！',
     successSubApt: '您的到店面诊预约已直接录入药剂行系统，我们期待为您服务。',
+    successTitleAirDoc: 'AirDoc 眼底筛查预约已确认！',
+    successSubAirDoc: '您的 AirDoc AI 眼底与微血管健康筛查时段已成功登记（主理：William 执业药剂师）。会员筛查费 RM 39.90 / 次，到店后再于柜台支付即可。',
     successTitleRefill: '续药与顺延申请已提交！',
     successSubRefill: '您的慢病常备药物续药与顺延 1 个月复诊申请已提交。执业药剂师将在审核您的用药记录后予以批准，系统将自动更新您的下一次复诊提醒。',
     confirmRefLabel: '预约编号：',
@@ -13157,6 +13220,7 @@ const BOOKING_I18N = {
     confirmDateLabelRefill: '预计取药日期：',
     confirmServiceLabel: '申请项目：',
     confirmServiceApt: '到店面诊与全面健康筛查',
+    confirmServiceAirDoc: 'AirDoc AI 眼底与微血管健康筛查（会员筛查费：RM 39.90）',
     confirmServiceRefill: '慢病用药续订与顺延 1 个月（待药剂师审核）',
     successWaBtn: '发送预约详情给执业药剂师 WhatsApp',
     successCopyBtn: '发送备份到我的 WhatsApp',
@@ -13216,6 +13280,30 @@ function setBookingLanguage(lang) {
   if (opt1Badge) opt1Badge.textContent = i18n.opt1Badge;
   const opt1Desc = document.getElementById('custOpt1Desc');
   if (opt1Desc) opt1Desc.textContent = i18n.opt1Desc;
+
+  const optAirDocTitle = document.getElementById('custOptAirDocTitle');
+  if (optAirDocTitle) optAirDocTitle.textContent = i18n.optAirDocTitle;
+  const optAirDocBadge = document.getElementById('custOptAirDocBadge');
+  if (optAirDocBadge) optAirDocBadge.textContent = i18n.optAirDocBadge;
+  const optAirDocDesc = document.getElementById('custOptAirDocDesc');
+  if (optAirDocDesc) optAirDocDesc.textContent = i18n.optAirDocDesc;
+
+  const airCardTitle = document.getElementById('custAirDocFeeCardTitle');
+  if (airCardTitle) airCardTitle.textContent = i18n.airDocFeeCardTitle;
+  const airFeeLabel = document.getElementById('custAirDocFeeLabel');
+  if (airFeeLabel) airFeeLabel.textContent = i18n.airDocFeeLabel;
+  const airFeeUnit = document.getElementById('custAirDocFeeUnit');
+  if (airFeeUnit) airFeeUnit.textContent = i18n.airDocFeeUnit;
+  const airPayNote = document.getElementById('custAirDocFeePayNote');
+  if (airPayNote) airPayNote.innerHTML = `<i class="fa-solid fa-circle-info text-teal-600 shrink-0"></i><span>${escHtml(i18n.airDocFeePayNote)}</span>`;
+  const airP1 = document.getElementById('custAirDocPoint1');
+  if (airP1) airP1.textContent = i18n.airDocPoint1;
+  const airP2 = document.getElementById('custAirDocPoint2');
+  if (airP2) airP2.textContent = i18n.airDocPoint2;
+  const airP3 = document.getElementById('custAirDocPoint3');
+  if (airP3) airP3.textContent = i18n.airDocPoint3;
+  const airDisc = document.getElementById('custAirDocDisclaimer');
+  if (airDisc) airDisc.textContent = i18n.airDocDisclaimer;
 
   const opt2Title = document.getElementById('custOpt2Title');
   if (opt2Title) opt2Title.textContent = i18n.opt2Title;
@@ -13287,14 +13375,15 @@ function setBookingLanguage(lang) {
   // If success card is currently showing, re-translate its text
   if (currentCustomerBooking) {
     const isRefill = (currentCustomerBooking.bookingType === 'refill_extension');
+    const isAirDoc = (currentCustomerBooking.bookingType === 'airdoc_screening');
     const sTitle = document.getElementById('custSuccessTitle');
     const sSub = document.getElementById('custSuccessSubtitle');
     const cDateLabel = document.getElementById('custConfirmDateLabel');
     const cServiceVal = document.getElementById('custConfirmService');
-    if (sTitle) sTitle.textContent = isRefill ? i18n.successTitleRefill : i18n.successTitleApt;
-    if (sSub) sSub.textContent = isRefill ? i18n.successSubRefill : i18n.successSubApt;
+    if (sTitle) sTitle.textContent = isRefill ? i18n.successTitleRefill : (isAirDoc ? i18n.successTitleAirDoc : i18n.successTitleApt);
+    if (sSub) sSub.textContent = isRefill ? i18n.successSubRefill : (isAirDoc ? i18n.successSubAirDoc : i18n.successSubApt);
     if (cDateLabel) cDateLabel.textContent = isRefill ? i18n.confirmDateLabelRefill : i18n.confirmDateLabelApt;
-    if (cServiceVal) cServiceVal.textContent = isRefill ? i18n.confirmServiceRefill : i18n.confirmServiceApt;
+    if (cServiceVal) cServiceVal.textContent = isRefill ? i18n.confirmServiceRefill : (isAirDoc ? i18n.confirmServiceAirDoc : i18n.confirmServiceApt);
   }
 }
 
@@ -13418,14 +13507,20 @@ async function initCustomerBooking(defaultBranchCode = 'Kota Sentosa') {
     if (icInput) icInput.value = icParam;
   }
 
-  // ── Step 6: Set booking type (in_person vs refill_extension) ──────────────
-  const typeParam = urlParams.get('type') || urlParams.get('service');
-  if (typeParam && (typeParam.toLowerCase().includes('refill') || typeParam.toLowerCase().includes('extension'))) {
+  // ── Step 6: Set booking type (in_person vs airdoc_screening vs refill_extension) ──
+  const typeParam = (urlParams.get('type') || urlParams.get('service') || '').toLowerCase();
+  if (typeParam && (typeParam.includes('airdoc') || typeParam.includes('retinal') || typeParam.includes('eye'))) {
+    const airDocRadio = document.querySelector('input[name="custBookingType"][value="airdoc_screening"]');
+    if (airDocRadio) {
+      airDocRadio.checked = true;
+    }
+    toggleBookingType('airdoc_screening');
+  } else if (typeParam && (typeParam.includes('refill') || typeParam.includes('extension'))) {
     const refillRadio = document.querySelector('input[name="custBookingType"][value="refill_extension"]');
     if (refillRadio) {
       refillRadio.checked = true;
-      toggleBookingType('refill_extension');
     }
+    toggleBookingType('refill_extension');
   } else {
     toggleBookingType('in_person');
   }
@@ -13475,12 +13570,13 @@ async function initCustomerBooking(defaultBranchCode = 'Kota Sentosa') {
 }
 
 /**
- * Toggles UI between In-Person Consultation and 1-Month Refill Extension Request
+ * Toggles UI between In-Person Consultation, AirDoc AI Retinal Screening, and 1-Month Refill Extension Request
  */
 function toggleBookingType(type) {
   const i18n = BOOKING_I18N[currentBookingLang] || BOOKING_I18N.en;
   const timeContainer = document.getElementById('custTimeSlotContainer');
   const refillNotice = document.getElementById('custRefillExtensionNotice');
+  const airDocCard = document.getElementById('custAirDocInfoCard');
   const submitText = document.getElementById('custBookSubmitText');
   const dateLabel = document.getElementById('custDateLabel');
   const timeSelect = document.getElementById('custBookTime');
@@ -13488,12 +13584,21 @@ function toggleBookingType(type) {
   if (type === 'refill_extension') {
     if (timeContainer) timeContainer.classList.add('hidden');
     if (refillNotice) refillNotice.classList.remove('hidden');
+    if (airDocCard) airDocCard.classList.add('hidden');
     if (submitText) submitText.textContent = i18n.submitRefill;
     if (dateLabel) dateLabel.textContent = i18n.dateLabelRefill;
     if (timeSelect) timeSelect.required = false;
+  } else if (type === 'airdoc_screening') {
+    if (timeContainer) timeContainer.classList.remove('hidden');
+    if (refillNotice) refillNotice.classList.add('hidden');
+    if (airDocCard) airDocCard.classList.remove('hidden');
+    if (submitText) submitText.textContent = i18n.submitAirDoc || i18n.submitInPerson;
+    if (dateLabel) dateLabel.textContent = i18n.dateLabelInPerson;
+    if (timeSelect) timeSelect.required = true;
   } else {
     if (timeContainer) timeContainer.classList.remove('hidden');
     if (refillNotice) refillNotice.classList.add('hidden');
+    if (airDocCard) airDocCard.classList.add('hidden');
     if (submitText) submitText.textContent = i18n.submitInPerson;
     if (dateLabel) dateLabel.textContent = i18n.dateLabelInPerson;
     if (timeSelect) timeSelect.required = true;
@@ -13701,7 +13806,7 @@ function updateCustBookHours() {
   if (submitText) {
     submitText.textContent = (currentBookingType === 'refill_extension')
       ? i18n.submitRefill
-      : i18n.submitInPerson;
+      : (currentBookingType === 'airdoc_screening' ? (i18n.submitAirDoc || i18n.submitInPerson) : i18n.submitInPerson);
   }
 
   if (!timeSelect) return;
@@ -14017,8 +14122,13 @@ async function handleCustomerBookingSubmit(e) {
       }
     }
 
-    service = 'In-Person Consultation & Health Screening';
-    purpose = 'In-Person Consultation & Health Screening';
+    if (bookingType === 'airdoc_screening') {
+      service = 'AirDoc AI Retinal & Vascular Health Screening (Member Fee RM 39.90)';
+      purpose = 'AirDoc AI Retinal & Vascular Health Screening';
+    } else {
+      service = 'In-Person Consultation & Health Screening';
+      purpose = 'In-Person Consultation & Health Screening';
+    }
     status = 'Scheduled';
   }
 
@@ -14044,7 +14154,7 @@ async function handleCustomerBookingSubmit(e) {
     return;
   }
 
-  const bookingRef = (bookingType === 'refill_extension' ? 'PMG-EXT-' : 'PMG-BK-') + Math.floor(100000 + Math.random() * 900000);
+  const bookingRef = (bookingType === 'refill_extension' ? 'PMG-EXT-' : (bookingType === 'airdoc_screening' ? 'PMG-AIR-' : 'PMG-BK-')) + Math.floor(100000 + Math.random() * 900000);
 
   const bookingData = {
     id: bookingRef,
@@ -14063,7 +14173,11 @@ async function handleCustomerBookingSubmit(e) {
     patientName: name,
     patientPhone: phone,
     patientIc: ic,
-    notes: bookingType === 'refill_extension' ? 'Customer requested 1-Month Extension for Routine Meds/Supplements (Pending Approval)' : 'Booked via Online Customer Portal',
+    notes: bookingType === 'refill_extension'
+      ? 'Customer requested 1-Month Extension for Routine Meds/Supplements (Pending Approval)'
+      : (bookingType === 'airdoc_screening'
+          ? 'AirDoc AI Retinal & Vascular Health Screening (Member Fee: RM 39.90) — Booked via Online Customer Portal'
+          : 'Booked via Online Customer Portal'),
     createdAt: new Date().toISOString()
   };
 
@@ -14144,7 +14258,7 @@ async function handleCustomerBookingSubmit(e) {
       language: ptLang,
       branch: normalizeBranchCode(branchInfo.name || branchCode || 'Kota Sentosa'),
       allergies: 'None recorded',
-      chronicConditions: [bookingType === 'refill_extension' ? 'Chronic Medication Refill' : 'Pending Consultation'],
+      chronicConditions: [bookingType === 'refill_extension' ? 'Chronic Medication Refill' : (bookingType === 'airdoc_screening' ? 'AirDoc Retinal Screening' : 'Pending Consultation')],
       medications: [],
       encounters: [],
       documents: [],
@@ -14175,19 +14289,20 @@ async function handleCustomerBookingSubmit(e) {
 
   // Render Confirmation Screen in chosen language
   const isRefill = (bookingType === 'refill_extension');
+  const isAirDoc = (bookingType === 'airdoc_screening');
   document.getElementById('custConfirmRef').textContent = bookingRef;
   document.getElementById('custConfirmName').textContent = name;
   document.getElementById('custConfirmBranch').textContent = branchInfo.name;
   document.getElementById('custConfirmDateTime').textContent = isRefill ? `${date} (${i18n.dateLabelRefill})` : `${date} at ${time}`;
-  document.getElementById('custConfirmService').textContent = isRefill ? i18n.confirmServiceRefill : i18n.confirmServiceApt;
+  document.getElementById('custConfirmService').textContent = isRefill ? i18n.confirmServiceRefill : (isAirDoc ? i18n.confirmServiceAirDoc : i18n.confirmServiceApt);
 
   const confirmDateLabel = document.getElementById('custConfirmDateLabel');
   if (confirmDateLabel) {
     confirmDateLabel.textContent = isRefill ? i18n.confirmDateLabelRefill : i18n.confirmDateLabelApt;
   }
 
-  document.getElementById('custSuccessTitle').textContent = isRefill ? i18n.successTitleRefill : i18n.successTitleApt;
-  document.getElementById('custSuccessSubtitle').textContent = isRefill ? i18n.successSubRefill : i18n.successSubApt;
+  document.getElementById('custSuccessTitle').textContent = isRefill ? i18n.successTitleRefill : (isAirDoc ? i18n.successTitleAirDoc : i18n.successTitleApt);
+  document.getElementById('custSuccessSubtitle').textContent = isRefill ? i18n.successSubRefill : (isAirDoc ? i18n.successSubAirDoc : i18n.successSubApt);
 
   document.getElementById('customerBookingFormCard').classList.add('hidden');
   document.getElementById('customerBookingSuccessCard').classList.remove('hidden');
@@ -14312,9 +14427,10 @@ function sendCustomerBookingWaToPharmacist() {
   const importUrl = `${baseUrl}?importBooking=${encodeURIComponent(b64)}`;
 
   const isRefill = (b.bookingType === 'refill_extension');
+  const isAirDoc = (b.bookingType === 'airdoc_screening');
   const typeDisplay = isRefill
     ? 'Chronic Med Refill & 1-Month Extension (续药顺延)'
-    : 'In-Person Consultation (到店面诊)';
+    : (isAirDoc ? 'AirDoc AI Retinal & Vascular Screening (Member Fee RM 39.90 / AirDoc 眼底筛查)' : 'In-Person Consultation (到店面诊)');
 
   const msg = `*PMG Pharmacy - New Customer Booking / Request Notification*\n\n` +
     `- *Ref No / 预约编号:* ${b.ref}\n` +
