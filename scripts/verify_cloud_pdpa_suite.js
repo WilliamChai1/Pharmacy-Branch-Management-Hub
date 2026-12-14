@@ -5434,37 +5434,47 @@ function createBrowserSandbox(fetchImpl) {
 
     const airPreset = sbPromo.win.AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN;
     assert(airPreset && airPreset.id === 'airdoc-retinal-screening-ks01', 'AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN must be exported');
-    assert.strictEqual(airPreset.defaultLanguage, 'bilingual', 'AirDoc preset must default to bilingual (ZH + BM)');
+    assert.strictEqual(airPreset.defaultLanguage, 'auto', 'AirDoc preset must default to auto (Smart Name-Based Mandarin/BM)');
     assert(airPreset.defaultBookingUrl.includes('patient/index.html?book=1&service=airdoc'), 'AirDoc booking URL must pre-target ?book=1&service=airdoc');
 
     sbPromo.win.switchPromoCampaign(airPreset.id);
     assert.strictEqual(sbPromo.win.promoActiveCampaign.id, 'airdoc-retinal-screening-ks01');
-    assert.strictEqual(sbPromo.win.promoComposerState.language, 'bilingual');
+    assert.strictEqual(sbPromo.win.promoComposerState.language, 'auto');
 
     const bmPoster = sbPromo.win.getPosterForLanguage('bm');
     const zhPoster = sbPromo.win.getPosterForLanguage('zh');
     assert(bmPoster.url.includes('airdoc-retinal-screening.jpg') && zhPoster.url.includes('airdoc-retinal-screening.jpg'), 'Both poster slots must resolve to airdoc-retinal-screening.jpg');
 
     const sampleCusts = [
-      { id: 'T1', name: 'TAN AH KOW', phone: '60128881111' },
-      { id: 'T2', name: 'SITI BINTI AHMAD', phone: '60138882222' },
-      { id: 'T3', name: 'WONG MEI LING', phone: '60148883333' }
+      { id: 'T1', name: 'TAN AH KOW', phone: '60128881111', expectedLang: 'zh' },
+      { id: 'T2', name: 'SITI BINTI AHMAD', phone: '60138882222', expectedLang: 'bm' },
+      { id: 'T3', name: 'WONG MEI LING', phone: '60148883333', expectedLang: 'zh' }
     ];
     for (const c of sampleCusts) {
+      assert.strictEqual(sbPromo.ctx.getCustomerEffectiveLanguage(c), c.expectedLang, `Auto-detect must map ${c.name} to ${c.expectedLang}`);
       const msgs = [
         sbPromo.win.generatePersonalizedMessage(c, { forceClassic: true }),
         sbPromo.win.generatePersonalizedMessage(c)
       ];
       for (const m of msgs) {
         assert(m.includes('patient/index.html?book=1&service=airdoc'), 'AirDoc WhatsApp message must include direct ?book=1&service=airdoc appointment link');
-        assert(/[\u4e00-\u9fa5]/.test(m) && /(Saringan|Farmasis William|Tekan pautan|Lihat maklumat)/i.test(m), 'AirDoc WhatsApp message must be bilingual Chinese + Bahasa Malaysia');
+        if (c.expectedLang === 'zh') {
+          assert(/[\u4e00-\u9fa5]/.test(m) && m.includes('并非医疗诊断'), 'Chinese customer AirDoc message must be Mandarin with wellness-screening disclaimer');
+        } else {
+          assert(/(Saringan|Farmasis William|Tekan pautan|Lihat maklumat)/i.test(m) && /bukan diagnosis perubatan/i.test(m), 'BM customer AirDoc message must be Bahasa Malaysia with wellness-screening disclaimer');
+        }
         // Malaysia Healthcare Law Guard: NO prices, NO discount/promo hype, NO MASA 1956 cure/diagnosis claims, NO Poisons Act drug names
         assert(!/RM\s*39|39\.90|RM\s*\d+/i.test(m), `AirDoc WhatsApp broadcast must NEVER show prices (MASA/MDA compliance): ${m}`);
         assert(!/\b(cure|treat|prevent blindness|diagnose|merawat|menyembuh|mencegah buta)\b|治疗|根治|确诊|优惠价|特价/i.test(m), `AirDoc WhatsApp broadcast must NOT contain cure/diagnosis/price-discount claims: ${m}`);
         assert(!/\b(amlodipine|metformin|atorvastatin|simvastatin|losartan|perindopril)\b/i.test(m), 'AirDoc WhatsApp broadcast must NEVER mention prescription drug names (Poisons Act / PDPA)');
-        assert(m.includes('并非医疗诊断') && /bukan diagnosis perubatan/i.test(m), 'AirDoc WhatsApp message must include bilingual wellness-screening-only disclaimer');
       }
     }
+    // Also verify explicit Bilingual mode still generates combined ZH+BM MY-law-compliant messages
+    sbPromo.win.handlePromoLangSwitch('bilingual');
+    const biMsg = sbPromo.win.generatePersonalizedMessage(sampleCusts[0]);
+    assert(/[\u4e00-\u9fa5]/.test(biMsg) && /(Saringan|Farmasis William)/i.test(biMsg), 'Explicit bilingual mode must produce combined ZH+BM message');
+    assert(biMsg.includes('并非医疗诊断') && /bukan diagnosis perubatan/i.test(biMsg), 'Explicit bilingual mode must include bilingual disclaimer');
+    sbPromo.win.handlePromoLangSwitch('auto');
 
     // 4. Verify multi-CSV merge & phone deduplication + PDPA stripping of medication/item names
     const htnBatch = [
@@ -5871,6 +5881,52 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(savedRoster.employeeName, 'Agnes Azliana Anak Johnny', 'Must accept roster teammate name');
     assert.strictEqual(savedRoster.employeePosition, 'Trainee Pharmacy Assistant', 'Matching roster teammate must auto-fill position');
     assert.strictEqual(empPosEl.value, 'Trainee Pharmacy Assistant', 'Position input DOM value must auto-fill in-place');
+  });
+
+  test('Promo Broadcast — Smart Name Auto-Detect (Mandarin vs BM) for AirDoc Imported Customers & Legacy Bilingual Migration (v95)', () => {
+    const promoSrc = fs.readFileSync(path.join(ROOT, 'promo', 'promo.js'), 'utf8');
+    const mirrorSrc = fs.readFileSync(path.join(ROOT, 'js', 'promo-broadcast.js'), 'utf8');
+    assert.strictEqual(promoSrc, mirrorSrc, 'promo/promo.js and js/promo-broadcast.js must remain identical');
+
+    // Simulate an existing browser that already had AirDoc saved in legacy bilingual mode
+    const sb = createBrowserSandbox();
+    sb.ctx.localStorage.setItem('pmg_promo_active_campaign_id', 'airdoc-retinal-screening-ks01');
+    sb.ctx.localStorage.setItem('pmg_promo_flexsure_gold_seeded_v1', '1');
+    sb.ctx.localStorage.setItem('pmg_promo_flexsure_gold_seeded_v2', '1');
+    sb.ctx.localStorage.setItem('pmg_promo_composer_state', JSON.stringify({
+      campaignId: 'airdoc-retinal-screening-ks01',
+      language: 'bilingual',
+      _updatedAt: '2026-12-14T10:00:00.000Z'
+    }));
+
+    vm.runInContext(promoSrc, sb.ctx);
+    sb.ctx.loadPromoCampaigns();
+    sb.ctx.loadPromoComposerState();
+
+    assert.strictEqual(sb.win.promoActiveCampaign.id, 'airdoc-retinal-screening-ks01');
+    assert.strictEqual(sb.win.promoComposerState.language, 'auto', 'Legacy AirDoc bilingual session must auto-migrate once to Smart Auto-Match');
+
+    const cases = [
+      ['Jong Ah Jun', 'zh'],
+      ['Lee King Ching', 'zh'],
+      ['Fam Li Foon', 'zh'],
+      ['Bong Siaw Hung', 'zh'],
+      ['Abitt Nunong', 'bm'],
+      ['Jacklyne Lacy anak Mintian', 'bm'],
+      ['Pmg Pharmacy Sdn Bhd (ajman Cc) - Trade', 'bm'],
+      ['Wan Iskandar', 'bm'],
+      ['Wan Mei Ling', 'zh']
+    ];
+    cases.forEach(([name, expected], idx) => {
+      const cust = { id: `V95_${idx}`, name, phone: `6019888000${idx}` };
+      assert.strictEqual(sb.ctx.detectCustomerLanguagePreference(name), expected, `detectCustomerLanguagePreference("${name}") expected ${expected}`);
+      assert.strictEqual(sb.ctx.getCustomerEffectiveLanguage(cust), expected, `getCustomerEffectiveLanguage("${name}") expected ${expected} in auto mode`);
+    });
+
+    // Even when manually switched to bilingual, classifier must still separate Chinese vs BM accurately (never miscounting all as BM)
+    sb.ctx.handlePromoLangSwitch('bilingual');
+    assert.strictEqual(sb.ctx.getCustomerClassifiedLanguage({ id: 'V95_2', name: 'Fam Li Foon', phone: '60168666306' }), 'zh');
+    assert.strictEqual(sb.ctx.getCustomerClassifiedLanguage({ id: 'V95_4', name: 'Abitt Nunong', phone: '60135598819' }), 'bm');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

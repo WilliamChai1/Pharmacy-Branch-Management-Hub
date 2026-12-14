@@ -76,7 +76,7 @@ const AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN = {
   defaultPrice: 0, // Intentionally 0: Malaysia healthcare advertising rules prohibit price display in public broadcasts (member fee disclosed transparently inside booking portal)
   isPreset: true,
   createdAt: '2026-12-13T00:00:00.000Z',
-  defaultLanguage: 'bilingual',
+  defaultLanguage: 'auto',
   defaultBookingUrl: AIRDOC_BOOKING_URL,
   defaultOfferDetails: '• 快速无痛，无需滴散瞳药水（约 5 分钟）| Cepat & tidak menyakitkan, tanpa ubat titis mata (~5 minit)\n• 清晰检视眼底与微血管健康趋势 | Memantau kesihatan retina & salur darah halus secara berkala\n• 由 William 执业药剂师一对一讲解报告与健康建议 | Penerangan laporan 1-ke-1 & nasihat kesihatan oleh Farmasis William',
   defaultOfferDetailsEn: '• Fast & painless retinal wellness scan (~5 minutes, no eye drops needed)\n• Non-invasive view of retinal & micro-vessel wellness indicators\n• Includes 1-on-1 report explanation & health guidance by Pharmacist William Chai',
@@ -326,36 +326,37 @@ _(Note: Wellness screening service only, not a medical diagnosis.)_`
 
 // ─── SURNAMES & MALAYSIAN NAME CLASSIFIER ─────────────────────────────────────
 const PROMO_CHINESE_SURNAMES = new Set([
-  'ang','au','aw','bai','ban','bao','bee','beh','biu','boey','bok','bong','boon','cha','chai','cham','chan','chang','chao',
-  'chau','chaw','chee','cheah','chen','cheng','cheo','cheok','cheong','chew','chia','chiang','chiao','chien','chieng','chiew',
-  'chin','ching','chiong','chiu','cho','choi','chok','chong','choo','chooi','choon','chou','chow','choy','chu','chua','chuah',
-  'chuan','chui','chun','chung','da','dai','dan','dang','ding','dong','doo','du','duan','eng','eow','er','fan','fang','fei',
-  'feng','fok','fong','foo','foon','fu','gan','goh','gong','guan','gui','guo','ha','han','hang','hau','he','hee','heng','heo',
-  'hew','hiew','hii','ho','hoh','hoke','hom','hon','hong','hoo','hoon','hor','how','hu','hua','huan','huang','hui','hung',
-  'hwa','hwan','hwang','jeong','jia','jiang','jiao','jin','jio','jiong','jong','jun','ka','kan','kang','kao','kau','ke','kee',
-  'keng','keo','kew','kha','khaw','khew','khiu','kho','khoo','khor','khou','khow','khu','kia','kian','kiang','kie','kien',
-  'kiew','kim','kin','king','kiong','kiu','ko','koa','koe','koff','koh','kok','kon','kong','koo','kooi','koon','kow','ku',
-  'kua','kuan','kuang','kueh','kui','kun','kung','kuo','kuok','kwan','kwee','kwek','kwo','kwok','kwon','la','lai','lam','lan',
-  'lang','lao','lau','law','le','lee','lei','leng','leo','leok','leong','leow','leung','lew','li','liao','liaw','lie','lien',
-  'liew','lim','lin','ling','lio','liong','liu','lo','loh','loi','lok','loke','long','loo','look','loon','low','lu','lua',
+  'ah','ang','au','aw','bai','ban','bao','bee','beh','biu','boey','bok','bong','boon','bui','cha','chai','cham','chan','chang','chao',
+  'chau','chaw','chea','chee','cheah','chen','cheng','cheo','cheok','cheong','chew','chi','chia','chiam','chiang','chiao','chien','chieng','chiew',
+  'chin','ching','chiong','chiu','cho','choi','chok','chong','choo','chooi','choon','choong','chou','chow','choy','chu','chua','chuah',
+  'chuan','chui','chun','chung','chuo','da','dai','dan','dang','ding','dong','doo','du','duan','eng','eow','er','fam','fan','fang','fei',
+  'feng','fok','fong','foo','foon','fu','fui','fung','gan','goh','gong','guan','gui','guo','ha','hai','han','hang','hau','he','hee','heng','heo',
+  'hew','hiew','hii','hin','ho','hoe','hoh','hoke','hom','hon','hong','hoo','hoon','hor','how','hu','hua','huan','huang','hui','hung',
+  'hwa','hwan','hwang','jee','jeong','jia','jiang','jiao','jin','jio','jiong','jong','jun','ka','kam','kan','kang','kao','kau','ke','kee',
+  'keng','keo','kew','kha','khaw','kheng','khew','khiu','kho','khoo','khor','khou','khow','khu','kia','kian','kiang','kie','kien',
+  'kiew','kii','kim','kin','king','kiong','kiu','ko','koa','koe','koff','koh','kok','kon','kong','koo','kooi','koon','kow','ku',
+  'kua','kuan','kuang','kueh','kuek','kui','kun','kung','kuo','kuok','kwan','kwee','kwek','kwo','kwok','kwon','kwong','la','lai','lam','lan',
+  'lang','lao','lau','law','le','leang','lee','lei','leng','leo','leok','leong','leow','leung','lew','li','lian','liao','liaw','lie','lien',
+  'liew','lii','lim','lin','ling','lio','liong','liu','lo','loh','loi','lok','loke','long','loo','looi','look','loon','low','lu','lua',
   'lui','luk','lum','lun','lung','luo','ma','mai','mak','man','mang','mao','mau','meh','mei','meng','mi','miao','miew','min',
-  'ming','mo','moey','mok','mou','mu','mui','na','nan','neo','neoh','ng','ngai','ngan','ngi','ngiam','ngiew','ngoh','ngu',
-  'ngui','ni','nie','ning','niu','nong','ong','ooi','ou','pa','pai','pak','pan','pang','pao','pe','pee','peh','pei','pek',
-  'peng','peo','peow','pha','phan','phang','phi','phoon','phua','phuah','pi','pian','piau','pie','pien','pin','ping','piong',
+  'ming','mo','moey','moi','mok','mou','mu','mui','na','nan','neo','neoh','ng','ngai','ngan','ngi','ngiam','ngieng','ngiew','ngoh','ngu',
+  'ngui','ni','nie','nii','ning','niu','nong','nyuk','ong','ooi','ou','pa','pai','pak','pan','pang','pao','pau','pe','pee','peh','pei','pek',
+  'peng','peo','peow','pha','phan','phang','phi','phoon','phua','phuah','phui','pi','pian','piau','pie','pien','pin','ping','piong',
   'po','poh','pok','pong','poo','poon','pua','puah','pui','pun','pung','qi','qian','qiao','qin','qing','qiu','qu','quan',
   'que','ra','ran','ren','rong','rou','ru','ruan','sa','sai','sam','san','sang','sau','saw','se','see','seh','sek','seng',
-  'seo','seok','seong','seow','she','shek','shek','shen','sheng','shi','shih','shim','shin','shing','shiu','sho','shong','shoo',
-  'shou','shu','shue','shum','shun','si','sia','siah','siam','sian','siao','siat','siau','sie','siew','sik','sim','sin','sing',
-  'sio','siong','siow','sit','siu','so','soh','som','son','song','soo','sooi','soon','sou','su','sua','suan','sue','sui',
-  'sum','sun','sung','sze','ta','tai','tam','tan','tang','tao','tay','te','tee','teh','tek','teng','teo','teoh','teow','thae',
-  'tham','thang','thau','then','theng','thian','thien','thim','thio','thock','thong','thoo','thow','ti','tia','tian','tiang',
-  'tiao','tie','tiew','tin','ting','tiong','tiu','tiun','tjho','tjoa','tjen','tjia','tjoeng','to','toh','tok','tong','too',
-  'toon','tou','towe','tow','tsai','tsan','tsang','tsao','tse','tso','tsong','tsui','tu','tuan','tung','tuo','tye','ung','un',
-  'voon','wah','wai','wan','wang','wee','wen','weng','wo','woh','won','wong','woo','woon','wu','wun','wung','xi','xia','xian',
+  'seo','seok','seong','seow','she','shek','shen','sheng','shi','shih','shim','shin','shing','shiu','sho','shong','shoo',
+  'shou','shu','shue','shuk','shum','shun','si','sia','siah','siam','sian','siao','siat','siau','siaw','sie','sien','siew','sii','sik','sim','sin','sing',
+  'sio','siong','siow','sit','siu','so','soh','som','son','song','soo','sooi','sook','soon','sou','su','sua','suan','sue','sui',
+  'sum','sun','sung','swee','sze','ta','tai','tam','tan','tang','tao','tay','te','tee','teh','teik','tek','teng','teo','teoh','teow','thae',
+  'tham','thang','thau','thee','then','theng','thian','thien','thim','thio','thock','thong','thoo','thow','thye','ti','tia','tian','tiang',
+  'tiao','tie','tiew','tii','tin','ting','tiong','tiu','tiun','tjho','tjoa','tjen','tjia','tjoeng','to','toh','tok','tong','too',
+  'toon','tou','towe','tow','tsai','tsan','tsang','tsao','tse','tsen','tso','tsong','tsui','tu','tuan','tung','tuo','tye','ung','un',
+  'voon','vui','vun','wah','wai','wan','wang','wee','wen','weng','wo','woh','won','wong','woo','woon','wu','wui','wun','wung','xi','xia','xian',
   'xiang','xiao','xie','xin','xing','xiong','xu','xuan','xue','xun','yan','yang','yao','yap','yau','ye','yeap','yee','yeh',
-  'yen','yeo','yeoh','yeok','yeon','yeong','yeow','yew','yi','yin','ying','yip','yiu','yong','yoo','yoon','you','young','yu',
-  'yuan','yue','yuen','yun','yung'
+  'yen','yeo','yeoh','yeok','yeon','yeong','yeow','yew','yi','yik','yin','ying','yip','yiu','yok','yoke','yong','yoo','yoon','you','young','yu',
+  'yuan','yue','yuen','yuk','yun','yung','zhen','zhi','zhou','zhu','zhuang','zou'
 ]);
+const PROMO_AMBIGUOUS_SINGLE_TOKENS = new Set(['wan', 'man', 'dan', 'sam', 'san', 'son', 'sun', 'young', 'king', 'long', 'see', 'un', 'da', 'la', 'ma', 'na', 'pa', 'ra', 'sa', 'ta', 'er', 'ha', 'he', 'ka', 'ke', 'ko', 'ku', 'pe', 'pi', 'po', 'se', 'si', 'so', 'su', 'te', 'ti', 'to', 'tu']);
 
 function detectCustomerLanguagePreference(customerName) {
   if (!customerName) return 'bm';
@@ -365,15 +366,32 @@ function detectCustomerLanguagePreference(customerName) {
   const bmIndicators = [
     ' bin ', ' binti ', ' bte ', ' bt ', ' b ',
     ' anak ', ' a k ', ' ak ', ' a p ', ' ap ', ' a l ', ' al ',
-    ' abang ', ' abg ', ' dayang ', ' dyg ', ' awang ', ' awg ', ' radin ', ' syed ', ' sharifah ',
-    ' mohd ', ' muhammad ', ' muhamad ', ' mohamad ', ' abdullah ', ' abdul ', ' hassan ', ' ahmad ',
-    ' nor ', ' nur ', ' siti ', ' fatimah ', ' aishah ', ' zainal ', ' zulkifli ', ' hasbi ', ' rabian '
+    ' abang ', ' abg ', ' dayang ', ' dyg ', ' awang ', ' awg ', ' pengiran ', ' pg ',
+    ' radin ', ' syed ', ' sharifah ', ' tengku ', ' megat ', ' hj ', ' haji ', ' hajah ', ' ustaz ',
+    ' mohd ', ' mohammad ', ' mohammed ', ' muhammad ', ' muhamad ', ' mohamad ', ' mhd ', ' md ',
+    ' abdullah ', ' abdul ', ' hassan ', ' ahmad ', ' ismail ', ' ibrahim ', ' yusof ', ' yusuf ',
+    ' rahman ', ' rahim ', ' karim ', ' hakim ', ' rashid ', ' razak ', ' aziz ', ' azman ', ' azmi ', ' azhar ',
+    ' hamid ', ' hamzah ', ' harun ', ' hashim ', ' hussein ', ' hussin ', ' idris ', ' jamal ', ' jamil ',
+    ' kamal ', ' kamarul ', ' khairul ', ' latif ', ' majid ', ' mansor ', ' mazlan ', ' mustafa ',
+    ' nasir ', ' nazri ', ' nizam ', ' omar ', ' osman ', ' othman ', ' ramli ', ' ridzuan ', ' rosli ', ' roslan ',
+    ' saad ', ' sabri ', ' said ', ' salleh ', ' shafie ', ' shah ', ' shamsul ', ' sulaiman ', ' taib ',
+    ' wahab ', ' yahya ', ' yaakob ', ' zakaria ',
+    ' nor ', ' nur ', ' siti ', ' fatimah ', ' aishah ', ' aminah ', ' farah ', ' halimah ', ' hanisah ', ' hasnah ',
+    ' mariam ', ' nadia ', ' nabilah ', ' najwa ', ' rohana ', ' rohayu ', ' roslina ', ' salmah ', ' sarah ',
+    ' shahira ', ' syahirah ', ' syafiq ', ' syafiqah ', ' zaiton ', ' zaleha ', ' zurina ',
+    ' zainal ', ' zulkifli ', ' hasbi ', ' rabian ',
+    ' sdn ', ' bhd ', ' clinic ', ' klinik ', ' pharmacy ', ' farmasi ', ' enterprise ', ' trading ', ' hospital ', ' poliklinik '
   ];
   if (bmIndicators.some(w => norm.includes(w))) return 'bm';
 
   const words = norm.trim().split(/\s+/).filter(Boolean);
-  const hasChinese = words.some(w => PROMO_CHINESE_SURNAMES.has(w));
-  return hasChinese ? 'zh' : 'bm';
+  const matchedChineseWords = words.filter(w => PROMO_CHINESE_SURNAMES.has(w));
+  if (matchedChineseWords.length === 0) return 'bm';
+  // Guard ambiguous tokens (e.g. Sarawak Malay noble prefix "Wan" or Western word "Young") when it is the ONLY match
+  if (matchedChineseWords.length === 1 && PROMO_AMBIGUOUS_SINGLE_TOKENS.has(matchedChineseWords[0])) {
+    return 'bm';
+  }
+  return 'zh';
 }
 
 // ─── PROMO PHRASE TRANSLATOR ENGINE ───────────────────────────────────────────
@@ -582,6 +600,7 @@ const STORAGE_PROMO_OPTOUTS      = 'pmg_promo_optout_phones_v1';
 const STORAGE_PROMO_SEND_LOG     = 'pmg_promo_send_log_v1';
 const STORAGE_PROMO_ANTIBAN      = 'pmg_promo_antiban_config_v1';
 const STORAGE_PROMO_PRESET_CUSTOMERS = 'pmg_promo_preset_customers_v1';
+const STORAGE_AIRDOC_AUTO_LANG_V1 = 'pmg_promo_airdoc_auto_lang_v1';
 
 let promoCampaigns = [];
 let promoActiveCampaign = null;
@@ -915,6 +934,18 @@ function loadPromoComposerState() {
   if (!promoComposerState.pharmacistName) promoComposerState.pharmacistName = 'William';
   if (!promoComposerState.branchName) promoComposerState.branchName = 'Kota Sentosa';
   if (!promoComposerState.language) promoComposerState.language = 'auto';
+  try {
+    const isAirDocActive = (promoComposerState.campaignId === AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN.id) ||
+      (promoActiveCampaign && promoActiveCampaign.id === AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN.id);
+    if (localStorage.getItem(STORAGE_AIRDOC_AUTO_LANG_V1) !== '1') {
+      if (isAirDocActive && promoComposerState.language === 'bilingual') {
+        promoComposerState.language = 'auto';
+        promoComposerState._updatedAt = new Date().toISOString();
+        localStorage.setItem(STORAGE_PROMO_COMPOSER, JSON.stringify(promoComposerState));
+      }
+      localStorage.setItem(STORAGE_AIRDOC_AUTO_LANG_V1, '1');
+    }
+  } catch (_) {}
   if (!promoComposerState.templates) {
     promoComposerState.templates = { bm: '', zh: '', bilingual: '', en: '', custom: '' };
   }
@@ -1214,6 +1245,12 @@ function getCustomerEffectiveLanguage(cust) {
   return mode;
 }
 
+function getCustomerClassifiedLanguage(cust) {
+  const eff = getCustomerEffectiveLanguage(cust);
+  if (eff === 'zh' || eff === 'bm') return eff;
+  return detectCustomerLanguagePreference(cust && cust.name);
+}
+
 function getActivePromoTemplateText(targetLang) {
   const lang = targetLang || promoComposerState.language || 'auto';
   const campCustomTemplates = (promoActiveCampaign && promoActiveCampaign.customTemplates && typeof promoActiveCampaign.customTemplates === 'object')
@@ -1222,7 +1259,10 @@ function getActivePromoTemplateText(targetLang) {
   if (lang === 'custom') {
     return (promoComposerState.templates && promoComposerState.templates.custom) || promoComposerState.customText || (campCustomTemplates && campCustomTemplates.bilingual) || PROMO_DEFAULT_TEMPLATES.bm;
   }
-  const effectiveLang = (lang === 'auto') ? (promoActiveCampaign && promoActiveCampaign.defaultLanguage ? promoActiveCampaign.defaultLanguage : 'bm') : lang;
+  const fallbackLang = (promoActiveCampaign && promoActiveCampaign.defaultLanguage && promoActiveCampaign.defaultLanguage !== 'auto')
+    ? promoActiveCampaign.defaultLanguage
+    : 'bm';
+  const effectiveLang = (lang === 'auto') ? fallbackLang : lang;
   if (promoComposerState.templates && promoComposerState.templates[effectiveLang] && promoComposerState.templates[effectiveLang].trim()) {
     return promoComposerState.templates[effectiveLang];
   }
@@ -1816,11 +1856,10 @@ function generatePersonalizedMessage(customer, options = {}) {
       template = defaultTemplateForLang;
     }
   } else {
-    const mode = promoComposerState.language;
-    if (promoComposerState.templates && promoComposerState.templates[mode] && promoComposerState.templates[mode].trim()) {
-      template = promoComposerState.templates[mode];
+    if (savedTemplateForLang) {
+      template = promoComposerState.templates[langKey];
     } else {
-      template = (campCustomTemplates && campCustomTemplates[mode]) || PROMO_DEFAULT_TEMPLATES[mode] || PROMO_DEFAULT_TEMPLATES.bm;
+      template = (campCustomTemplates && campCustomTemplates[langKey]) || PROMO_DEFAULT_TEMPLATES[langKey] || PROMO_DEFAULT_TEMPLATES.bm;
     }
   }
 
@@ -1975,7 +2014,7 @@ function updatePromoLangFilterDropdownCounts(customers) {
   let zhCount = 0;
   let bmCount = 0;
   customers.forEach(c => {
-    if (getCustomerEffectiveLanguage(c) === 'zh') zhCount++;
+    if (getCustomerClassifiedLanguage(c) === 'zh') zhCount++;
     else bmCount++;
   });
   const optAll = select.querySelector('option[value="all"]');
@@ -1995,8 +2034,8 @@ function updateSendNextButton(customers, campaignId) {
   const pool = langFilter === 'all'
     ? customers
     : customers.filter(c => {
-        const eff = getCustomerEffectiveLanguage(c);
-        return langFilter === 'zh' ? eff === 'zh' : eff !== 'zh';
+        const cls = getCustomerClassifiedLanguage(c);
+        return langFilter === 'zh' ? cls === 'zh' : cls !== 'zh';
       });
 
   const nextUnsent = pool.find(c => {
@@ -2007,7 +2046,9 @@ function updateSendNextButton(customers, campaignId) {
 
   if (nextUnsent) {
     const effLang = getCustomerEffectiveLanguage(nextUnsent);
-    const langFlag = effLang === 'zh' ? '🇨🇳 华语' : '🇲🇾 BM';
+    const langFlag = effLang === 'zh'
+      ? '🇨🇳 华语'
+      : (effLang === 'bilingual' ? '🌐 双语' : (effLang === 'en' ? '🇬🇧 EN' : '🇲🇾 BM'));
     const remSec = getRemainingCooldownSeconds();
     btn.disabled = false;
     btn.classList.remove('opacity-50', 'cursor-not-allowed');
@@ -2448,9 +2489,9 @@ function filterPromoCustomers() {
 
     // 4. Preferred Language filter
     if (langFilter !== 'all') {
-      const effLang = getCustomerEffectiveLanguage(c);
-      if (langFilter === 'zh' && effLang !== 'zh') return false;
-      if (langFilter === 'bm' && effLang === 'zh') return false;
+      const clsLang = getCustomerClassifiedLanguage(c);
+      if (langFilter === 'zh' && clsLang !== 'zh') return false;
+      if (langFilter === 'bm' && clsLang === 'zh') return false;
     }
 
     return true;
@@ -2526,9 +2567,18 @@ function renderPromoCustomerTable() {
 
     // Language badge with 1-click toggle
     const effLang = getCustomerEffectiveLanguage(c);
-    const langBadge = effLang === 'zh'
-      ? `<button type="button" onclick="toggleCustomerLangPref('${safeId}')" title="Click to switch between BM and 华语 (also switches poster)" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 transition inline-flex items-center gap-1 cursor-pointer"><span>🇨🇳 华语</span> <i class="fa-solid fa-arrow-right-arrow-left text-[8px] opacity-60"></i></button>`
-      : `<button type="button" onclick="toggleCustomerLangPref('${safeId}')" title="Click to switch between BM and 华语 (also switches poster)" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition inline-flex items-center gap-1 cursor-pointer"><span>🇲🇾 BM</span> <i class="fa-solid fa-arrow-right-arrow-left text-[8px] opacity-60"></i></button>`;
+    const detectedLang = detectCustomerLanguagePreference(c.name);
+    let langBadge = '';
+    if (effLang === 'zh') {
+      langBadge = `<button type="button" onclick="toggleCustomerLangPref('${safeId}')" title="Click to switch between BM and 华语 (also switches poster)" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 transition inline-flex items-center gap-1 cursor-pointer"><span>🇨🇳 华语</span> <i class="fa-solid fa-arrow-right-arrow-left text-[8px] opacity-60"></i></button>`;
+    } else if (effLang === 'bilingual') {
+      const hint = detectedLang === 'zh' ? '🇨🇳 华语' : '🇲🇾 BM';
+      langBadge = `<button type="button" onclick="toggleCustomerLangPref('${safeId}')" title="Bilingual mode active (name detected: ${hint}). Click to lock this customer to 华语 or BM" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100 transition inline-flex items-center gap-1 cursor-pointer"><span>🌐 双语</span> <i class="fa-solid fa-arrow-right-arrow-left text-[8px] opacity-60"></i></button>`;
+    } else if (effLang === 'en') {
+      langBadge = `<button type="button" onclick="toggleCustomerLangPref('${safeId}')" title="English mode active. Click to switch between 华语 and BM" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition inline-flex items-center gap-1 cursor-pointer"><span>🇬🇧 EN</span> <i class="fa-solid fa-arrow-right-arrow-left text-[8px] opacity-60"></i></button>`;
+    } else {
+      langBadge = `<button type="button" onclick="toggleCustomerLangPref('${safeId}')" title="Click to switch between BM and 华语 (also switches poster)" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition inline-flex items-center gap-1 cursor-pointer"><span>🇲🇾 BM</span> <i class="fa-solid fa-arrow-right-arrow-left text-[8px] opacity-60"></i></button>`;
+    }
 
     let statusBadge = '';
     if (isOptOut) {
@@ -2665,7 +2715,9 @@ function toggleCustomerLangPref(customerId) {
   if (!cust) return;
 
   const current = getCustomerEffectiveLanguage(cust);
-  const nextLang = current === 'zh' ? 'bm' : 'zh';
+  const nextLang = (current === 'zh' || current === 'bm')
+    ? (current === 'zh' ? 'bm' : 'zh')
+    : getCustomerClassifiedLanguage(cust);
   promoPreviewCustomerId = customerId;
   setCustomerLanguageOverride(campaignId, customerId, nextLang);
   showPromoToast(`Language & Poster for ${formatTitleCase(cust.name)} set to ${nextLang === 'zh' ? '🇨🇳 华语' : '🇲🇾 Bahasa Malaysia / EN'}`);
@@ -3510,6 +3562,13 @@ function mergePromoCloudData(cloudData) {
         posterFileNameZh: preservedPosterNameZh
       };
       upgradeLegacyCompactPromoFormatting(promoComposerState);
+      if (
+        (promoComposerState.campaignId === AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN.id || activeCampId === AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN.id) &&
+        promoComposerState.language === 'bilingual' &&
+        (!cloudTs || cloudTs < '2026-12-15T00:00:00.000Z')
+      ) {
+        promoComposerState.language = 'auto';
+      }
       changed = true;
     }
   }
