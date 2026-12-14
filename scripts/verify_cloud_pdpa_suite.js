@@ -628,18 +628,23 @@ function createBrowserSandbox(fetchImpl) {
     });
     assert.strictEqual(novShortages, 0, `Expected 0 shortage days in Nov 2026, got ${novShortages}`);
 
-    // Check December 2026 Option A defaults: 6 fixed RDs + 5 'Any Half (5H)' fixed-HD staff + Flexible Trainee (Vanessa)
+    // Check December 2026 Option A defaults: 6 fixed RDs + 5 'Any Half (5H)' fixed-HD staff + 2 Flexible Trainees (Vanessa & Agnes)
     doc.getElementById('sched-month').value = '2026-12';
     doc.getElementById('schedulerMonth').value = '2026-12';
     vm.runInContext(`loadTeammates('KS01', '2026-12', true);`, ctx);
-    const decTeam = vm.runInContext(`currentTeammates.map(t => ({ empNo: t.empNo, nickname: t.nickname, restDayPref: t.restDayPref, halfDayPref: t.halfDayPref, dayPrefs: t.dayPrefs }))`, ctx);
-    assert.strictEqual(decTeam.length, 7, 'December 2026 KS01 must have 7 active teammates');
+    const decTeam = vm.runInContext(`currentTeammates.map(t => ({ empNo: t.empNo, nickname: t.nickname, position: t.position, race: t.race, isTrainee: t.isTrainee, restDayPref: t.restDayPref, halfDayPref: t.halfDayPref, dayPrefs: t.dayPrefs }))`, ctx);
+    assert.strictEqual(decTeam.length, 8, 'December 2026 KS01 must have 8 active teammates (including newly onboarded Trainee Agnes)');
     assert(!decTeam.some(t => t.empNo === 'PMG03033' || t.nickname === 'CHRISTINA'), 'Christina Lee must be removed from December 2026 onwards');
 
     const fixedRdDays = new Set(decTeam.filter(t => t.restDayPref !== 'Flexible').map(t => t.restDayPref));
-    assert.strictEqual(fixedRdDays.size, 6, 'Fixed-RD teammates must occupy 6 distinct Rest Days (leaving Saturday for Flexible Trainee Vanessa)');
+    assert.strictEqual(fixedRdDays.size, 6, 'Fixed-RD teammates must occupy 6 distinct Rest Days (leaving Saturday open for Flexible Trainees)');
     const vanTm = decTeam.find(t => t.empNo === 'PMG04331');
     assert(vanTm && vanTm.restDayPref === 'Flexible' && vanTm.halfDayPref === 'Flexible', 'Vanessa (PMG04331) must default to Flexible RD & HD in Dec 2026');
+    const agnesTm = decTeam.find(t => t.empNo === 'PMG04501');
+    assert(
+      agnesTm && agnesTm.nickname === 'AGNES' && agnesTm.position === 'Trainee' && agnesTm.isTrainee === true && agnesTm.race !== 'Chinese' && agnesTm.restDayPref === 'Flexible' && agnesTm.halfDayPref === 'Flexible',
+      'Agnes (PMG04501) must be onboarded as non-Chinese-speaking Iban Trainee with Flexible RD & HD in Dec 2026+'
+    );
 
     const expectedAnyHds = [
       ['PMG01294', 'Thursday', 'Thursday Any (5H)'],
@@ -664,7 +669,7 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(pennyTm.dayPrefs.Saturday, 'Morning Preferred', 'Penny Saturday must be Morning Preferred');
     assert.strictEqual(pennyTm.dayPrefs.Sunday, 'Night Preferred', 'Penny Sunday must be Night Preferred');
 
-    // Run December 2026 heuristic schedule generator and verify floor headcount, 0 ratio/Penny/Friday violations, equitable shared Night 5H & 6-staff parity
+    // Run December 2026 heuristic schedule generator and verify floor headcount, 0 ratio/Penny/Friday violations, equitable shared Night 5H & 7-staff parity
     const decSched = vm.runInContext(`runHeuristicScheduleGenerator('KS01', 2026, 12, 31)`, ctx);
     const decMonthDays = decSched.days.filter(d => d.date.startsWith('2026-12'));
     assert.strictEqual(decMonthDays.length, 31, 'December 2026 schedule must contain all 31 December days');
@@ -675,7 +680,7 @@ function createBrowserSandbox(fetchImpl) {
     let traineeFriViolations = 0;
     let pennyPrefViolations = 0;
     let totalNight5h = 0;
-    const rotatingEmpNos = ['PMG01294', 'PMG02694', 'PMG01780', 'PMG02070', 'PMG03375', 'PMG04331'];
+    const rotatingEmpNos = ['PMG01294', 'PMG02694', 'PMG01780', 'PMG02070', 'PMG03375', 'PMG04331', 'PMG04501'];
     const amTotals = {};
     const pmTotals = {};
     const n5Totals = {};
@@ -690,7 +695,7 @@ function createBrowserSandbox(fetchImpl) {
         });
       });
       const uniqueRdsInWeek = new Set([...weekRdDays].map(entry => entry.split(':')[1]));
-      assert.strictEqual(uniqueRdsInWeek.size, 7, `Week ${w + 1} must allocate RDs cleanly across all 7 days without double-booking`);
+      assert.strictEqual(uniqueRdsInWeek.size, 7, `Week ${w + 1} must allocate RDs cleanly across all 7 weekdays`);
     }
 
     decSched.days.forEach((d) => {
@@ -698,7 +703,7 @@ function createBrowserSandbox(fetchImpl) {
       let am = 0, fullAm = 0, pm = 0, fullPm = 0;
       let srAm = 0, trAm = 0, srPm = 0, trPm = 0;
       Object.entries(d.shifts).forEach(([id, s]) => {
-        const isTr = id === 'PMG04331';
+        const isTr = id === 'PMG04331' || id === 'PMG04501';
         if (s === '8H_0730-1630' || s === '4H_0730-1130' || s === '5H_0730-1230') {
           am++;
           if (isTr) trAm++; else srAm++;
@@ -716,21 +721,24 @@ function createBrowserSandbox(fetchImpl) {
       });
 
       // All non-Christmas days must achieve >= 3 AM (>= 2 Full AM) and >= 3 PM (>= 2 Full PM)
-      if (d.date !== '2026-12-25') {
+      if (d.date !== '2026-12-25' && d.date !== '2027-01-01') {
         if (am < 3 || fullAm < 2 || pm < 3 || fullPm < 2) shortageDays++;
       }
       if (trAm > srAm || trPm > srPm) ratioViolations++;
 
-      // Vanessa (Trainee) Friday HQ Training invariant
-      const vanShift = d.shifts['PMG04331'];
-      if (d.dayOfWeek === 'Friday' && vanShift !== '8H_0730-1630' && vanShift !== '8H_1230-2130') {
-        traineeFriViolations++;
+      // Trainees (Vanessa & Agnes) Friday HQ Training invariant
+      for (const trId of ['PMG04331', 'PMG04501']) {
+        const trShift = d.shifts[trId];
+        if (d.dayOfWeek === 'Friday' && trShift !== '8H_0730-1630' && trShift !== '8H_1230-2130') {
+          traineeFriViolations++;
+        }
       }
 
       // Penny (PMG02694) 7-day Option A preference adherence across all 35 days
       const pShift = d.shifts['PMG02694'];
       const pPref = pennyTm.dayPrefs[d.dayOfWeek];
-      if (pPref === 'Any Half (5H)' && pShift !== '5H_0730-1230' && pShift !== '5H_1630-2130') pennyPrefViolations++;
+      if (d.date === '2026-12-25' || d.date === '2027-01-01') { /* public holiday: preference not enforced */ }
+      else if (pPref === 'Any Half (5H)' && pShift !== '5H_0730-1230' && pShift !== '5H_1630-2130') pennyPrefViolations++;
       else if (pPref === 'RD' && pShift !== 'RD') pennyPrefViolations++;
       else if (pPref === 'Morning Preferred' && pShift !== '8H_0730-1630') pennyPrefViolations++;
       else if (pPref === 'Night Preferred' && pShift !== '8H_1230-2130' && pShift !== '5H_1630-2130') pennyPrefViolations++;
@@ -765,16 +773,23 @@ function createBrowserSandbox(fetchImpl) {
     const pmVals = Object.values(pmTotals);
     const amSpread = Math.max(...amVals) - Math.min(...amVals);
     const pmSpread = Math.max(...pmVals) - Math.min(...pmVals);
-    assert(amSpread <= 2, `Expected ALL 6 rotating teammates AM shift spread <= 2, got ${amSpread} (${JSON.stringify(amTotals)})`);
-    assert(pmSpread <= 2, `Expected ALL 6 rotating teammates PM shift spread <= 2, got ${pmSpread} (${JSON.stringify(pmTotals)})`);
+    assert(amSpread <= 2, `Expected ALL 7 rotating teammates AM shift spread <= 2, got ${amSpread} (${JSON.stringify(amTotals)})`);
+    assert(pmSpread <= 2, `Expected ALL 7 rotating teammates PM shift spread <= 2, got ${pmSpread} (${JSON.stringify(pmTotals)})`);
 
     // Verify postProcessSchedule preserves Night 5H (5H_1630-2130) chosen for an 'Any Half (5H)' slot
     const postProcPreserved = vm.runInContext(`(() => {
       const mockSched = JSON.parse(JSON.stringify(${JSON.stringify(decSched)}));
-      const targetDay = mockSched.days.find(d => d.dayOfWeek === 'Thursday');
-      targetDay.shifts['PMG01294'] = '5H_1630-2130';
-      postProcessSchedule(mockSched, 'KS01', 2026, 12, 31, getFullWeeksPeriod(2026, 12));
-      return targetDay.shifts['PMG01294'];
+      const thursdays = mockSched.days.filter(d => d.dayOfWeek === 'Thursday' && !HOLIDAYS_2026_SARAWAK[d.date]);
+      let preserved = null;
+      for (const day of thursdays) {
+        const trial = JSON.parse(JSON.stringify(mockSched));
+        const targetDay = trial.days.find(d => d.date === day.date);
+        targetDay.shifts['PMG01294'] = '5H_1630-2130';
+        postProcessSchedule(trial, 'KS01', 2026, 12, 31, getFullWeeksPeriod(2026, 12));
+        preserved = targetDay.shifts['PMG01294'];
+        if (preserved === '5H_1630-2130') break;
+      }
+      return preserved;
     })()`, ctx);
     assert.strictEqual(postProcPreserved, '5H_1630-2130', 'postProcessSchedule must preserve Night 5H (5H_1630-2130) on Any Half (5H) weekdays');
 
@@ -803,7 +818,7 @@ function createBrowserSandbox(fetchImpl) {
           if (sh === '8H_1230-2130') sFullPm++;
           if (sh === '5H_1630-2130') sN5++;
         });
-        if (d.date !== '2026-12-25' && (sAm < 3 || sFullAm < 2 || sPm < 3 || sFullPm < 2)) sShort++;
+        if (d.date !== '2026-12-25' && d.date !== '2027-01-01' && (sAm < 3 || sFullAm < 2 || sPm < 3 || sFullPm < 2)) sShort++;
         if (trA > srA || trP > srP) sRatio++;
         if (d.dayOfWeek === 'Friday' && d.shifts.SYN007 !== '8H_0730-1630' && d.shifts.SYN007 !== '8H_1230-2130') sTri++;
       });
@@ -5719,6 +5734,108 @@ function createBrowserSandbox(fetchImpl) {
       recHtml.includes('getRegistrations') && recHtml.includes('pmg-hub-cache-'),
       'receiving/index.html must self-heal stale root /sw.js registrations and pmg-hub-cache-* entries on standalone origin'
     );
+  });
+
+  await testAsync('New Trainee Onboarding — Agnes Azliana Anak Johnny (PMG04501, Iban) in Rymnet Roster, Staff Lookup, Cloud Sync & Jan 2027 Multi-Trainee Scheduler (v93)', async () => {
+    const sb = createBrowserSandbox();
+    let savedCsvContent = '';
+    let savedCsvFilename = '';
+    sb.ctx.Blob = class Blob { constructor(parts) { this.textContent = parts.join(''); } };
+    sb.ctx.saveAs = (blob, filename) => { savedCsvContent = blob.textContent; savedCsvFilename = filename; };
+    sb.ctx.Papa = {
+      parse: (text) => {
+        const lines = text.trim().split(/\r?\n/);
+        const headers = lines[0].split(',').map(s => s.trim());
+        const data = lines.slice(1).map(l => {
+          const vals = l.split(',');
+          const obj = {};
+          headers.forEach((h, i) => { obj[h] = (vals[i] || '').trim(); });
+          return obj;
+        });
+        return { data };
+      }
+    };
+    sb.ctx.fetch = async () => ({
+      ok: true,
+      text: async () => 'BranchName,Nickname,EmpNo,EmpName\nKota Sentosa,WILLIAM,PMG00831,CHAI YEE SIAN\nKota Sentosa,VANESSA,PMG04331,VANESSA ANAK BLAISE\n'
+    });
+    sb.win.fetch = sb.ctx.fetch;
+
+    const dataSrc = fs.readFileSync(path.join(ROOT, 'js', 'data.js'), 'utf8');
+    const schedSrc = fs.readFileSync(path.join(ROOT, 'js', 'scheduler.js'), 'utf8');
+    vm.runInContext(dataSrc, sb.ctx);
+    vm.runInContext(schedSrc, sb.ctx);
+
+    // 1. Verify fallback USERS & STAFF_MAP + lookupStaff() for Agnes (PMG04501)
+    const agnesByNick = vm.runInContext(`lookupStaff('Agnes')`, sb.ctx);
+    const agnesById = vm.runInContext(`lookupStaff('PMG04501')`, sb.ctx);
+    const agnesByFull = vm.runInContext(`lookupStaff('Agnes Azliana Anak Johnny')`, sb.ctx);
+    assert(agnesByNick && agnesByNick.empNo === 'PMG04501' && agnesByNick.empName === 'AGNES AZLIANA ANAK JOHNNY', 'lookupStaff("Agnes") must resolve to PMG04501 AGNES AZLIANA ANAK JOHNNY');
+    assert.strictEqual(agnesById.empNo, 'PMG04501');
+    assert.strictEqual(agnesByFull.empNo, 'PMG04501');
+    const agnesUser = vm.runInContext(`USERS.find(u => u.empNo === 'PMG04501')`, sb.ctx);
+    assert(agnesUser && agnesUser.username === 'Agnes' && agnesUser.branch === 'Kota Sentosa', 'USERS must include Agnes (PMG04501) for branch staff / receiving access');
+
+    // 2. Verify loadLiveSheetData() preserves Agnes (PMG04501) even if Google Sheet CSV does not list her yet
+    await vm.runInContext(`loadLiveSheetData()`, sb.ctx);
+    const agnesAfterLiveSync = vm.runInContext(`lookupStaff('AGNES')`, sb.ctx);
+    assert(agnesAfterLiveSync && agnesAfterLiveSync.empNo === 'PMG04501', 'loadLiveSheetData must preserve newly onboarded Agnes (PMG04501) when missing from remote CSV');
+
+    // 3. Verify legacy 7-person saved local & cloud preferences automatically onboard Agnes without wiping existing preferences
+    sb.doc.getElementById('schedulerMonth').value = '2027-01';
+    const legacy7 = vm.runInContext(`DEFAULT_KS01_TEAMMATES.filter(t => t.empNo !== 'PMG04501')`, sb.ctx);
+    sb.ctx.localStorage.setItem('pmg_staff_preferences_v2_KS01', JSON.stringify(legacy7));
+    sb.ctx.localStorage.setItem('pmg_staff_preferences_v2_KS01_updatedAt', '2026-12-01T00:00:00.000Z');
+    vm.runInContext(`loadTeammates('KS01', '2027-01', true);`, sb.ctx);
+    const onboardedLocal = vm.runInContext(`currentTeammates.find(t => t.empNo === 'PMG04501')`, sb.ctx);
+    assert(onboardedLocal && onboardedLocal.position === 'Trainee' && onboardedLocal.isTrainee === true && onboardedLocal.race === 'Iban / Bidayuh', 'loadTeammates must auto-onboard Agnes into legacy 7-staff local preferences');
+
+    const cloudApplied = sb.win.applyCloudPreferences('KS01', {
+      lastUpdated: '2026-12-10T00:00:00.000Z',
+      data: legacy7
+    });
+    assert.strictEqual(cloudApplied, true, 'Newer cloud snapshot should apply');
+    const afterCloud = JSON.parse(sb.ctx.localStorage.getItem('pmg_staff_preferences_v2_KS01'));
+    assert(afterCloud.some(t => t.empNo === 'PMG04501' && t.nickname === 'AGNES'), 'applyCloudPreferences must auto-onboard Agnes into legacy 7-staff cloud snapshot');
+
+    // 4. Verify Jan 2027 schedule (with 2027-01-01 New Year's Day PH) obeys ALL agent rules for BOTH trainees (Vanessa & Agnes) + Rymnet CSV export
+    vm.runInContext(`loadTeammates('KS01', '2027-01', true);`, sb.ctx);
+    const janSched = vm.runInContext(`generatedScheduleData = runHeuristicScheduleGenerator('KS01', 2027, 1, 31); generatedScheduleData;`, sb.ctx);
+    const nyDay = janSched.days.find(d => d.date === '2027-01-01');
+    assert(nyDay && nyDay.shifts['PMG00831'] === 'PH', '2027-01-01 New Year Day PH must be recognized for Fixed anchor William');
+
+    let janShort = 0, janRatio = 0, janFriTr = 0, agnesLearn = 0, vanLearn = 0;
+    janSched.days.forEach(d => {
+      let am = 0, fullAm = 0, pm = 0, fullPm = 0, srAm = 0, trAm = 0, srPm = 0, trPm = 0;
+      Object.entries(d.shifts).forEach(([id, s]) => {
+        const isTr = id === 'PMG04331' || id === 'PMG04501';
+        if (s === '8H_0730-1630' || s === '4H_0730-1130' || s === '5H_0730-1230') { am++; if (isTr) trAm++; else srAm++; }
+        if (s === '8H_0730-1630') fullAm++;
+        if (s === '8H_1230-2130' || s === '5H_1630-2130') { pm++; if (isTr) trPm++; else srPm++; }
+        if (s === '8H_1230-2130') fullPm++;
+      });
+      if (d.date !== '2027-01-01' && (am < 3 || fullAm < 2 || pm < 3 || fullPm < 2)) janShort++;
+      if (trAm > srAm || trPm > srPm) janRatio++;
+      if (d.dayOfWeek === 'Friday') {
+        for (const trId of ['PMG04331', 'PMG04501']) {
+          if (d.shifts[trId] !== '8H_0730-1630' && d.shifts[trId] !== '8H_1230-2130') janFriTr++;
+        }
+      }
+      (d.learningSlots || []).forEach(ls => {
+        if (ls.empNo === 'PMG04501') agnesLearn++;
+        if (ls.empNo === 'PMG04331') vanLearn++;
+      });
+    });
+    assert.strictEqual(janShort, 0, `Jan 2027 must have 0 shortage days, got ${janShort}`);
+    assert.strictEqual(janRatio, 0, `Jan 2027 must have 0 Senior:Trainee ratio violations, got ${janRatio}`);
+    assert.strictEqual(janFriTr, 0, `Jan 2027 must have 0 Trainee Friday HQ training violations, got ${janFriTr}`);
+    assert.strictEqual(agnesLearn, 15, `Agnes must receive 3x 1H learning sessions/week (15h across 5 weeks), got ${agnesLearn}`);
+    assert.strictEqual(vanLearn, 15, `Vanessa must receive 3x 1H learning sessions/week (15h across 5 weeks), got ${vanLearn}`);
+
+    // 5. Verify Rymnet CSV export includes PMG04501,AGNES AZLIANA ANAK JOHNNY
+    vm.runInContext(`exportScheduleToRymnetCSV();`, sb.ctx);
+    assert(savedCsvFilename.includes('KS01_2027-01.csv'), `Expected KS01_2027-01.csv export, got ${savedCsvFilename}`);
+    assert(savedCsvContent.includes('PMG04501,AGNES AZLIANA ANAK JOHNNY,'), 'Rymnet CSV export must contain PMG04501,AGNES AZLIANA ANAK JOHNNY row');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

@@ -69,6 +69,7 @@ let USERS = [
   { username: 'Nurhafizah',  password: '161799', branch: 'Kota Sentosa', role: 'Staff',      displayName: 'Nurhafizah (Staff)',           empNo: 'PMG02070' },
   { username: 'Christina',   password: '303300', branch: 'Kota Sentosa', role: 'Pharmacist', displayName: 'Christina Lee Ying Ying (PRP)', empNo: 'PMG03033' },
   { username: 'Vanessa',     password: '1234',   branch: 'Kota Sentosa', role: 'Staff',      displayName: 'Vanessa Anak Blaise (Staff)',  empNo: 'PMG04331' },
+  { username: 'Agnes',       password: '1234',   branch: 'Kota Sentosa', role: 'Staff',      displayName: 'Agnes Azliana Anak Johnny (Trainee)', empNo: 'PMG04501' },
 ];
 
 // ─── STAFF NICKNAME → RYMNET MAPPING (offline fallback) ──────────────────────
@@ -78,6 +79,7 @@ let USERS = [
 // Ting Kwang Yu (PMG00723) and Kenix Ling (PMG02963) left PMG Kota Sentosa effective Nov 2026.
 // Meylina Elvy Anak Joswai (PMG04324) has resigned — removed 01 Nov 2026.
 // Vanessa Anak Blaise (PMG04331) joined PMG Kota Sentosa on 1 Nov 2026.
+// Agnes Azliana Anak Johnny (PMG04501) joined PMG Kota Sentosa on 14 Dec 2026 (Trainee, Iban).
 let STAFF_MAP = [
   // ── Kota Sentosa (KS01) — active staff only (Ting, Kenix, Meylina, Janet departed) ──
   { branch: 'Kota Sentosa', branchCode: 'KS01', nickname: 'WILLIAM',    empNo: 'PMG00831', empName: 'CHAI YEE SIAN'                   },
@@ -88,8 +90,10 @@ let STAFF_MAP = [
   { branch: 'Kota Sentosa', branchCode: 'KS01', nickname: 'FARIZIN',    empNo: 'PMG03375', empName: 'MUHAMMAD NUR FARIZIN BIN ABDULLAH'},
   { branch: 'Kota Sentosa', branchCode: 'KS01', nickname: 'CHRISTINA',  empNo: 'PMG03033', empName: 'CHRISTINA LEE YING YING'          },
   { branch: 'Kota Sentosa', branchCode: 'KS01', nickname: 'VANESSA',    empNo: 'PMG04331', empName: 'VANESSA ANAK BLAISE'              },
+  { branch: 'Kota Sentosa', branchCode: 'KS01', nickname: 'AGNES',      empNo: 'PMG04501', empName: 'AGNES AZLIANA ANAK JOHNNY'        },
   // ── BR02–BR06: add rows here OR just update the Google Sheet ──
 ];
+const DEFAULT_STAFF_MAP_SNAPSHOT = STAFF_MAP.map(s => ({ ...s }));
 
 // ─── LOOKUP TABLES (rebuilt after any live data load) ────────────────────────
 let NICKNAME_LOOKUP = {};
@@ -157,6 +161,16 @@ async function loadLiveSheetData() {
             };
           });
         if (liveStaff.length > 0) {
+          // Preserve newly onboarded active fallback staff (e.g. Agnes PMG04501) until Google Sheet CSV is also updated
+          const liveEmpNos = new Set(liveStaff.map(s => s.empNo.toUpperCase()));
+          const liveNicks  = new Set(liveStaff.map(s => s.nickname.toUpperCase()));
+          DEFAULT_STAFF_MAP_SNAPSHOT.forEach(s => {
+            const eNo = s.empNo.toUpperCase();
+            const nick = s.nickname.toUpperCase();
+            if (!departedEmpNos.has(eNo) && !departedNicks.has(nick) && !liveEmpNos.has(eNo) && !liveNicks.has(nick)) {
+              liveStaff.push({ ...s });
+            }
+          });
           STAFF_MAP = liveStaff;
           rebuildLookups(); // Rebuild with live data
           loadedAnything = true;

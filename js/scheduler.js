@@ -455,7 +455,7 @@ function importTimetableBackupJson(event) {
   reader.readAsText(file);
 }
 
-// ─── 2026 GAZETTED PUBLIC HOLIDAYS (SARAWAK STATE) ───────────────────────────
+// ─── 2026 & 2027 GAZETTED PUBLIC HOLIDAYS (SARAWAK STATE) ────────────────────
 // Sarawak State Gazetted Public Holidays (Deepavali is NOT a Sarawak state public holiday)
 const HOLIDAYS_2026_SARAWAK = {
   '2026-01-01': "New Year's Day",
@@ -474,7 +474,29 @@ const HOLIDAYS_2026_SARAWAK = {
   '2026-09-16': "Malaysia Day",
   '2026-09-25': "Prophet Muhammad's Birthday (Maulidur Rasul)",
   '2026-10-10': "Sarawak Governor's Birthday",
-  '2026-12-25': "Christmas Day"
+  '2026-12-25': "Christmas Day",
+  // 2027 Sarawak State Gazetted Public Holidays
+  '2027-01-01': "New Year's Day",
+  '2027-02-06': "Chinese New Year (Day 1)",
+  '2027-02-07': "Chinese New Year (Day 2)",
+  '2027-02-08': "Chinese New Year (Replacement Holiday)",
+  '2027-03-10': "Hari Raya Aidilfitri (Day 1)",
+  '2027-03-11': "Hari Raya Aidilfitri (Day 2)",
+  '2027-03-26': "Good Friday",
+  '2027-05-01': "Labour Day",
+  '2027-05-17': "Hari Raya Haji (Aidiladha)",
+  '2027-05-20': "Wesak Day",
+  '2027-06-01': "Hari Gawai Dayak (Day 1)",
+  '2027-06-02': "Hari Gawai Dayak (Day 2)",
+  '2027-06-06': "Awal Muharram (Maal Hijrah)",
+  '2027-06-07': "Yang di-Pertuan Agong's Birthday",
+  '2027-07-22': "Sarawak Independence Day",
+  '2027-08-15': "Prophet Muhammad's Birthday (Maulidur Rasul)",
+  '2027-08-16': "Maulidur Rasul (Replacement Holiday)",
+  '2027-08-31': "National Day (Merdeka)",
+  '2027-09-16': "Malaysia Day",
+  '2027-10-09': "Sarawak Governor's Birthday",
+  '2027-12-25': "Christmas Day"
 };
 
 // Full-Time Pharmacist (William Chai) Employment Contract Public Holidays:
@@ -482,14 +504,16 @@ const HOLIDAYS_2026_SARAWAK = {
 // Where a recognized contract holiday falls on William's Sunday Rest Day, it replaces to Monday.
 const WILLIAM_CONTRACT_PH = {
   // Deepavali falls on Sunday 08/11/2026 (William's Sunday RD); contractually replaced to Monday 09/11/2026
-  '2026-11-09': "Deepavali (Replacement Public Holiday for Sunday 08/11/2026)"
+  '2026-11-09': "Deepavali (Replacement Public Holiday for Sunday 08/11/2026)",
+  '2027-10-28': "Deepavali"
 };
 
 // ─── DEFAULT TEAMMATES DATA FOR KOTA SENTOSA (KS01) ──────────────────────────
-// Staffing configuration (Effective 1/12/2026 matching user settings in 5.JPG):
+// Staffing configuration (Effective Dec 2026 onwards):
 // 1. Effective 1/11/2026: Ting Kwang Yu (BM), Kenix Ling (Pharmacist), & Meylina (Staff) left PMG Kota Sentosa; Vanessa Anak Blaise joined.
 // 2. Effective 1/12/2026: Christina Lee Ying Ying (PRP, PMG03033) left PMG Kota Sentosa.
-// 3. Rebalanced 7-Person Team (1 Fixed Anchor + 6 Rotating Staff = 1 unique RD & 1 unique HD every day Mon–Sun):
+// 3. Effective 14/12/2026: Agnes Azliana Anak Johnny (Trainee, PMG04501, Iban / non-Chinese speaking) joined PMG Kota Sentosa.
+// 4. Rebalanced 8-Person Team (1 Fixed Anchor + 5 Rotating Seniors + 2 Rotating Trainees):
 //    - Chai Yee Sian (William): Licensed Pharmacist, FIXED Morning anchor (Sun RD, Sat 4H Half Day).
 //    - Haniesha Louna (ABM): Rotating pool (Wed RD, Thu Any 5H Half Day).
 //    - Penny (Staff): Rotating pool (Tue RD, Mon Any 5H Half Day, Wed/Sat AM Pref, Thu/Fri/Sun PM Pref).
@@ -497,6 +521,7 @@ const WILLIAM_CONTRACT_PH = {
 //    - Nurhafizah (Staff): Rotating pool (Mon RD, Sun Any 5H Half Day).
 //    - Farizin (Staff): Rotating pool (Fri RD, Tue Any 5H Half Day).
 //    - Vanessa (Trainee): Rotating pool (Flexible AI RD & Flexible AI 5H HD — Morning or Night 16:30-21:30).
+//    - Agnes (Trainee, Iban): Rotating pool (Flexible AI RD & Flexible AI 5H HD — Morning or Night 16:30-21:30).
 const DEFAULT_KS01_TEAMMATES = [
   {
     empNo: 'PMG00831',
@@ -643,6 +668,30 @@ const DEFAULT_KS01_TEAMMATES = [
     restDayPref: 'Flexible',
     halfDayPref: 'Flexible',
     notes: 'Joined PMG Kota Sentosa 1/11/2026. Experienced at Peace & Joy Pharmacy Kuching. Culture adaptation phase.',
+    adaptationPhase: true,
+    isTrainee: true,
+    dayPrefs: {
+      Monday: 'Flexible',
+      Tuesday: 'Flexible',
+      Wednesday: 'Flexible',
+      Thursday: 'Flexible',
+      Friday: 'Flexible',
+      Saturday: 'Flexible',
+      Sunday: 'Flexible'
+    }
+  },
+  {
+    empNo: 'PMG04501',
+    nickname: 'AGNES',
+    empName: 'AGNES AZLIANA ANAK JOHNNY',
+    position: 'Trainee',
+    isPharmacist: false,
+    scheduleMode: 'Rotating',
+    race: 'Iban / Bidayuh',
+    shiftPref: 'Flexible',
+    restDayPref: 'Flexible',
+    halfDayPref: 'Flexible',
+    notes: 'Joined PMG Kota Sentosa 14/12/2026. New Trainee (Iban, non-Chinese speaking). Culture adaptation & mentoring track.',
     adaptationPhase: true,
     isTrainee: true,
     dayPrefs: {
@@ -1073,14 +1122,37 @@ function loadTeammates(branchCode, targetMonth = null, skipCloudSync = false) {
       });
     };
 
+    const ensureAgnesOnboarded = (arr) => {
+      if (!Array.isArray(arr)) return false;
+      const agnes = arr.find(t => t.empNo === 'PMG04501' || (t.nickname || '').toUpperCase() === 'AGNES');
+      if (!agnes) {
+        const defAgnes = DEFAULT_KS01_TEAMMATES.find(t => t.empNo === 'PMG04501');
+        if (defAgnes) {
+          arr.push(JSON.parse(JSON.stringify(defAgnes)));
+          return true;
+        }
+        return false;
+      }
+      agnes.empNo = 'PMG04501';
+      if (!agnes.empName) agnes.empName = 'AGNES AZLIANA ANAK JOHNNY';
+      if (!agnes.nickname) agnes.nickname = 'AGNES';
+      if (!agnes.race) agnes.race = 'Iban / Bidayuh';
+      if (!agnes.position || agnes.position === 'Staff') agnes.position = 'Trainee';
+      if (String(agnes.position || '').toLowerCase().includes('trainee')) agnes.isTrainee = true;
+      return false;
+    };
+
     let healedLegacyPenny = false;
+    let addedAgnes = false;
     if (isDec2026OrLater) {
       currentTeammates = currentTeammates.filter(t => t.empNo !== 'PMG03033' && (t.nickname || '').toUpperCase() !== 'CHRISTINA');
+      addedAgnes = ensureAgnesOnboarded(currentTeammates);
       ensureMissingDec2026Defaults(currentTeammates);
       const localUpdatedTs = localStorage.getItem(`pmg_staff_preferences_v2_${(branchCode || 'KS01').toUpperCase()}_updatedAt`);
       healedLegacyPenny = repairLegacyCorruptedPenny(currentTeammates, localUpdatedTs);
     } else {
-      // Historical schedule prior to Dec 2026 (e.g. Nov 2026): keep Christina Lee Ying Ying (PRP) and pre-Dec 2026 (RD, HD) defaults IN MEMORY ONLY
+      // Historical schedule prior to Dec 2026 (e.g. Nov 2026): keep Christina Lee Ying Ying (PRP), omit Agnes (joined 14 Dec 2026), and use pre-Dec 2026 (RD, HD) defaults IN MEMORY ONLY
+      currentTeammates = currentTeammates.filter(t => t.empNo !== 'PMG04501' && (t.nickname || '').toUpperCase() !== 'AGNES');
       const christina = currentTeammates.find(t => t.empNo === 'PMG03033' || (t.nickname || '').toUpperCase() === 'CHRISTINA');
       if (!christina && typeof HISTORICAL_KS01_PRE_DEC26 !== 'undefined' && HISTORICAL_KS01_PRE_DEC26.length > 0) {
         currentTeammates.push(JSON.parse(JSON.stringify(HISTORICAL_KS01_PRE_DEC26[0])));
@@ -1131,12 +1203,12 @@ function loadTeammates(branchCode, targetMonth = null, skipCloudSync = false) {
       if (rdName && rdName !== 'Flexible') tm.dayPrefs[rdName] = 'RD';
     });
 
-    // Save repaired Dec 2026+ state locally only when healed (NEVER stamp _updatedAt=NOW on fresh default init or historical views)
+    // Save repaired Dec 2026+ state locally only when healed or onboarding Agnes (NEVER stamp _updatedAt=NOW on fresh default init or historical views)
     if (isDec2026OrLater && healedLegacyPenny) {
       const bCode = (branchCode || 'KS01').toUpperCase();
       localStorage.setItem(getStorageKey(bCode), JSON.stringify(currentTeammates));
       localStorage.setItem(`pmg_staff_preferences_v2_${bCode}_updatedAt`, PENNY_REVERT_HEALED_TS);
-    } else if (isDec2026OrLater && !saved) {
+    } else if (isDec2026OrLater && (!saved || addedAgnes)) {
       localStorage.setItem(key, JSON.stringify(currentTeammates));
     }
   } else if (!saved) {
@@ -1193,6 +1265,10 @@ function loadTeammates(branchCode, targetMonth = null, skipCloudSync = false) {
         arr = arr.filter(t => !departedEmpNos.has(t.empNo) && !departedNicks.has((t.nickname || '').toUpperCase()));
       }
       if (isDec2026OrLater && bCode === 'KS01') {
+        if (!arr.some(t => t.empNo === 'PMG04501' || (t.nickname || '').toUpperCase() === 'AGNES')) {
+          const defAgnes = DEFAULT_KS01_TEAMMATES.find(t => t.empNo === 'PMG04501');
+          if (defAgnes) arr.push(JSON.parse(JSON.stringify(defAgnes)));
+        }
         if ((!sourceUpdatedAt || new Date(sourceUpdatedAt) < new Date('2026-11-18T13:12:00.000Z'))) {
           const p = arr.find(t => t.empNo === 'PMG02694' || (t.nickname || '').toUpperCase() === 'PENNY');
           if (p && p.dayPrefs &&
@@ -1295,6 +1371,11 @@ function applyCloudPreferences(branchCode, cloudPayload) {
       departedNicks.add('CHRISTINA');
     }
     data = data.filter(t => !departedEmpNos.has(t.empNo) && !departedNicks.has((t.nickname || '').toUpperCase()));
+
+    if (isDec2026OrLater && !data.some(t => t.empNo === 'PMG04501' || (t.nickname || '').toUpperCase() === 'AGNES')) {
+      const defAgnes = DEFAULT_KS01_TEAMMATES.find(t => t.empNo === 'PMG04501');
+      if (defAgnes) data.push(JSON.parse(JSON.stringify(defAgnes)));
+    }
 
     if (isDec2026OrLater && (!cloudTs || new Date(cloudTs) < new Date('2026-11-18T13:12:00.000Z'))) {
       const p = data.find(t => t.empNo === 'PMG02694' || (t.nickname || '').toUpperCase() === 'PENNY');
@@ -2746,7 +2827,7 @@ function postProcessSchedule(schedule, branchVal, year, month, totalDays, weeks)
 
   // 6d. Verify overall parity and turnaround protection; if AI output still has any imbalance > 2 or full-shift turnaround violations, re-solve using the dynamic constraint engine
   let needsDynamicResolve = false;
-  const isSixOrFewerRotating = rotatingPool.length <= 6;
+  const isSixOrFewerRotating = rotatingPool.length <= 8;
   const activeParityPool = parityPool.length > 0 ? parityPool : rotatingPool;
   const poolNetPmAvg = activeParityPool.length > 0
     ? activeParityPool.reduce((acc, tm) => {
@@ -3800,9 +3881,9 @@ function generateLegalWeeklyPatterns(tm, weekDays, prevSundayShift, prevNightStr
 function solveFullWeek(weekDays, prevSundayShifts, cumStats, rotatingPool, fixedAnchorsArg, prevNightStreaks = {}) {
   const isNov2026OrLater = weekDays && weekDays.length > 0 && weekDays.some(d => d.date >= '2026-11');
   const fixedAnchors = Array.isArray(fixedAnchorsArg) ? fixedAnchorsArg : (fixedAnchorsArg ? [fixedAnchorsArg] : []);
-  const isSixOrFewerRotating = rotatingPool.length <= 6;
+  const isCompactRotating = rotatingPool.length <= 8;
   const parityPool = rotatingPool.filter(t => !isFixedPreferenceRosterMember(t));
-  const useParityPoolTargeting = parityPool.length > 0 && isSixOrFewerRotating;
+  const useParityPoolTargeting = parityPool.length > 0 && isCompactRotating;
   const fixedAnchorSeqs = fixedAnchors.map(anchor => weekDays.map(d => resolveFixedAnchorShift(anchor, d)));
 
   // Compute expected peer mean (pm - am) for the rotating parityPool dynamically from fixed anchors & locked rotating shifts
@@ -3823,9 +3904,10 @@ function solveFullWeek(weekDays, prevSundayShifts, cumStats, rotatingPool, fixed
     return acc + (cPm - cAm);
   }, 0);
   const totalParityShifts = parityPool.length * 6;
-  const remPmNeeded = Math.max(0, Math.min(totalParityShifts, 21 - fixedAnchorPmSlots - fixedRotatingPmSlots));
+  const targetPoolPm = Math.max(21, Math.floor(totalParityShifts / 2));
+  const remPmNeeded = Math.max(0, Math.min(totalParityShifts, targetPoolPm - fixedAnchorPmSlots - fixedRotatingPmSlots));
   const remAm = totalParityShifts - remPmNeeded;
-  const weeklyParityNetPmBudget = (totalParityShifts > 0 && isSixOrFewerRotating) ? (remPmNeeded - remAm) : 0;
+  const weeklyParityNetPmBudget = (totalParityShifts > 0 && isCompactRotating) ? (remPmNeeded - remAm) : 0;
   const expectedParityMeanNetPm = parityPool.length > 0
     ? (parityCurNetPmSum + weeklyParityNetPmBudget) / parityPool.length
     : 0;
@@ -3840,10 +3922,12 @@ function solveFullWeek(weekDays, prevSundayShifts, cumStats, rotatingPool, fixed
       else if (isHalfDayMorningShift(seq[day])) occupiedMorningHdIndices.add(day);
     }
   });
+  let flexRdCount = 0;
   rotatingPool.forEach(t => {
     const tRdName = extractRestDayName(t);
     const tRdIdx = (tRdName && tRdName !== 'Flexible') ? weekDays.findIndex(d => d.dayOfWeek === tRdName) : -1;
     if (tRdIdx !== -1) occupiedRdIndices.add(tRdIdx);
+    else flexRdCount++;
     const tHdName = extractHalfDayName(t);
     const tHdIdx = (tHdName && tHdName !== 'None' && tHdName !== 'Flexible') ? weekDays.findIndex(d => d.dayOfWeek === tHdName) : -1;
     if (tHdIdx !== -1) {
@@ -3857,6 +3941,8 @@ function solveFullWeek(weekDays, prevSundayShifts, cumStats, rotatingPool, fixed
       }
     }
   });
+  const freeRdDays = Math.max(0, 7 - occupiedRdIndices.size);
+  const allowSharedFlexRd = flexRdCount > freeRdDays;
 
   const getHdMetaForTm = (tm) => {
     const targetHdDay = extractHalfDayName(tm);
@@ -3894,8 +3980,8 @@ function solveFullWeek(weekDays, prevSundayShifts, cumStats, rotatingPool, fixed
             ? Math.abs(projNetPm - expectedParityMeanNetPm)
             : Math.abs((curAm + p.totalAm) - (curPm + pPm)));
       const explicitPrefPenalty = (protectExplicitPrefs && p.hasViolatedPref) ? (p.violatedPrefCount || 1) * explicitPrefUnitPen : 0;
-      const rdCollisionPen = (prefRdIdx === -1 && occupiedRdIndices.has(p.rdIdx)) ? 12000000 : 0;
-      const hdCollisionPen = (prefHdIdx === -1 && !p.isNightHd && occupiedMorningHdIndices.has(p.hdIdx)) ? 12000000 : 0;
+      const rdCollisionPen = (prefRdIdx === -1 && occupiedRdIndices.has(p.rdIdx)) ? (allowSharedFlexRd ? 2000 : 12000000) : 0;
+      const hdCollisionPen = (prefHdIdx === -1 && !p.isNightHd && occupiedMorningHdIndices.has(p.hdIdx)) ? (allowSharedFlexRd ? 2000 : 12000000) : 0;
       const hdPmPenalty = (p.hdPm || 0) * curHdPm * 2500;
       const score = p.prefScore - explicitPrefPenalty - rdCollisionPen - hdCollisionPen - hdPmPenalty - (p.fullTurnarounds || 0) * turnWeight - (p.hdTurnarounds || 0) * 400 - projDiff * 6000 + (Math.random() * 2000 - 1000);
       return { p, score };
@@ -3954,6 +4040,7 @@ function solveFullWeek(weekDays, prevSundayShifts, cumStats, rotatingPool, fixed
       let halfAm = 0;
       let fullPm = 0;
       let halfPm = 0;
+      let rdCount = 0;
 
       let chAm = 0;
       let chPm = 0;
@@ -3966,6 +4053,7 @@ function solveFullWeek(weekDays, prevSundayShifts, cumStats, rotatingPool, fixed
 
       fixedAnchors.forEach((anchor, aIdx) => {
         const s = fixedAnchorSeqs[aIdx][day];
+        if (s === 'RD') rdCount++;
         if (!s || s === 'RD' || s === 'PH' || s === 'OFF') return;
         const aCh = anchor.race === 'Chinese';
         const aMgr = anchor.isPharmacist || (anchor.position && (anchor.position.includes('Manager') || anchor.position.includes('Pharmacist')));
@@ -3989,6 +4077,7 @@ function solveFullWeek(weekDays, prevSundayShifts, cumStats, rotatingPool, fixed
 
       tmMetadata.forEach(m => {
         const s = selected[m.empNo].seq[day];
+        if (s === 'RD') rdCount++;
         const isMorn = isAnyMorningShift(s);
         const isNight = isNightShift(s);
 
@@ -4020,6 +4109,13 @@ function solveFullWeek(weekDays, prevSundayShifts, cumStats, rotatingPool, fixed
       if (pmTotal < 3) penalty += (3 - pmTotal) * 10000000;
       if (fullPm < 2) penalty += (2 - fullPm) * 10000000;
       if (working < 6) penalty += (6 - working) * 10000000;
+
+      // Spread RDs evenly across all 7 weekdays when multiple flexible teammates exist
+      if (allowSharedFlexRd) {
+        if (rdCount === 0) penalty += 1500000;
+        if (rdCount > 1) penalty += (rdCount - 1) * 35000;
+        if (rdCount > 2) penalty += (rdCount - 2) * 5000000;
+      }
 
       // 1b. Senior-to-Trainee Ratio Constraint (Minimum 1:1 ratio, seniorCount >= traineeCount on every shift)
       // Never leave fewer seniors than trainees on any shift!
@@ -4164,6 +4260,7 @@ function solveFullWeek(weekDays, prevSundayShifts, cumStats, rotatingPool, fixed
   let minPenalty = Infinity;
 
   // Phase 1: Candidate curation retaining 4M/2N, 3M/3N, and 2M/4N options + Morning 5H & Night 5H variants
+  const isSixOrFewerRotating = rotatingPool.length <= 6;
   const topCandidateLists = tmMetadata.map(m => {
     const pats = tmPatterns[m.empNo] || [];
     if (!pats.length) return [{ seq: new Array(7).fill('RD'), amFull: 0, pmFull: 0, hdAm: 0, hdPm: 0, totalAm: 0, totalPm: 0, deviation: 0, fullTurnarounds: 0, hdTurnarounds: 0, excessFatigue: 0, endNightStreak: 0, prefScore: 0 }];
@@ -4178,8 +4275,8 @@ function solveFullWeek(weekDays, prevSundayShifts, cumStats, rotatingPool, fixed
             ? Math.abs((projPm - projAm) - expectedParityMeanNetPm)
             : Math.abs(projAm - projPm));
       const fixedPen = (m.protectExplicitPrefs && p.hasViolatedPref) ? (p.violatedPrefCount || 1) * m.explicitPrefUnitPen : 0;
-      const rdCollPen = (m.prefRdIdx === -1 && occupiedRdIndices.has(p.rdIdx)) ? 12000000 : 0;
-      const hdCollPen = (m.prefHdIdx === -1 && !p.isNightHd && occupiedMorningHdIndices.has(p.hdIdx)) ? 12000000 : 0;
+      const rdCollPen = (m.prefRdIdx === -1 && occupiedRdIndices.has(p.rdIdx)) ? (allowSharedFlexRd ? 2000 : 12000000) : 0;
+      const hdCollPen = (m.prefHdIdx === -1 && !p.isNightHd && occupiedMorningHdIndices.has(p.hdIdx)) ? (allowSharedFlexRd ? 2000 : 12000000) : 0;
       const hdPmPen = (p.hdPm || 0) * m.curHdPm * 2500;
       const candScore = p.prefScore
         - fixedPen
@@ -4190,14 +4287,14 @@ function solveFullWeek(weekDays, prevSundayShifts, cumStats, rotatingPool, fixed
         - (p.hdTurnarounds || 0) * 400
         - projDiff * 6000
         + (Math.random() * 2000 - 1000);
-      return { p, candScore, hasColl: (rdCollPen + hdCollPen) > 0 };
+      return { p, candScore, hasColl: (!allowSharedFlexRd) && ((rdCollPen + hdCollPen) > 0) };
     }).sort((a, b) => b.candScore - a.candScore);
 
-    if (isSixOrFewerRotating) {
+    if (isCompactRotating) {
       if (m.protectExplicitPrefs) {
         const zeroViol = sorted.filter(item => !item.p.hasViolatedPref);
         if (zeroViol.length > 0) {
-          const cap = m.isFixedPrefMember ? 12 : 26;
+          const cap = m.isFixedPrefMember ? 12 : (isSixOrFewerRotating ? 26 : 16);
           const picked = [];
           const pushPick = (p) => { if (p && !picked.includes(p) && picked.length < cap) picked.push(p); };
           zeroViol.filter(item => (item.p.hdPm || 0) === 0).slice(0, 3).forEach(item => pushPick(item.p));
@@ -4241,26 +4338,27 @@ function solveFullWeek(weekDays, prevSundayShifts, cumStats, rotatingPool, fixed
       const isFlexRd = m.prefRdIdx === -1;
       if (!isFlexHd && !isFlexRd) {
         if (m.explicitHdIsAny) {
+          const anyCap = isSixOrFewerRotating ? 24 : 16;
           const picked = [];
-          const pushAny = (p) => { if (p && !picked.includes(p) && picked.length < 24) picked.push(p); };
+          const pushAny = (p) => { if (p && !picked.includes(p) && picked.length < anyCap) picked.push(p); };
           [0, 1].forEach(targetHdPm => {
             [3, 4, 2].forEach(targetPm => {
               sorted
                 .filter(item => (item.p.hdPm || 0) === targetHdPm && (item.p.totalPm !== undefined ? item.p.totalPm : item.p.pmFull) === targetPm)
-                .slice(0, 3)
+                .slice(0, isSixOrFewerRotating ? 3 : 2)
                 .forEach(item => pushAny(item.p));
             });
           });
           sorted.forEach(item => pushAny(item.p));
           return picked;
         }
-        // Retain complete small pattern set (up to 20) so 4M/2N, 3M/3N, and 2M/4N are ALL explored
-        return sorted.slice(0, 20).map(item => item.p);
+        // Retain complete small pattern set (up to 20 / 14) so 4M/2N, 3M/3N, and 2M/4N are ALL explored
+        return sorted.slice(0, isSixOrFewerRotating ? 20 : 14).map(item => item.p);
       }
 
       const nonColliding = sorted.filter(item => !item.hasColl);
-      const sourceList = nonColliding.length >= 4 ? nonColliding : sorted;
-      const limit = 36;
+      const sourceList = (!allowSharedFlexRd && nonColliding.length >= 4) ? nonColliding : sorted;
+      const limit = isSixOrFewerRotating ? 36 : 24;
       const combined = [];
       const patPm = (item) => (item.p.totalPm !== undefined ? item.p.totalPm : item.p.pmFull);
       const pushUnique = (item) => {
@@ -4269,7 +4367,18 @@ function solveFullWeek(weekDays, prevSundayShifts, cumStats, rotatingPool, fixed
         }
       };
 
-      if (isFlexHd) {
+      if (isFlexRd && allowSharedFlexRd) {
+        // Prioritize unoccupied RD weekdays (e.g. Saturday) first, and round-robin across all weekdays so every RD day is represented within limit
+        const rdOrder = [0, 1, 2, 3, 4, 5, 6].sort((a, b) => (occupiedRdIndices.has(a) ? 1 : 0) - (occupiedRdIndices.has(b) ? 1 : 0));
+        [3, 4, 2].forEach(targetPm => {
+          [0, 1].forEach(targetHdPm => {
+            rdOrder.forEach(rDay => {
+              const match = sourceList.find(item => item.p.rdIdx === rDay && patPm(item) === targetPm && (item.p.hdPm || 0) === targetHdPm);
+              if (match) pushUnique(match);
+            });
+          });
+        });
+      } else if (isFlexHd) {
         [3, 4, 2].forEach(targetPm => {
           [0, 1].forEach(targetHdPm => {
             const seenHdDay = new Set();
@@ -4708,8 +4817,51 @@ function solveFullWeek(weekDays, prevSundayShifts, cumStats, rotatingPool, fixed
 }
 
 
-// ─── SMART HEURISTIC SCHEDULE GENERATOR (FULL 7-DAY WEEKS & ZERO FATIGUE) ───────
+// Quality score for a generated month (lower is better): shortages, Senior:Trainee ratio breaks and fixed-preference misses.
+function scoreGeneratedSchedule(res) {
+  if (!res || !res.days) return Infinity;
+  const AM = new Set(['8H_0730-1630', '4H_0730-1130', '5H_0730-1230']);
+  const PM = new Set(['8H_1230-2130', '5H_1630-2130']);
+  let score = 0;
+  const fixedPref = (currentTeammates || []).filter(t => isFixedPreferenceRosterMember(t) && t.dayPrefs);
+  res.days.forEach(d => {
+    let am = 0, fAm = 0, pm = 0, fPm = 0, work = 0, srA = 0, trA = 0, srP = 0, trP = 0;
+    Object.entries(d.shifts || {}).forEach(([id, sh]) => {
+      if (!sh || sh === 'RD' || sh === 'PH') return;
+      const tm = (currentTeammates || []).find(t => t.empNo === id);
+      const isT = tm ? isTraineeTeammate(tm) : false;
+      work++;
+      if (AM.has(sh)) { am++; if (sh === '8H_0730-1630') fAm++; if (isT) trA++; else srA++; }
+      if (PM.has(sh)) { pm++; if (sh === '8H_1230-2130') fPm++; if (isT) trP++; else srP++; }
+    });
+    if (!HOLIDAYS_2026_SARAWAK[d.date] && (am < 3 || pm < 3 || fAm < 2 || fPm < 2 || work < 6)) score += 1000;
+    if (trA > srA || trP > srP) score += 1000;
+    if (!HOLIDAYS_2026_SARAWAK[d.date]) fixedPref.forEach(tm => {
+      const pref = tm.dayPrefs[d.dayOfWeek];
+      const sh = d.shifts ? d.shifts[tm.empNo] : null;
+      if (pref === 'RD' && sh !== 'RD') score += 10;
+      else if (pref === 'Morning Preferred' && sh !== '8H_0730-1630') score += 10;
+      else if (isAnyHalfDayPref(pref) && sh !== '5H_0730-1230' && sh !== '5H_1630-2130') score += 10;
+    });
+  });
+  return score;
+}
+
+// Randomised tie-breaking means a single run may leave an avoidable gap; keep the best of several attempts.
 function runHeuristicScheduleGenerator(branchVal, year, month, totalDays) {
+  let best = null, bestScore = Infinity;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const res = runHeuristicScheduleGeneratorOnce(branchVal, year, month, totalDays);
+    const sc = scoreGeneratedSchedule(res);
+    if (sc < bestScore) { best = res; bestScore = sc; }
+    if (sc === 0) break;
+  }
+  return best;
+}
+
+
+// ─── SMART HEURISTIC SCHEDULE GENERATOR (FULL 7-DAY WEEKS & ZERO FATIGUE) ───────
+function runHeuristicScheduleGeneratorOnce(branchVal, year, month, totalDays) {
   const targetMonthStr = `${year}-${String(month).padStart(2, '0')}`;
   if (!currentTeammates || currentTeammates.length === 0) {
     loadTeammates(branchVal || 'KS01', targetMonthStr, true);
@@ -4943,7 +5095,7 @@ function runHeuristicScheduleGenerator(branchVal, year, month, totalDays) {
   // Compute shift parity across flexible rotating pool (excludes fixed-preference members such as Penny)
   const parityPool = rotatingPool.filter(t => !isFixedPreferenceRosterMember(t));
   const activeParityPool = parityPool.length > 0 ? parityPool : rotatingPool;
-  const isSixOrFewerRotating = rotatingPool.length <= 6;
+  const isSixOrFewerRotating = rotatingPool.length <= 8;
   const poolMeanNetPm = activeParityPool.length > 0
     ? activeParityPool.reduce((acc, tm) => acc + (cumStats[tm.empNo].pm - cumStats[tm.empNo].am), 0) / activeParityPool.length
     : 0;
@@ -5113,7 +5265,7 @@ function renderScheduleMatrix(schedule) {
   // Calculate Parity across flexible rotating pool (excludes fixed-preference members such as Penny)
   const parityPool = rotatingPool.filter(a => !isFixedPreferenceRosterMember(a));
   const activeParityPool = parityPool.length > 0 ? parityPool : rotatingPool;
-  const isSixOrFewerRotating = rotatingPool.length <= 6;
+  const isSixOrFewerRotating = rotatingPool.length <= 8;
   const rotatingTotalAms = activeParityPool.map(a => teammateStats[a.empNo].mCount + teammateStats[a.empNo].hdAmCount);
   const rotatingPms = activeParityPool.map(a => teammateStats[a.empNo].nCount + teammateStats[a.empNo].hdPmCount);
   const poolAvgNetPm = activeParityPool.length
