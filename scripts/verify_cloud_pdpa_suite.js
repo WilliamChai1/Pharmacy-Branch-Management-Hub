@@ -5625,6 +5625,65 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(noPhoneRes.customers.length, 1);
   });
 
+  test('SSJ Stock Receiving Dedicated Standalone PWA Origin & Multi-Origin Manifest Isolation (v91)', () => {
+    // 1. Verify vercel.json exists, is valid JSON, redirects / -> /receiving/, and sets no-cache on SW & manifest
+    const vercelPath = path.join(ROOT, 'vercel.json');
+    assert(fs.existsSync(vercelPath), 'Missing vercel.json for dedicated standalone PWA origin');
+    const vercelCfg = JSON.parse(fs.readFileSync(vercelPath, 'utf8'));
+    assert(
+      Array.isArray(vercelCfg.redirects) &&
+      vercelCfg.redirects.some(r => r.source === '/' && r.destination === '/receiving/'),
+      'vercel.json must redirect root / to /receiving/'
+    );
+    assert(
+      Array.isArray(vercelCfg.headers) &&
+      vercelCfg.headers.some(h => String(h.source || '').includes('sw') && JSON.stringify(h.headers).includes('no-cache')),
+      'vercel.json must disable stale caching on receiving/sw.js and manifest.json'
+    );
+
+    // 2. Verify root manifest.json & receiving/manifest.json have distinct, origin-portable manifest IDs
+    const rootManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+    const recManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'receiving', 'manifest.json'), 'utf8'));
+    assert.strictEqual(rootManifest.id, '/Pharmacy-Branch-Management-Hub/index.html', 'Root manifest.json must keep stable computed App ID for PMG Hub');
+    assert.strictEqual(recManifest.id, '/receiving/', 'receiving/manifest.json must use origin-portable /receiving/ id');
+    assert.strictEqual(recManifest.start_url, './');
+    assert.strictEqual(recManifest.scope, './');
+
+    // 3. Verify getStandaloneReceivingUrl routes github.io Hub users to dedicated Vercel origin & preserves localhost fallback
+    const recJsSrc = fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8');
+    const sbGh = createBrowserSandbox();
+    sbGh.win.location = {
+      hostname: 'williamchai1.github.io',
+      href: 'https://williamchai1.github.io/Pharmacy-Branch-Management-Hub/index.html'
+    };
+    sbGh.ctx.location = sbGh.win.location;
+    vm.runInContext(recJsSrc, sbGh.ctx);
+    assert.strictEqual(
+      sbGh.win.pmgSsjReceiving.getStandaloneReceivingUrl(),
+      'https://pmg-ssj-receiving.vercel.app/receiving/',
+      'PMG Hub on github.io must link teammates to dedicated standalone Vercel origin'
+    );
+
+    const sbLocal = createBrowserSandbox();
+    sbLocal.win.location = {
+      hostname: 'localhost',
+      href: 'http://localhost:8080/index.html'
+    };
+    sbLocal.ctx.location = sbLocal.win.location;
+    vm.runInContext(recJsSrc, sbLocal.ctx);
+    assert.strictEqual(
+      sbLocal.win.pmgSsjReceiving.getStandaloneReceivingUrl(),
+      'http://localhost:8080/receiving/',
+      'Localhost dev environment must keep local /receiving/ path'
+    );
+
+    // 4. Verify receiving/index.html includes Same-Origin Install Helper banner
+    const recHtml = fs.readFileSync(path.join(ROOT, 'receiving', 'index.html'), 'utf8');
+    assert(recHtml.includes('id="recStandaloneOriginBanner"'), 'receiving/index.html must include #recStandaloneOriginBanner');
+    assert(recHtml.includes('https://pmg-ssj-receiving.vercel.app/receiving/'), 'receiving/index.html helper banner must point to standalone Vercel origin');
+    assert(recHtml.includes('updateStandaloneOriginHelper'), 'receiving/index.html must call updateStandaloneOriginHelper()');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

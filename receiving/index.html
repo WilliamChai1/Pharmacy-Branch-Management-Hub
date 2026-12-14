@@ -49,7 +49,7 @@
         </div>
         <div class="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-extrabold">
           <span>PMG PHARMACY KOTA SENTOSA</span>
-          <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">v90</span>
+          <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">v91</span>
         </div>
         <h1 class="text-xl font-black text-slate-900 leading-tight">SSJ Stock Receiving &amp; Tally Checker</h1>
         <p class="text-xs text-slate-500 leading-relaxed">
@@ -86,6 +86,14 @@
           <i class="fa-solid fa-mobile-screen-button"></i>
           <span>Install SSJ Stock App to Home Screen</span>
         </button>
+        <a id="recStandaloneOriginBanner" href="https://pmg-ssj-receiving.vercel.app/receiving/"
+          class="hidden w-full p-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-950 text-xs transition flex items-start gap-2.5">
+          <i class="fa-solid fa-arrow-up-right-from-square text-amber-600 mt-0.5 shrink-0"></i>
+          <div>
+            <div class="font-extrabold">Want a separate app icon alongside PMG Hub?</div>
+            <div class="text-[11px] text-amber-800 mt-0.5">Tap here to open the dedicated standalone SSJ Stock App link so Chrome installs it separately without saying "PMG Hub already installed".</div>
+          </div>
+        </a>
       </form>
     </div>
   </section>
@@ -106,7 +114,7 @@
             <div class="min-w-0">
               <div class="flex items-center gap-1.5">
                 <h1 class="text-sm font-extrabold truncate">SSJ Stock Tally</h1>
-                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">v90</span>
+                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">v91</span>
               </div>
               <p class="text-[11px] text-teal-200 font-semibold truncate">
                 <i class="fa-solid fa-user-check mr-1"></i>Checker: <span id="recActiveCheckerName">—</span>
@@ -418,7 +426,7 @@
 
   <!-- Scripts -->
   <script src="../js/data.js?v=20261210_receiving_v79"></script>
-  <script src="../js/ssj-receiving.js?v=20261211_remove_inv_v87"></script>
+  <script src="../js/ssj-receiving.js?v=20261214_standalone_v91"></script>
 
   <script>
     let activeStatusFilter = 'ALL';
@@ -1071,14 +1079,30 @@
         if (el) el.classList.toggle('hidden', !visible);
       });
     }
+    function updateStandaloneOriginHelper() {
+      const banner = document.getElementById('recStandaloneOriginBanner');
+      if (!banner) return;
+      const host = String(window.location.hostname || '').toLowerCase();
+      const onSharedGithubOrigin = host.endsWith('.github.io');
+      if (onSharedGithubOrigin && !isRunningStandalonePwa() && !_deferredPwaPrompt) {
+        if (window.pmgSsjReceiving && window.pmgSsjReceiving.STANDALONE_RECEIVING_APP_URL) {
+          banner.href = window.pmgSsjReceiving.STANDALONE_RECEIVING_APP_URL;
+        }
+        banner.classList.remove('hidden');
+      } else {
+        banner.classList.add('hidden');
+      }
+    }
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault();
       _deferredPwaPrompt = e;
       if (!isRunningStandalonePwa()) showInstallButtons(true);
+      updateStandaloneOriginHelper();
     });
     window.addEventListener('appinstalled', () => {
       _deferredPwaPrompt = null;
       showInstallButtons(false);
+      updateStandaloneOriginHelper();
       showToast('✅ SSJ Stock Receiving App installed!');
     });
     async function triggerReceivingPwaInstall() {
@@ -1112,6 +1136,7 @@
       bootAuthenticatedShell();
       const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
       if (isIos && !isRunningStandalonePwa()) showInstallButtons(true);
+      updateStandaloneOriginHelper();
     });
   </script>
 </body>

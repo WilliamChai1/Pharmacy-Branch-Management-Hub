@@ -2760,9 +2760,19 @@
   }
 
   // ─── MANAGER HUB UI WIDGET (EMBEDDED INSIDE PMG HUB STOCK EXPIRY TAB) ─────────
+  const STANDALONE_RECEIVING_APP_URL =
+    (typeof window !== 'undefined' && window.PMG_STANDALONE_RECEIVING_URL) ||
+    'https://pmg-ssj-receiving.vercel.app/receiving/';
+
   function getStandaloneReceivingUrl() {
     if (typeof window === 'undefined' || !window.location) return './receiving/';
-    const base = window.location.href.split('?')[0].split('#')[0].replace(/\/index\.html$/i, '').replace(/\/+$/, '');
+    const host = String(window.location.hostname || '').toLowerCase();
+    // Use dedicated standalone origin on GitHub Pages so Android Chrome installs SSJ Stock
+    // as a 100% separate app alongside PMG Hub (avoids nested-scope & Chromium #572287931 WebAPK collision)
+    if (host.endsWith('.github.io')) {
+      return STANDALONE_RECEIVING_APP_URL;
+    }
+    const base = window.location.href.split('?')[0].split('#')[0].replace(/\/index\.html$/i, '').replace(/\/receiving\/?$/i, '').replace(/\/+$/, '');
     return `${base}/receiving/`;
   }
 
@@ -3636,6 +3646,8 @@
     exportHqStockProblemExcel,
     exportCheckerAuditExcel,
     openPrintableHqStockProblemReport,
+    STANDALONE_RECEIVING_APP_URL,
+    getStandaloneReceivingUrl,
     renderHubSummaryBanner,
     syncAndRefreshHub,
     copyReceivingLinkForTeammates,
