@@ -4916,7 +4916,7 @@ function createBrowserSandbox(fetchImpl) {
       assert(buf.length > 500 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47, `receiving/${iconName} must be a valid PNG file`);
     }
 
-    assert(recHtml.includes('rel="manifest" href="./manifest.json"'), 'receiving/index.html must link ./manifest.json');
+    assert(/rel="manifest" href="\.\/manifest\.json(\?[^"]*)?"/.test(recHtml), 'receiving/index.html must link ./manifest.json');
     assert(recHtml.includes('rel="apple-touch-icon"') && recHtml.includes('./icon-192.png'), 'receiving/index.html must link apple-touch-icon');
     assert(recHtml.includes("navigator.serviceWorker.register('./sw.js'"), 'receiving/index.html must register scoped ./sw.js');
     assert(recHtml.includes('beforeinstallprompt') && recHtml.includes('triggerReceivingPwaInstall'), 'receiving/index.html must wire 1-tap PWA install prompt');
@@ -5682,6 +5682,43 @@ function createBrowserSandbox(fetchImpl) {
     assert(recHtml.includes('id="recStandaloneOriginBanner"'), 'receiving/index.html must include #recStandaloneOriginBanner');
     assert(recHtml.includes('https://pmg-ssj-receiving.vercel.app/receiving/'), 'receiving/index.html helper banner must point to standalone Vercel origin');
     assert(recHtml.includes('updateStandaloneOriginHelper'), 'receiving/index.html must call updateStandaloneOriginHelper()');
+  });
+
+  test('SSJ Stock Receiving Vercel Trailing-Slash & Root Manifest/Icon Rewrite Guard (v92)', () => {
+    const vercelCfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
+    assert.strictEqual(
+      vercelCfg.trailingSlash,
+      true,
+      'vercel.json must keep trailingSlash: true so /receiving/ relative manifest & icon paths never resolve to root PMG Hub'
+    );
+    assert(Array.isArray(vercelCfg.rewrites), 'vercel.json must define rewrites to prevent root PMG Hub manifest/SW/icon leaks');
+    const expectedRewrites = [
+      ['/manifest.json', '/receiving/manifest.json'],
+      ['/sw.js', '/receiving/sw.js'],
+      ['/icon-192.png', '/receiving/icon-192.png'],
+      ['/icon-512.png', '/receiving/icon-512.png']
+    ];
+    for (const [src, dest] of expectedRewrites) {
+      assert(
+        vercelCfg.rewrites.some(r => r.source === src && r.destination === dest),
+        `vercel.json must rewrite ${src} -> ${dest}`
+      );
+    }
+    assert(
+      Array.isArray(vercelCfg.headers) &&
+      vercelCfg.headers.some(h => h.source === '/(sw\\.js|manifest\\.json)' && JSON.stringify(h.headers).includes('no-cache')),
+      'vercel.json must disable caching on rewritten root /sw.js and /manifest.json'
+    );
+
+    const recHtml = fs.readFileSync(path.join(ROOT, 'receiving', 'index.html'), 'utf8');
+    assert(
+      recHtml.includes('/\\/receiving$/i.test(window.location.pathname)'),
+      'receiving/index.html must include inline trailing-slash redirect guard before manifest link'
+    );
+    assert(
+      recHtml.includes('getRegistrations') && recHtml.includes('pmg-hub-cache-'),
+      'receiving/index.html must self-heal stale root /sw.js registrations and pmg-hub-cache-* entries on standalone origin'
+    );
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

@@ -10,9 +10,14 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="SSJ Stock">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <link rel="manifest" href="./manifest.json">
-  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
-  <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png">
+  <script>
+    if (/\/receiving$/i.test(window.location.pathname)) {
+      window.location.replace(window.location.pathname + '/' + window.location.search + window.location.hash);
+    }
+  </script>
+  <link rel="manifest" href="./manifest.json?v=92">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png?v=92">
+  <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png?v=92">
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
@@ -49,7 +54,7 @@
         </div>
         <div class="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-extrabold">
           <span>PMG PHARMACY KOTA SENTOSA</span>
-          <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">v91</span>
+          <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">v92</span>
         </div>
         <h1 class="text-xl font-black text-slate-900 leading-tight">SSJ Stock Receiving &amp; Tally Checker</h1>
         <p class="text-xs text-slate-500 leading-relaxed">
@@ -114,7 +119,7 @@
             <div class="min-w-0">
               <div class="flex items-center gap-1.5">
                 <h1 class="text-sm font-extrabold truncate">SSJ Stock Tally</h1>
-                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">v91</span>
+                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">v92</span>
               </div>
               <p class="text-[11px] text-teal-200 font-semibold truncate">
                 <i class="fa-solid fa-user-check mr-1"></i>Checker: <span id="recActiveCheckerName">—</span>
@@ -1124,7 +1129,30 @@
     }
 
     if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
+      window.addEventListener('load', async () => {
+        try {
+          // Self-heal if a prior non-trailing-slash visit on Vercel accidentally registered root /sw.js or hub cache
+          const host = String(window.location.hostname || '').toLowerCase();
+          if (!host.endsWith('.github.io')) {
+            if (typeof navigator.serviceWorker.getRegistrations === 'function') {
+              const regs = await navigator.serviceWorker.getRegistrations();
+              for (const r of regs) {
+                const scriptUrl = (r.active && r.active.scriptURL) || (r.waiting && r.waiting.scriptURL) || (r.installing && r.installing.scriptURL) || '';
+                if (scriptUrl && !scriptUrl.includes('/receiving/sw.js')) {
+                  await r.unregister().catch(() => {});
+                }
+              }
+            }
+            if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+              const keys = await caches.keys();
+              for (const k of keys) {
+                if (k.startsWith('pmg-hub-cache-')) {
+                  await caches.delete(k).catch(() => {});
+                }
+              }
+            }
+          }
+        } catch (_) {}
         navigator.serviceWorker.register('./sw.js', { scope: './' })
           .then(reg => { if (reg && typeof reg.update === 'function') reg.update().catch(() => {}); })
           .catch(err => console.warn('[PMG Receiving PWA] SW register notice:', err));

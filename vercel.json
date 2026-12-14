@@ -1,12 +1,24 @@
 {
   "cleanUrls": false,
-  "trailingSlash": false,
+  "trailingSlash": true,
   "redirects": [
     { "source": "/", "destination": "/receiving/", "permanent": false }
+  ],
+  "rewrites": [
+    { "source": "/manifest.json", "destination": "/receiving/manifest.json" },
+    { "source": "/sw.js", "destination": "/receiving/sw.js" },
+    { "source": "/icon-192.png", "destination": "/receiving/icon-192.png" },
+    { "source": "/icon-512.png", "destination": "/receiving/icon-512.png" }
   ],
   "headers": [
     {
       "source": "/receiving/(sw\\.js|manifest\\.json)",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/(sw\\.js|manifest\\.json)",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
       ]
