@@ -133,7 +133,7 @@
             class="rounded border-gray-300 text-emerald-600 focus:ring-emerald-500">
           <span>Reuse WhatsApp Tab (Saves RAM)</span>
         </label>
-        <span id="promoAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300" title="Active PMG Hub build version">v89</span>
+        <span id="promoAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300" title="Active PMG Hub build version">v90</span>
       </div>
     </div>
   </header>
@@ -914,6 +914,17 @@
           </label>
         </div>
 
+        <!-- Chronic Cardiometabolic Drug Filter (HTN / Dyslipidemia / Diabetes) -->
+        <label class="flex items-start gap-2.5 cursor-pointer text-xs bg-teal-50/80 p-3 rounded-xl border border-teal-200">
+          <input type="checkbox" id="promoCsvFilterChronicCheckbox" class="mt-0.5 rounded border-teal-400 text-teal-600 focus:ring-teal-500">
+          <div>
+            <div class="font-extrabold text-teal-950">💊 Auto-Filter Only Anti-Hypertension, Dyslipidemia &amp; Diabetes Meds</div>
+            <div class="text-[11px] text-teal-800 leading-snug mt-0.5">
+              Drop your full POS Schedule Drug CSV directly — automatically picks only BP, Cholesterol &amp; Diabetic customers, skips painkillers/PPIs/antibiotics, deduplicates phones, and strips all drug names for PDPA.
+            </div>
+          </div>
+        </label>
+
         <div class="border-2 border-dashed border-gray-300 hover:border-emerald-500 rounded-2xl p-6 text-center transition cursor-pointer bg-gray-50 hover:bg-emerald-50/30"
           onclick="document.getElementById('promoCsvModalFileInput').click()">
           <i class="fa-solid fa-cloud-arrow-up text-3xl text-emerald-600 mb-2"></i>
@@ -992,7 +1003,7 @@
   <!-- PROMO SCRIPTS (js/data.js provides openUniversalWhatsApp & automatic Google Apps Script URL Shortener) -->
   <script src="../js/data.js?v=20261124_antiban_v1"></script>
   <script src="../js/fy2027-kpi-engine.js?v=20261204_post_meeting_v78"></script>
-  <script src="promo.js?v=20261213_airdoc_v89"></script>
+  <script src="promo.js?v=20261214_chronic_filter_v90"></script>
   <script>
     document.addEventListener('DOMContentLoaded', () => {
       if (typeof initPromoBroadcastModule === 'function') {

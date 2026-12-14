@@ -2963,15 +2963,33 @@ function showPromoToast(msg) {
   }, 3500);
 }
 
-// ─── CSV UPLOAD & IMPORT ──────────────────────────────────────────────────────
+// ─── CSV UPLOAD & IMPORT + CARDIOMETABOLIC (HTN / LIPID / DM) FILTER ──────────
+const PROMO_CARDIO_HTN_RE = /\b(amlodipine|nifedipine|felodipine|lercanidipine|diltiazem|verapamil|hovasc|amlibon|alovasc|vamlo|norvasc|amlopin|adalat|plendil|zanidip|cordipin|valsartan|losartan|telmisartan|irbesartan|candesartan|olmesartan|azilsartan|exforge|amval|diovan|co-diovan|micardis|twinsta|twynsta|cozaar|hyzaar|aprovel|coaprovel|atacand|sevikar|olmetec|losart|telma|valsart|covance|tozaar|prexum|perindopril|enalapril|lisinopril|ramipril|captopril|imidapril|fosinopril|coversyl|coveram|prexanil|perinace|renitec|tritace|zestril|conversyl|propril|perind|atenolol|bisoprolol|metoprolol|carvedilol|nebivolol|propranolol|labetalol|normaten|concor|bisocor|nebilet|betaloc|tenormin|inderal|dilatrend|coryol|bisop|hydrochlorothiazide|hydrochlorzide|hctz|hct|indapamide|chlorthalidone|furosemide|frusemide|spironolactone|eplerenone|bumetanide|amlor|natrilix|lasix|rasitol|aldac|spiro|prazosin|doxazosin|terazosin|methyldopa|clonidine|moxonidine|hydralazine|sacubitril|entresto|cardura|minipress|aldomet|physiotens|triplixam|bi-prexum|lodoz|caduet)\b/i;
+const PROMO_CARDIO_LIPID_RE = /\b(atorvastatin|rosuvastatin|simvastatin|pravastatin|pitavastatin|fluvastatin|lovastatin|liptor|lipitor|storvas|rotaqor|crystorvas|lipiduce|atocor|atorva|crestor|rosuvid|rosucor|rosulip|rosuva|crevast|zyrova|simvor|zocor|simvacor|simva|vasolip|livalo|pravachol|caduet|ezetimibe|ezetrol|vytorin|atozet|rosuzet|ezelip|fenofibrate|gemfibrozil|bezafibrate|ciprofibrate|lipanthyl|ezenol|apo-feno|fenolix|lopid|bezalip|evolocumab|alirocumab|inclisiran|repatha|praluent|omacor|bempedoic)\b/i;
+const PROMO_CARDIO_DM_RE = /\b(metformin|glucophage|diabetmin|metfor|glycomet|empagliflozin|dapagliflozin|canagliflozin|ertugliflozin|luseogliflozin|luseoglifozin|lusefi|jardiance|forxiga|xigduo|synjardy|glyxambi|qtern|invokana|steglatro|sitagliptin|vildagliptin|linagliptin|saxagliptin|alogliptin|teneligliptin|januvia|janumet|galvus|trajenta|onglyza|kombiglyze|sitaglipt|vildag|linaglipt|gliclazide|glimepiride|glibenclamide|glipizide|diamicron|amaryl|daonil|glidiab|glicla|glimep|pioglitazone|acarbose|repaglinide|actos|glucobay|novonorm|semaglutide|liraglutide|dulaglutide|tirzepatide|exenatide|ozempic|rybelsus|victoza|trulicity|mounjaro|saxenda|finerenone|firialta|insulin|lantus|toujeo|tresiba|levemir|novorapid|novomix|humalog|humulin|actrapid|insulatard|mixtard|apidra|ryzodeg|fiasp|soliqua|xultophy|basaglar)\b/i;
+const PROMO_CARDIO_EXCLUDE_ROUTE_RE = /\b(eye\s*drops?|ophthalmic|topical|cream|oint|ointment|shampoo|nasal\s*spray)\b/i;
+
+function classifyCardiometabolicMedication(itemName = '', description = '') {
+  const combined = `${String(itemName || '')} ${String(description || '')}`.trim();
+  if (!combined || PROMO_CARDIO_EXCLUDE_ROUTE_RE.test(combined)) {
+    return { matched: false, htn: false, lipid: false, dm: false };
+  }
+  const htn = PROMO_CARDIO_HTN_RE.test(combined);
+  const lipid = PROMO_CARDIO_LIPID_RE.test(combined);
+  const dm = PROMO_CARDIO_DM_RE.test(combined);
+  return { matched: htn || lipid || dm, htn, lipid, dm };
+}
+
 function openUploadCustomerCsvModal() {
   const modal = document.getElementById('promoCsvUploadModal');
   const mergeRadio = document.getElementById('promoCsvModeMergeActive');
   const newRadio = document.getElementById('promoCsvModeNewCampaign');
+  const chronicCheckbox = document.getElementById('promoCsvFilterChronicCheckbox');
   const activeNameEl = document.getElementById('promoCsvActiveCampaignName');
+  const isHealthScreening = Boolean(promoActiveCampaign && promoActiveCampaign.campaignType === 'health_screening');
   const isHealthOrEmpty = Boolean(
     promoActiveCampaign && (
-      promoActiveCampaign.campaignType === 'health_screening' ||
+      isHealthScreening ||
       !Array.isArray(promoActiveCampaign.customers) ||
       promoActiveCampaign.customers.length === 0
     )
@@ -2983,6 +3001,9 @@ function openUploadCustomerCsvModal() {
     mergeRadio.checked = isHealthOrEmpty;
     newRadio.checked = !isHealthOrEmpty;
   }
+  if (chronicCheckbox) {
+    chronicCheckbox.checked = isHealthScreening;
+  }
   if (modal) modal.classList.remove('hidden');
 }
 window.openUploadCustomerCsvModal = openUploadCustomerCsvModal;
@@ -2993,7 +3014,8 @@ function closeUploadCustomerCsvModal() {
 }
 window.closeUploadCustomerCsvModal = closeUploadCustomerCsvModal;
 
-function parseCsvFileToCustomers(csvText) {
+function parseCsvFileToCustomers(csvText, options = {}) {
+  const filterCardiometabolicOnly = Boolean(options && options.filterCardiometabolicOnly);
   const lines = String(csvText || '').split(/\r?\n/).filter(l => l.trim().length > 0);
   if (lines.length < 2) throw new Error('CSV file is empty or does not contain data.');
 
@@ -3063,10 +3085,17 @@ function parseCsvFileToCustomers(csvText) {
   const customerMap = new Map();
   const productCountMap = {};
   let detectedProductCode = '';
+  let totalRowsScanned = 0;
+  let matchedRows = 0;
+  let skippedNonChronicRows = 0;
+  const htnKeys = new Set();
+  const lipidKeys = new Set();
+  const dmKeys = new Set();
 
   for (let i = headerLineIdx + 1; i < lines.length; i++) {
     const row = parseLine(lines[i]);
     if (row.length < 2) continue;
+    totalRowsScanned++;
 
     if (statusIdx !== -1 && row[statusIdx]) {
       const stVal = row[statusIdx].toLowerCase().trim();
@@ -3093,7 +3122,21 @@ function parseCsvFileToCustomers(csvText) {
     const rawSp = (spIdx !== -1 && row[spIdx] !== undefined) ? row[spIdx] : '';
 
     if (!rawName && !rawPhone) continue;
-    if (rawName.toLowerCase() === 'total' || rawName.toLowerCase() === 'client name') continue;
+    const normUpperName = rawName.toUpperCase();
+    if (normUpperName === 'TOTAL' || normUpperName === 'CLIENT NAME' || normUpperName === 'CASH' || normUpperName === 'WALK IN' || normUpperName === 'WALK-IN') continue;
+
+    if (filterCardiometabolicOnly) {
+      const cls = classifyCardiometabolicMedication(rawItem, rawDesc);
+      if (!cls.matched) {
+        skippedNonChronicRows++;
+        continue;
+      }
+      matchedRows++;
+      const trackKey = rawPhone || normUpperName;
+      if (cls.htn) htnKeys.add(trackKey);
+      if (cls.lipid) lipidKeys.add(trackKey);
+      if (cls.dm) dmKeys.add(trackKey);
+    }
 
     if (rawCode && !detectedProductCode) detectedProductCode = rawCode;
 
@@ -3101,7 +3144,7 @@ function parseCsvFileToCustomers(csvText) {
       productCountMap[rawItem] = (productCountMap[rawItem] || 0) + 1;
     }
 
-    const key = rawPhone || rawName.toUpperCase();
+    const key = rawPhone || normUpperName;
 
     if (!customerMap.has(key)) {
       customerMap.set(key, {
@@ -3150,7 +3193,17 @@ function parseCsvFileToCustomers(csvText) {
   return {
     productName: dominantProduct,
     productCode: detectedProductCode || (codeIdx !== -1 ? 'POS_EXTRACT' : ''),
-    customers
+    customers,
+    phoneColumnMissing: phoneIdx === -1,
+    filterStats: {
+      filterCardiometabolicOnly,
+      totalRowsScanned,
+      matchedRows,
+      skippedNonChronicRows,
+      htnCustomers: htnKeys.size,
+      lipidCustomers: lipidKeys.size,
+      dmCustomers: dmKeys.size
+    }
   };
 }
 
@@ -3233,6 +3286,12 @@ function handlePromoCsvFileInput(event) {
       ? mergeRadio.checked
       : (promoActiveCampaign && promoActiveCampaign.campaignType === 'health_screening')
   );
+  const chronicCheckbox = document.getElementById('promoCsvFilterChronicCheckbox');
+  const filterCardiometabolicOnly = Boolean(
+    chronicCheckbox
+      ? chronicCheckbox.checked
+      : (promoActiveCampaign && promoActiveCampaign.campaignType === 'health_screening')
+  );
 
   const readFileAsText = (file) => new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -3245,22 +3304,43 @@ function handlePromoCsvFileInput(event) {
     try {
       const combinedCustomers = [];
       let primaryParsed = null;
+      let anyPhoneColumnPresent = false;
+      let totalSkippedNonChronic = 0;
+      let totalRowsScanned = 0;
       csvTexts.forEach(txt => {
-        const parsed = parseCsvFileToCustomers(txt);
+        const parsed = parseCsvFileToCustomers(txt, { filterCardiometabolicOnly });
+        if (!parsed.phoneColumnMissing) anyPhoneColumnPresent = true;
+        if (parsed.filterStats) {
+          totalSkippedNonChronic += parsed.filterStats.skippedNonChronicRows || 0;
+          totalRowsScanned += parsed.filterStats.totalRowsScanned || 0;
+        }
         if (!primaryParsed && parsed.customers.length > 0) primaryParsed = parsed;
         parsed.customers.forEach(c => combinedCustomers.push(c));
       });
 
       if (combinedCustomers.length === 0) {
-        alert('No valid customer records could be found in the selected CSV file(s).');
+        alert(
+          filterCardiometabolicOnly
+            ? 'No customers taking Anti-Hypertension, Dyslipidemia, or Diabetic medications were found in the selected CSV file(s).'
+            : 'No valid customer records could be found in the selected CSV file(s).'
+        );
+        return;
+      }
+
+      if (!anyPhoneColumnPresent) {
+        alert(
+          `Found ${combinedCustomers.length} qualifying customers (from ${totalRowsScanned} rows), but this CSV does NOT contain a Phone Number column!\n\n` +
+          `In your POS report export, please make sure "Recipient Contact" or "Client Mobile" is ticked (not just "Client Alternate Lookup"), then upload again so WhatsApp can send to their mobile numbers.`
+        );
         return;
       }
 
       if (shouldMergeIntoActive && promoActiveCampaign) {
         const res = importCustomersIntoActiveCampaign(combinedCustomers, { replace: false });
         closeUploadCustomerCsvModal();
-        const dupNote = res.skippedDuplicates > 0 ? ` (${res.skippedDuplicates} duplicates auto-merged)` : '';
-        showPromoToast(`Added ${res.added} unique customers into ${promoActiveCampaign.name}${dupNote}! Total: ${res.total}`);
+        const dupNote = res.skippedDuplicates > 0 ? ` · ${res.skippedDuplicates} duplicates merged` : '';
+        const filterNote = filterCardiometabolicOnly ? ` · Filtered HTN/Lipid/DM only (${totalSkippedNonChronic} non-chronic rows skipped)` : '';
+        showPromoToast(`Added ${res.added} unique customers into ${promoActiveCampaign.name}${dupNote}${filterNote}! Total: ${res.total}`);
         return;
       }
 
@@ -4695,6 +4775,7 @@ if (typeof window !== 'undefined') {
   window.getCustomerSentStatus = getCustomerSentStatus;
   window.setCustomerSentStatus = setCustomerSentStatus;
   window.parseCsvFileToCustomers = parseCsvFileToCustomers;
+  window.classifyCardiometabolicMedication = classifyCardiometabolicMedication;
   window.sanitizeCustomerForHealthScreeningPdpa = sanitizeCustomerForHealthScreeningPdpa;
   window.importCustomersIntoActiveCampaign = importCustomersIntoActiveCampaign;
   window.copyPosterToClipboard = copyPosterToClipboard;

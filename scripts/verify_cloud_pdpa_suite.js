@@ -5561,6 +5561,70 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(els.custAirDocInfoCard.classList.contains('hidden'), true, 'Switching away from AirDoc must hide #custAirDocInfoCard');
   });
 
+  test('Schedule Drug CSV Auto-Filter for Anti-Hypertension, Dyslipidemia & Diabetes + Missing Phone Column Guard (v90)', () => {
+    const promoSrc = fs.readFileSync(path.join(ROOT, 'promo', 'promo.js'), 'utf8');
+    const mirrorSrc = fs.readFileSync(path.join(ROOT, 'js', 'promo-broadcast.js'), 'utf8');
+    assert.strictEqual(promoSrc, mirrorSrc, 'promo/promo.js and js/promo-broadcast.js must remain byte-for-byte identical');
+
+    const promoHtml = fs.readFileSync(path.join(ROOT, 'promo', 'index.html'), 'utf8');
+    assert(promoHtml.includes('id="promoCsvFilterChronicCheckbox"'), 'promo/index.html must include chronic HTN/Lipid/DM CSV filter checkbox');
+
+    const sb = createBrowserSandbox();
+    vm.runInContext(promoSrc, sb.ctx);
+    const classify = sb.win.classifyCardiometabolicMedication;
+    assert.strictEqual(typeof classify, 'function', 'classifyCardiometabolicMedication must be exported');
+
+    // Positive checks across all 3 therapeutic classes + KS01 POS spelling variants
+    assert.strictEqual(classify('HOVID HOVASC 10MG TAB', 'AMLODIPINE 10MG').htn, true);
+    assert.strictEqual(classify('NOVARTIS EXFORGE 10/160MG TAB', 'AMLODIPINE 10MG+VALSARTAN 160MG').htn, true);
+    assert.strictEqual(classify('GOODSCIENCE HYDROCHLORZIDE-50 TAB', 'HYDROCHLORZIDE 50MG').htn, true);
+    assert.strictEqual(classify('SANDOZ ROTAQOR 20MG TAB', 'ATORVASTATIN 20MG').lipid, true);
+    assert.strictEqual(classify('DUOPHARMA EZENOL 160MG TAB', 'FENOFIBRATE 160MG').lipid, true);
+    assert.strictEqual(classify('LIVALO 2MG TAB', 'HMG-COA REDUCTASE INHIBITOR').lipid, true);
+    assert.strictEqual(classify('BI JARDIANCE DUO 12.5/1000MG', 'EMPAGLIFLOZIN 12.5MG+METFORMIN 1000MG').dm, true);
+    assert.strictEqual(classify('LUSEFI 5MG TAB 10S', 'LUSEOGLIFOZIN 5MG').dm, true);
+    assert.strictEqual(classify('FIRIALTA 10MG TAB 28S', 'FINERENONE 10MG').dm, true);
+
+    // Negative checks: non-HTN/Lipid/DM schedule drugs & eye drops / topicals MUST be excluded
+    assert.strictEqual(classify('BIOWELL PENSIC TAB 450MG/35MG', 'PARACETAMOL 450MG+ORPHENADRINE 35MG').matched, false);
+    assert.strictEqual(classify('GRACURE GELOXIB 200MG CAP', 'CELECOXIB 200MG').matched, false);
+    assert.strictEqual(classify('VENCID 40MG TAB', 'PANTOPRAZOLE 40MG').matched, false);
+    assert.strictEqual(classify('DUOPHARMA PROCHLOR 5MG TAB', 'PROCHLORPERAZINE 5MG').matched, false);
+    assert.strictEqual(classify('DUOPHARMA OPTIMOL 0.5% EYEDROPS 5ML', 'TIMOLOL 0.5%').matched, false);
+    assert.strictEqual(classify('JEWIM MINOXIDIL TOPICAL SOLUTION 5%', 'MINOXIDIL').matched, false);
+    assert.strictEqual(classify('SANDOZ HEMAPIX 5MG TAB', 'APIXABAN 5MG').matched, false);
+
+    // End-to-end POS Schedule Drug CSV parse with filterCardiometabolicOnly: true
+    const samplePosCsv = [
+      '@@##Write Time:14122026 043216',
+      'Sales Date,Client Name,Category,Item Code,Item Name,Description ,Price ,Sales Quantity,Recipient Contact',
+      '14/06/2026,VOON TZE MIN,SCHE-DRU,101731,APO-FENO SP 160MG TAB,FENOFIBRATE TAB,33,1,60138292238',
+      '14/06/2026,VOON TZE MIN,SCHE-DRU,136772,BIOWELL PENSIC TAB,PCM 450MG / ORPHENADRINE 35MG,4,1,60138292238',
+      '14/06/2026,PETER RAMBLI,SCHE-DRU,101868,PROCHLOR 5MG TAB,PROCHLORPERAZINE 5MG,2,1,60198887777',
+      '14/06/2026,TAN LAI HOCK,SCHE-DRU,110403,XIGDUO XR 5/1000MG TAB,DAPAGLIFLOZIN/METFORMIN HCL,113,1,60128881234',
+      '14/06/2026,DORA ATHAN,SCHE-DRU,101427,HOVASC 10MG TAB,AMLODIPINE BESILATE,3.7,5,60168889999',
+      '14/06/2026,JANICE TAN,SCHE-DRU,101858,VENCID 40MG TAB,PANTOPRAZOLE 40MG,12,1,60178885555'
+    ].join('\n');
+
+    const res = sb.win.parseCsvFileToCustomers(samplePosCsv, { filterCardiometabolicOnly: true });
+    assert.strictEqual(res.phoneColumnMissing, false);
+    assert.strictEqual(res.customers.length, 3, 'Must keep ONLY the 3 HTN/Lipid/DM customers (Voon, Tan, Dora) and exclude Peter & Janice');
+    assert.strictEqual(res.filterStats.skippedNonChronicRows, 3);
+    assert.strictEqual(res.filterStats.htnCustomers, 1);
+    assert.strictEqual(res.filterStats.lipidCustomers, 1);
+    assert.strictEqual(res.filterStats.dmCustomers, 1);
+
+    // Missing phone column detection (e.g. Client Alternate Lookup only)
+    const noPhoneCsv = [
+      '@@##Write Time:14122026 043216',
+      'Sales Date,Client Name,Category,Item Name,Description ,Client Alternate Lookup',
+      '14/06/2026,DORA ATHAN,SCHE-DRU,HOVASC 10MG TAB,AMLODIPINE BESILATE,996600337989'
+    ].join('\n');
+    const noPhoneRes = sb.win.parseCsvFileToCustomers(noPhoneCsv, { filterCardiometabolicOnly: true });
+    assert.strictEqual(noPhoneRes.phoneColumnMissing, true, 'Must flag phoneColumnMissing when CSV only has Client Alternate Lookup');
+    assert.strictEqual(noPhoneRes.customers.length, 1);
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();
