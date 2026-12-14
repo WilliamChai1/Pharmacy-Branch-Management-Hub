@@ -4823,7 +4823,7 @@ function scoreGeneratedSchedule(res) {
   const AM = new Set(['8H_0730-1630', '4H_0730-1130', '5H_0730-1230']);
   const PM = new Set(['8H_1230-2130', '5H_1630-2130']);
   let score = 0;
-  const fixedPref = (currentTeammates || []).filter(t => isFixedPreferenceRosterMember(t) && t.dayPrefs);
+  const fixedPref = (currentTeammates || []).filter(t => (isFixedPreferenceRosterMember(t) || hasStrictExplicitDayPrefs(t)) && t.dayPrefs);
   res.days.forEach(d => {
     let am = 0, fAm = 0, pm = 0, fPm = 0, work = 0, srA = 0, trA = 0, srP = 0, trP = 0;
     Object.entries(d.shifts || {}).forEach(([id, sh]) => {
@@ -4839,23 +4839,44 @@ function scoreGeneratedSchedule(res) {
     if (!HOLIDAYS_2026_SARAWAK[d.date]) fixedPref.forEach(tm => {
       const pref = tm.dayPrefs[d.dayOfWeek];
       const sh = d.shifts ? d.shifts[tm.empNo] : null;
-      if (pref === 'RD' && sh !== 'RD') score += 10;
-      else if (pref === 'Morning Preferred' && sh !== '8H_0730-1630') score += 10;
-      else if (isAnyHalfDayPref(pref) && sh !== '5H_0730-1230' && sh !== '5H_1630-2130') score += 10;
+      if (pref === 'RD' && sh !== 'RD') score += 500;
+      else if (pref === 'Morning Preferred' && sh !== '8H_0730-1630') score += 500;
+      else if (pref === 'Night Preferred' && sh !== '8H_1230-2130' && sh !== '5H_1630-2130') score += 500;
+      else if (isAnyHalfDayPref(pref) && sh !== '5H_0730-1230' && sh !== '5H_1630-2130') score += 500;
     });
   });
+  // AM/PM spread across the rotating pool must stay <= 2 (shared-fairness rule)
+  const pool = (currentTeammates || []).filter(t => !isFixedAnchorTeammate(t));
+  if (pool.length > 1) {
+    const amT = {}, pmT = {};
+    pool.forEach(t => { amT[t.empNo] = 0; pmT[t.empNo] = 0; });
+    res.days.forEach(d => pool.forEach(t => {
+      const sh = d.shifts ? d.shifts[t.empNo] : null;
+      if (AM.has(sh)) amT[t.empNo]++;
+      if (PM.has(sh)) pmT[t.empNo]++;
+    }));
+    const sp = o => { const v = Object.values(o); return Math.max(...v) - Math.min(...v); };
+    score += Math.max(0, sp(amT) - 2) * 300 + Math.max(0, sp(pmT) - 2) * 300;
+  }
   return score;
 }
 
 // Randomised tie-breaking means a single run may leave an avoidable gap; keep the best of several attempts.
 function runHeuristicScheduleGenerator(branchVal, year, month, totalDays) {
-  let best = null, bestScore = Infinity;
-  for (let attempt = 0; attempt < 10; attempt++) {
+  const initialRegistry = JSON.parse(JSON.stringify(loadShiftRegistry(branchVal) || {}));
+  let best = null, bestScore = Infinity, bestRegistry = initialRegistry;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    saveShiftRegistry(branchVal, JSON.parse(JSON.stringify(initialRegistry)));
     const res = runHeuristicScheduleGeneratorOnce(branchVal, year, month, totalDays);
     const sc = scoreGeneratedSchedule(res);
-    if (sc < bestScore) { best = res; bestScore = sc; }
+    if (sc < bestScore) {
+      best = res;
+      bestScore = sc;
+      bestRegistry = JSON.parse(JSON.stringify(loadShiftRegistry(branchVal) || {}));
+    }
     if (sc === 0) break;
   }
+  saveShiftRegistry(branchVal, bestRegistry);
   return best;
 }
 

@@ -21,14 +21,13 @@
   // ─── KS01 BRANCH PERSONNEL ───────────────────────────────────────────────────
   const BRANCH_STAFF = [
     { name: 'William Chai', position: 'Branch Manager / Pharmacist-in-Charge', rph: '', isRx: true },
-    { name: 'Kenix Foo', position: 'Fully Registered Pharmacist (FRP)', rph: '', isRx: true },
-    { name: 'Christina Lau', position: 'Provisional Registered Pharmacist (PRP)', rph: '', isRx: true },
-    { name: 'Ting Siew Ling', position: 'Pharmacy Assistant / Senior Counter', rph: '', isRx: false },
-    { name: 'Louna Yii', position: 'Pharmacy Assistant / Dispensary', rph: '', isRx: false },
-    { name: 'Penny Wong', position: 'Pharmacy Assistant / Customer Service', rph: '', isRx: false },
-    { name: 'Fiona Tan', position: 'Pharmacy Assistant / Inventory Custodian', rph: '', isRx: false },
-    { name: 'Nurhafizah binti Ahmad', position: 'Pharmacy Assistant / Counter', rph: '', isRx: false },
-    { name: 'Farizin bin Rosli', position: 'Pharmacy Assistant / Logistics & Counter', rph: '', isRx: false }
+    { name: 'Haniesha Louna Anak Dageng', position: 'Pharmacy Assistant / Dispensary', rph: '', isRx: false },
+    { name: 'Fiona Fiena Anak James', position: 'Pharmacy Assistant / Inventory Custodian', rph: '', isRx: false },
+    { name: 'Nurhafizah Binti Pauli', position: 'Pharmacy Assistant / Counter', rph: '', isRx: false },
+    { name: 'Jong Pei Choo', position: 'Pharmacy Assistant / Customer Service', rph: '', isRx: false },
+    { name: 'Muhammad Nur Farizin Bin Abdullah', position: 'Pharmacy Assistant / Logistics & Counter', rph: '', isRx: false },
+    { name: 'Vanessa Anak Blaise', position: 'Trainee Pharmacy Assistant', rph: '', isRx: false },
+    { name: 'Agnes Azliana Anak Johnny', position: 'Trainee Pharmacy Assistant', rph: '', isRx: false }
   ];
 
   // ─── COMPANY PROFILES ────────────────────────────────────────────────────────
@@ -124,8 +123,8 @@
 
   let incidentState = {
     branch: 'PMG Pharmacy Kota Sentosa',
-    employeeName: 'Christina Lau',
-    employeePosition: 'Provisional Registered Pharmacist (PRP)',
+    employeeName: 'Haniesha Louna Anak Dageng',
+    employeePosition: 'Pharmacy Assistant / Dispensary',
     managerName: 'William Chai',
     managerPosition: 'Branch Manager / Pharmacist-in-Charge',
     date: new Date().toISOString().slice(0, 10),
@@ -133,7 +132,7 @@
     location: 'PMG Pharmacy Kota Sentosa (Dispensary Area)',
     description: 'During peak afternoon dispensary shift, a near-miss labelling event was detected during the standard secondary pharmacist check. A dispensing box of Amlodipine 5mg was labelled with instructions intended for Amlodipine 10mg. The error was caught prior to patient handover at the counter, and no incorrect medication was issued.',
     explanation: 'The counter was managing high patient load while coordinating patient care appointments. The similarity of packaging between 5mg and 10mg strengths contributed to the mislabel. Accepted responsibility and immediately corrected label.',
-    witness: 'Ting Siew Ling (Senior Counter Assistant) & Kenix Foo (Pharmacist)',
+    witness: 'Fiona Fiena Anak James (Pharmacy Assistant) & William Chai (Pharmacist)',
     actionVerbal: true,
     actionWritten: false,
     actionProbation: false,
@@ -1610,18 +1609,20 @@
               <div class="grid grid-cols-2 gap-2">
                 <div>
                   <label class="block font-bold text-gray-700 mb-0.5">Employee Name</label>
-                  <select id="incEmp" onchange="window.pmgAdminUtils.handleIncidentStaffSelect('employee', this.value)"
+                  <input type="text" id="incEmp" list="incStaffList" autocomplete="off" placeholder="Type any name (or pick a teammate)"
+                    value="${escapeHtml(incidentState.employeeName)}"
+                    oninput="window.pmgAdminUtils.handleIncidentStaffSelect('employee', this.value)"
+                    onchange="window.pmgAdminUtils.handleIncidentStaffSelect('employee', this.value)"
                     class="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-xs font-semibold focus:ring-2 focus:ring-rose-400 outline-none">
-                    ${BRANCH_STAFF.map(st => `
-                      <option value="${escapeHtml(st.name)}" ${incidentState.employeeName === st.name ? 'selected' : ''}>
-                        ${escapeHtml(st.name)}
-                      </option>
-                    `).join('')}
-                  </select>
+                  <datalist id="incStaffList">
+                    ${BRANCH_STAFF.map(st => `<option value="${escapeHtml(st.name)}">${escapeHtml(st.position)}</option>`).join('')}
+                  </datalist>
                 </div>
                 <div>
                   <label class="block font-bold text-gray-700 mb-0.5">Title / Position</label>
-                  <input type="text" id="incEmpPos" value="${escapeHtml(incidentState.employeePosition)}" onchange="window.pmgAdminUtils.updateIncField('employeePosition', this.value)"
+                  <input type="text" id="incEmpPos" value="${escapeHtml(incidentState.employeePosition)}"
+                    oninput="window.pmgAdminUtils.updateIncField('employeePosition', this.value)"
+                    onchange="window.pmgAdminUtils.updateIncField('employeePosition', this.value)"
                     class="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-xs outline-none">
                 </div>
               </div>
@@ -1629,18 +1630,17 @@
               <div class="grid grid-cols-2 gap-2">
                 <div>
                   <label class="block font-bold text-gray-700 mb-0.5">Manager Name</label>
-                  <select id="incMgr" onchange="window.pmgAdminUtils.handleIncidentStaffSelect('manager', this.value)"
+                  <input type="text" id="incMgr" list="incStaffList" autocomplete="off" placeholder="Type any name"
+                    value="${escapeHtml(incidentState.managerName)}"
+                    oninput="window.pmgAdminUtils.handleIncidentStaffSelect('manager', this.value)"
+                    onchange="window.pmgAdminUtils.handleIncidentStaffSelect('manager', this.value)"
                     class="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-xs font-semibold focus:ring-2 focus:ring-rose-400 outline-none">
-                    ${BRANCH_STAFF.map(st => `
-                      <option value="${escapeHtml(st.name)}" ${incidentState.managerName === st.name ? 'selected' : ''}>
-                        ${escapeHtml(st.name)}
-                      </option>
-                    `).join('')}
-                  </select>
                 </div>
                 <div>
                   <label class="block font-bold text-gray-700 mb-0.5">Manager Title</label>
-                  <input type="text" id="incMgrPos" value="${escapeHtml(incidentState.managerPosition)}" onchange="window.pmgAdminUtils.updateIncField('managerPosition', this.value)"
+                  <input type="text" id="incMgrPos" value="${escapeHtml(incidentState.managerPosition)}"
+                    oninput="window.pmgAdminUtils.updateIncField('managerPosition', this.value)"
+                    onchange="window.pmgAdminUtils.updateIncField('managerPosition', this.value)"
                     class="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-xs outline-none">
                 </div>
               </div>
@@ -1737,17 +1737,23 @@
   }
 
   pmgAdminUtils.handleIncidentStaffSelect = function(type, name) {
-    const found = BRANCH_STAFF.find(s => s.name === name);
-    if (!found) return;
-    if (type === 'employee') {
-      incidentState.employeeName = found.name;
-      incidentState.employeePosition = found.position;
-    } else {
-      incidentState.managerName = found.name;
-      incidentState.managerPosition = found.position;
+    // Free-text: accept any name (internal teammate, relief staff, HQ, driver, customer, etc.).
+    // If it matches a known branch teammate (case-insensitive), auto-fill the title/position too.
+    const raw = String(name || '');
+    const typed = raw.trim();
+    const found = BRANCH_STAFF.find(s => s.name.toLowerCase() === typed.toLowerCase());
+    const nameKey = type === 'employee' ? 'employeeName' : 'managerName';
+    const posKey = type === 'employee' ? 'employeePosition' : 'managerPosition';
+    const posInputId = type === 'employee' ? 'incEmpPos' : 'incMgrPos';
+    incidentState[nameKey] = found ? found.name : raw;
+    if (found) {
+      incidentState[posKey] = found.position;
+      const posEl = document.getElementById(posInputId);
+      if (posEl) posEl.value = found.position;
     }
     persistIncident();
-    renderIncidentTab();
+    const sheet = document.getElementById('incidentLiveSheetContainer');
+    if (sheet) sheet.innerHTML = buildOfficialIncidentReportHTML();
   };
 
   pmgAdminUtils.updateIncField = function(field, val) {
@@ -1759,12 +1765,12 @@
 
   pmgAdminUtils.loadIncidentPreset = function(presetKey) {
     if (presetKey === 'nearmiss') {
-      incidentState.employeeName = 'Christina Lau';
-      incidentState.employeePosition = 'Provisional Registered Pharmacist (PRP)';
+      incidentState.employeeName = 'Haniesha Louna Anak Dageng';
+      incidentState.employeePosition = 'Pharmacy Assistant / Dispensary';
       incidentState.location = 'PMG Pharmacy Kota Sentosa (Dispensary Area)';
       incidentState.description = 'During peak dispensary hours, a near-miss labelling event occurred during pre-dispensing preparation. Amlodipine 5mg was affixed with a label stating 10mg. The error was identified and intercepted during the secondary pharmacist cross-check. No wrong dosage was dispensed to the patient.';
       incidentState.explanation = 'Heavy counter queue and phone enquiries caused brief distraction. Amlodipine 5mg and 10mg boxes were temporarily arranged beside each other on the active dispensing counter.';
-      incidentState.witness = 'Ting Siew Ling (Senior Counter Assistant) & Kenix Foo (Pharmacist)';
+      incidentState.witness = 'Fiona Fiena Anak James (Pharmacy Assistant) & William Chai (Pharmacist)';
       incidentState.actionVerbal = true;
       incidentState.actionWritten = false;
       incidentState.actionProbation = false;
@@ -1773,12 +1779,12 @@
       incidentState.actionOther = false;
       incidentState.explanationAction = 'Verbal warning and counseling given. Executed immediate dispensary 5S segregation separating different dosages with color-coded shelf tags.';
     } else if (presetKey === 'till') {
-      incidentState.employeeName = 'Penny Wong';
+      incidentState.employeeName = 'Jong Pei Choo';
       incidentState.employeePosition = 'Pharmacy Assistant / Customer Service';
       incidentState.location = 'PMG Pharmacy Kota Sentosa (Cashier Counter 2)';
       incidentState.description = 'Upon End-of-Day cash reconciliation and POS drawer settlement at 21:30 close, Counter Till 2 recorded a cash shortage variance of RM 50.00 against the system register report.';
       incidentState.explanation = 'An elderly customer paid with a RM 100 note for a RM 50 transaction during evening rush. Mistakenly issued change for RM 100 rather than RM 50.';
-      incidentState.witness = 'Farizin bin Rosli (Counter Closing Staff)';
+      incidentState.witness = 'Muhammad Nur Farizin Bin Abdullah (Counter Closing Staff)';
       incidentState.actionVerbal = true;
       incidentState.actionWritten = false;
       incidentState.actionProbation = false;
@@ -1787,7 +1793,7 @@
       incidentState.actionOther = false;
       incidentState.explanationAction = 'Cash count double-check protocol reinforced: staff must verbally repeat cash tendered and change due before placing money into the till.';
     } else if (presetKey === 'tardy') {
-      incidentState.employeeName = 'Farizin bin Rosli';
+      incidentState.employeeName = 'Muhammad Nur Farizin Bin Abdullah';
       incidentState.employeePosition = 'Pharmacy Assistant / Logistics & Counter';
       incidentState.location = 'PMG Pharmacy Kota Sentosa';
       incidentState.description = 'Failed to report for scheduled morning opening shift at 07:30 without prior emergency notice. Arrived at branch at 09:15 (1 hour 45 minutes tardy), delaying morning store opening routine.';
@@ -1801,7 +1807,7 @@
       incidentState.actionOther = false;
       incidentState.explanationAction = 'First written warning issued per company attendance guidelines. Employee reminded that timely notification is compulsory to ensure store floor coverage.';
     } else if (presetKey === 'coldchain') {
-      incidentState.employeeName = 'Fiona Tan';
+      incidentState.employeeName = 'Fiona Fiena Anak James';
       incidentState.employeePosition = 'Pharmacy Assistant / Inventory Custodian';
       incidentState.location = 'PMG Pharmacy Kota Sentosa (Vaccine & Insulin Refrigerator)';
       incidentState.description = 'Daily morning temperature monitoring log at 07:45 indicated the primary pharmaceutical refrigerator temperature rose to 11.2°C (exceeding standard cold chain range of 2°C to 8°C). Investigation revealed the magnetic door gasket was not sealed tightly overnight.';

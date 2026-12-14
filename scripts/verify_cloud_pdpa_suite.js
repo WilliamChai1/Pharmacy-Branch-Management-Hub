@@ -5838,6 +5838,41 @@ function createBrowserSandbox(fetchImpl) {
     assert(savedCsvContent.includes('PMG04501,AGNES AZLIANA ANAK JOHNNY,'), 'Rymnet CSV export must contain PMG04501,AGNES AZLIANA ANAK JOHNNY row');
   });
 
+  test('Incident Report — Employee/Manager Name are free-text (any person) with correct KS01 roster suggestions (v94)', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'js', 'commercial-admin.js'), 'utf8');
+    assert(/<input type="text" id="incEmp"[^>]*list="incStaffList"/.test(src), 'Employee Name must be a free-text input with datalist suggestions');
+    assert(!/<select id="incEmp"/.test(src), 'Employee Name must no longer be a restricted <select>');
+    assert(/<input type="text" id="incMgr"/.test(src), 'Manager Name must be free-text too');
+    [
+      'Haniesha Louna Anak Dageng', 'Fiona Fiena Anak James', 'Nurhafizah Binti Pauli', 'Jong Pei Choo',
+      'Muhammad Nur Farizin Bin Abdullah', 'Vanessa Anak Blaise', 'Agnes Azliana Anak Johnny'
+    ].forEach(n => assert(src.includes(`name: '${n}'`), `Roster suggestion missing: ${n}`));
+    ['Penny Wong', 'Farizin bin Rosli', 'Fiona Tan', 'Louna Yii', 'Nurhafizah binti Ahmad', 'Kenix Foo', 'Ting Siew Ling'].forEach(n =>
+      assert(!src.includes(n), `Stale wrong teammate name still present: ${n}`));
+
+    // Runtime verification: typing an arbitrary external person works and updates the official sheet preview; matching a KS01 teammate auto-fills position
+    const sb = createBrowserSandbox();
+    const sheetEl = { innerHTML: '' };
+    const empPosEl = { value: '' };
+    const origGetById = sb.ctx.document.getElementById;
+    sb.ctx.document.getElementById = (id) => {
+      if (id === 'incidentLiveSheetContainer') return sheetEl;
+      if (id === 'incEmpPos') return empPosEl;
+      return origGetById ? origGetById(id) : null;
+    };
+    vm.runInContext(src, sb.ctx);
+    vm.runInContext(`window.pmgAdminUtils.handleIncidentStaffSelect('employee', 'Ahmad Delivery Driver (External)');`, sb.ctx);
+    const savedCustom = JSON.parse(sb.ctx.localStorage.getItem('pmg_admin_incident_data'));
+    assert.strictEqual(savedCustom.employeeName, 'Ahmad Delivery Driver (External)', 'Must accept any free-text employee name');
+    assert(sheetEl.innerHTML.includes('Ahmad Delivery Driver (External)'), 'Official preview sheet must display custom typed name');
+
+    vm.runInContext(`window.pmgAdminUtils.handleIncidentStaffSelect('employee', 'Agnes Azliana Anak Johnny');`, sb.ctx);
+    const savedRoster = JSON.parse(sb.ctx.localStorage.getItem('pmg_admin_incident_data'));
+    assert.strictEqual(savedRoster.employeeName, 'Agnes Azliana Anak Johnny', 'Must accept roster teammate name');
+    assert.strictEqual(savedRoster.employeePosition, 'Trainee Pharmacy Assistant', 'Matching roster teammate must auto-fill position');
+    assert.strictEqual(empPosEl.value, 'Trainee Pharmacy Assistant', 'Position input DOM value must auto-fill in-place');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();
