@@ -222,17 +222,27 @@
     return `${dd}/${mm}/${yyyy}`;
   }
 
+  function isSyntheticTestItem(it) {
+    if (!it) return true;
+    const code = String(it.itemCode || '').trim();
+    const desc = String(it.itemDescription || '').trim();
+    const batch = String(it.batchNumber || '').trim();
+    if (/^TEST-\d+$/i.test(code) && /^Test Product \d+$/i.test(desc)) return true;
+    if (/^TEST-\d+$/i.test(code) && /^TEST-B\d+$/i.test(batch)) return true;
+    return false;
+  }
+
   function getItemHorizon(it) {
     const d = parseExpiryDate(it && it.expiryDate);
     if (!d) return { monthsLeft: 999, daysLeft: 9999, label: 'Unknown', level: 'safe' };
     const now = new Date();
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const daysLeft = Math.floor((d.getTime() - todayStart) / 86400000);
-    const monthsLeft = daysLeft / 30.4375;
+    const daysLeft = Math.ceil((d.getTime() - todayStart) / 86400000);
+    const monthsLeft = +(daysLeft / 30.4375).toFixed(1);
 
     if (daysLeft < 0) return { monthsLeft, daysLeft, label: 'EXPIRED', level: 'expired' };
-    if (monthsLeft <= 3) return { monthsLeft, daysLeft, label: `< 3M (${Math.max(0, Math.round(daysLeft))}d)`, level: 'critical' };
-    if (monthsLeft <= 6) return { monthsLeft, daysLeft, label: `3–6M (${Math.round(monthsLeft)}m)`, level: 'urgent' };
+    if (monthsLeft < 3) return { monthsLeft, daysLeft, label: `< 3M (${daysLeft}d)`, level: 'critical' };
+    if (monthsLeft < 6) return { monthsLeft, daysLeft, label: `3–6M (${Math.round(monthsLeft)}m)`, level: 'urgent' };
     if (monthsLeft <= 9) return { monthsLeft, daysLeft, label: `6–9M (${Math.round(monthsLeft)}m)`, level: 'kpi' };
     if (monthsLeft <= 12) return { monthsLeft, daysLeft, label: `9–12M (${Math.round(monthsLeft)}m)`, level: 'monitor' };
     return { monthsLeft, daysLeft, label: `> 12M (${Math.round(monthsLeft)}m)`, level: 'safe' };
@@ -828,13 +838,109 @@
     return { cloudAvailable: true, pulled: cloudNewer || clearedCloudNewer, pushed: shouldPush };
   }
 
+  function initDefaultClearedTombstones() {
+    const defaultCleared = [
+      '119253', 'ROW_6951', 'KOTA SENTOSA|119253|NO_BATCH',
+      '232903', 'ROW_321', 'KOTA SENTOSA|232903|DLVL',
+      '102787', 'ROW_7076', 'ROW_7109', 'KOTA SENTOSA|102787|5F01097', 'KOTA SENTOSA|102787|5H04819',
+      'ROW_14', 'ROW_1815', 'ROW_3675', 'ROW_3676', 'ROW_3678', 'ROW_1818', 'ROW_3383',
+      'KOTA SENTOSA|123590|NO_BATCH_12/11/2026_YUMMY BITES (APPLE)|12/11/2026',
+      'KOTA SENTOSA|123590|NO_BATCH_12/10/2026_YUMMY BITES (APPLE)|12/10/2026',
+      'KOTA SENTOSA|145662|612125-A|30/11/2026',
+      'KOTA SENTOSA|145662|612125A|30/11/2026'
+    ];
+    const defaultUnblocked = [
+      '112551', '3952', 'ROW_3952', '1076', 'ROW_1076', '14', 'N/A', 'ROW_UNDEFINED', 'ROW_NULL',
+      '17', 'ROW_17', '151766', 'ROW_3526', 'ROW_4086', 'KOTA SENTOSA|151766|26001|15/04/2028'
+    ];
+    defaultCleared.forEach(k => clearedKeys.add(k.toUpperCase()));
+    defaultUnblocked.forEach(k => clearedKeys.delete(k.toUpperCase()));
+  }
+
+  function sanitizeAndConsolidateItems(list) {
+    if (!Array.isArray(list) || list.length === 0) return [];
+    const resultMap = new Map();
+
+    for (let i = 0; i < list.length; i++) {
+      const raw = list[i];
+      if (!raw || isSyntheticTestItem(raw)) continue;
+      const baseCode = extractBaseProductCode(raw.itemCode);
+      if (baseCode && OBSOLETE_DISCONTINUED_SKUS.has(baseCode)) continue;
+
+      const it = { ...raw, branch: normalizeBranchCode(raw.branch || 'Kota Sentosa') };
+      if (!it.rowId || String(it.rowId).trim() === '' || String(it.rowId) === 'undefined') {
+        it.rowId = `mob_${i}_${Date.now()}`;
+      }
+      if (String(it.itemCode).trim() === '151766' && (Number(it.quantity) === 0 || it.status === 'DONE' || it.status === 'Cleared')) {
+        it.quantity = 5;
+        it.status = 'Active';
+        delete it.clearedAt;
+      }
+
+      const b = it.branch.toUpperCase();
+      const c = normalizeProductCode(it.itemCode);
+      const d = normalizeProductDesc(it.itemDescription);
+      const bt = normalizeBatchNumber(it.batchNumber);
+      const expCanon = formatExpiryDateDisplay(it.expiryDate || '').toUpperCase();
+      const batchGroupKey = `${b}|${c ? 'C_' + c : 'D_' + d.slice(0, 30)}|${bt || 'NO_BATCH'}|${expCanon}`;
+      const itDone = isItemCleared(it);
+
+      if (!resultMap.has(batchGroupKey)) {
+        if (itDone) {
+          it.status = 'DONE';
+          it.quantity = 0;
+          it.remainingQty = 0;
+        }
+        resultMap.set(batchGroupKey, it);
+      } else {
+        const existing = resultMap.get(batchGroupKey);
+        const existingDone = isItemCleared(existing);
+        if (existingDone && itDone) {
+          existing.status = 'DONE';
+          existing.quantity = 0;
+          existing.remainingQty = 0;
+        } else if (!existingDone && !itDone) {
+          const srcA = String(existing.sourceFile || '').trim().toLowerCase();
+          const srcB = String(it.sourceFile || '').trim().toLowerCase();
+          if (srcA === 'manual quick entry' && srcB === 'manual quick entry') {
+            existing.quantity = Math.max(Number(existing.quantity) || 0, Number(it.quantity) || 0);
+          } else {
+            existing.quantity = (Number(existing.quantity) || 0) + (Number(it.quantity) || 0);
+          }
+          existing.remainingQty = existing.quantity;
+          const existNum = /^\d+$/.test(String(existing.rowId || '')) ? parseInt(existing.rowId, 10) : 0;
+          const itNum = /^\d+$/.test(String(it.rowId || '')) ? parseInt(it.rowId, 10) : 0;
+          if (itNum > existNum) existing.rowId = it.rowId;
+          if (isDefaultOrEmptyActionPlan(existing.actionPlan) && !isDefaultOrEmptyActionPlan(it.actionPlan)) {
+            existing.actionPlan = it.actionPlan;
+          }
+          if (existing.offeredPrice === undefined && it.offeredPrice !== undefined) existing.offeredPrice = it.offeredPrice;
+          if (existing.clearancePrice === undefined && it.clearancePrice !== undefined) existing.clearancePrice = it.clearancePrice;
+        } else {
+          const activeItem = !existingDone ? existing : it;
+          if (Number(activeItem.quantity) > 0) {
+            existing.status = 'Active';
+            existing.quantity = Number(activeItem.quantity);
+            existing.remainingQty = existing.quantity;
+            delete existing.clearedAt;
+          } else {
+            existing.status = 'DONE';
+            existing.quantity = 0;
+            existing.remainingQty = 0;
+          }
+        }
+      }
+    }
+    return Array.from(resultMap.values());
+  }
+
   // ─── GOOGLE SHEETS SYNC (MASTER_EXPIRY) ─────────────────────────────────────
   function mergeSheetItems(localList, remoteList) {
     const map = new Map();
     const rowIdIndex = new Map();
 
     const addToMap = (it, idx, isRemote) => {
-      if (!it) return;
+      if (!it || isSyntheticTestItem(it)) return;
       const baseCode = extractBaseProductCode(it.itemCode);
       if (baseCode && OBSOLETE_DISCONTINUED_SKUS.has(baseCode)) return;
       const key = getExpiryItemKey(it) || `ROW_${it.rowId || idx}`;
@@ -875,9 +981,9 @@
     (Array.isArray(localList) ? localList : []).forEach((it, idx) => addToMap(it, idx, false));
     (Array.isArray(remoteList) ? remoteList : []).forEach((it, idx) => addToMap(it, idx, true));
 
-    const out = Array.from(map.values());
-    applyUserEdits(out);
-    return out;
+    const consolidated = sanitizeAndConsolidateItems(Array.from(map.values()));
+    applyUserEdits(consolidated);
+    return consolidated;
   }
 
   async function pushUpdateToSheets(item, extraFields = {}) {
@@ -1373,26 +1479,43 @@
     }
   }
 
-  function updateKpisOnly() {
+  function computeOverviewStats(itemsOverride) {
+    const src = Array.isArray(itemsOverride) ? itemsOverride : expiryItems;
     const branchNorm = filterState.branch === 'all' ? 'all' : normalizeBranchCode(filterState.branch).toLowerCase();
-    let crit = 0, m36 = 0, m69 = 0, needsPlan = 0;
-    for (let i = 0; i < expiryItems.length; i++) {
-      const it = expiryItems[i];
-      if (!it || isItemCleared(it)) continue;
+    let criticalCount = 0, urgentCount = 0, kpi9mCount = 0, monitor12mCount = 0, clearedCount = 0, blank9mCount = 0;
+    for (let i = 0; i < src.length; i++) {
+      const it = src[i];
+      if (!it || isSyntheticTestItem(it)) continue;
       if (branchNorm !== 'all' && normalizeBranchCode(it.branch || 'Kota Sentosa').toLowerCase() !== branchNorm) continue;
+      if (isItemCleared(it)) {
+        clearedCount++;
+        continue;
+      }
       const h = getItemHorizon(it);
-      if (h.level === 'expired' || h.level === 'critical') crit++;
-      else if (h.level === 'urgent') m36++;
-      else if (h.level === 'kpi') m69++;
-      if (['expired', 'critical', 'urgent', 'kpi'].includes(h.level) && isDefaultOrEmptyActionPlan(it.actionPlan)) {
-        needsPlan++;
+      if (h.monthsLeft < 3) {
+        criticalCount++;
+        if (!String(it.actionPlan || '').trim()) blank9mCount++;
+      } else if (h.monthsLeft < 6) {
+        urgentCount++;
+        if (!String(it.actionPlan || '').trim()) blank9mCount++;
+      } else if (h.monthsLeft <= 9) {
+        kpi9mCount++;
+        if (!String(it.actionPlan || '').trim()) blank9mCount++;
+      } else if (h.monthsLeft <= 12) {
+        monitor12mCount++;
       }
     }
+    const total9mKpi = criticalCount + urgentCount + kpi9mCount;
+    return { criticalCount, urgentCount, kpi9mCount, total9mKpi, monitor12mCount, clearedCount, blank9mCount };
+  }
+
+  function updateKpisOnly() {
+    const stats = computeOverviewStats();
     const set = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = String(v); };
-    set('mobKpiCrit', crit);
-    set('mobKpi36', m36);
-    set('mobKpi69', m69);
-    set('mobKpiNeedsPlan', needsPlan);
+    set('mobKpiCrit', stats.criticalCount);
+    set('mobKpi36', stats.urgentCount);
+    set('mobKpi69', stats.total9mKpi);
+    set('mobKpiNeedsPlan', stats.blank9mCount);
   }
 
   function renderApp() {
@@ -1687,10 +1810,22 @@
     if (staffEl && currentSession) staffEl.textContent = currentSession.displayName;
 
     loadLocalEdits();
+    initDefaultClearedTombstones();
+
     const cached = await idbGet(IDB_ITEMS_KEY);
-    if (Array.isArray(cached) && cached.length > 0) {
-      expiryItems = cached;
+    const cleanCached = Array.isArray(cached) ? sanitizeAndConsolidateItems(cached) : [];
+    if (cleanCached.length >= 500) {
+      expiryItems = cleanCached;
+    } else if (Array.isArray(global.PMG_SEED_EXPIRY_DATA) && global.PMG_SEED_EXPIRY_DATA.length > 0) {
+      // Merge master Kota Sentosa baseline seed with any valid cached rows (purging all TEST-xxx rows)
+      expiryItems = mergeSheetItems(global.PMG_SEED_EXPIRY_DATA, cleanCached);
+    } else {
+      expiryItems = cleanCached;
+    }
+
+    if (expiryItems.length > 0) {
       applyUserEdits(expiryItems);
+      persistCachedItems();
       renderApp();
     }
     syncWithCloud(false);
@@ -1699,6 +1834,7 @@
   function boot() {
     initHqPolicyIndex();
     loadLocalEdits();
+    initDefaultClearedTombstones();
     if (typeof window !== 'undefined') {
       window.addEventListener('beforeinstallprompt', (e) => {
         e.preventDefault();
@@ -1750,6 +1886,10 @@
     loadMore,
     triggerInstall,
     // Helpers exposed for automated schema-parity tests
+    isSyntheticTestItem,
+    sanitizeAndConsolidateItems,
+    mergeSheetItems,
+    computeOverviewStats,
     buildExpiryEditKeys,
     getItemActionPlan,
     matchesSearchQuery,

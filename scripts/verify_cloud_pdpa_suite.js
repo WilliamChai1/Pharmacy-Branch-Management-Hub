@@ -6097,6 +6097,35 @@ function createBrowserSandbox(fetchImpl) {
     })`, sbDesktop.ctx);
     assert.strictEqual(mobKeys.itemKey, deskKeys.itemKey, 'Mobile and Desktop must generate identical itemKey');
     assert.strictEqual(mobKeys.baseCodeKey, deskKeys.baseCodeKey, 'Mobile and Desktop must generate identical baseCodeKey');
+
+    // 5. v97: Verify expiry/seed_expiry_data.js mirror parity, synthetic TEST-xxx stripping, and 1-to-1 KPI parity with Desktop
+    assert(fs.existsSync(path.join(ROOT, 'expiry', 'seed_expiry_data.js')), 'Missing expiry/seed_expiry_data.js baseline mirror');
+    assert.strictEqual(
+      fs.readFileSync(path.join(ROOT, 'expiry', 'seed_expiry_data.js'), 'utf8'),
+      fs.readFileSync(path.join(ROOT, 'js', 'seed_expiry_data.js'), 'utf8'),
+      'expiry/seed_expiry_data.js must stay byte-for-byte identical to js/seed_expiry_data.js'
+    );
+    const mergedWithTestJunk = sbMob.win.pmgExpiryMobile.mergeSheetItems([], [
+      { rowId: 100, branch: 'Kota Sentosa', itemCode: 'TEST-130', itemDescription: 'Test Product 130', batchNumber: 'TEST-B130', expiryDate: '15/10/2026', quantity: 5, status: 'Active' },
+      { rowId: 101, branch: 'Kota Sentosa', itemCode: 'TEST-133', itemDescription: 'Test Product 133', batchNumber: 'TEST-B133', expiryDate: '15/10/2026', quantity: 5, status: 'Active' },
+      { rowId: 5432, branch: 'Kota Sentosa', itemCode: '102584 - TUBE', itemDescription: 'SENSODYNE EXTRA FRESH REPAIR & PROTECT 100G', batchNumber: '25041902', expiryDate: '13/04/2027', quantity: 4, status: 'Active' }
+    ]);
+    assert.strictEqual(mergedWithTestJunk.length, 1, `Mobile mergeSheetItems must strip all TEST-xxx rows, got ${mergedWithTestJunk.length}`);
+    assert.strictEqual(mergedWithTestJunk[0].itemCode, '102584 - TUBE');
+
+    // Verify Mobile computeOverviewStats matches Desktop computeExpiryOverviewStats identically on the same list
+    const sampleParityItems = [
+      { rowId: 1, branch: 'Kota Sentosa', itemCode: '100001', itemDescription: 'CRIT ITEM', batchNumber: 'B1', expiryDate: '15/01/2027', quantity: 2, status: 'Active', actionPlan: '' },
+      { rowId: 2, branch: 'Kota Sentosa', itemCode: '100002', itemDescription: 'URGENT ITEM', batchNumber: 'B2', expiryDate: '15/04/2027', quantity: 3, status: 'Active', actionPlan: 'RETURN ON 02/2027' },
+      { rowId: 3, branch: 'Kota Sentosa', itemCode: '100003', itemDescription: 'KPI 6-9M ITEM', batchNumber: 'B3', expiryDate: '15/07/2027', quantity: 1, status: 'Active', actionPlan: '' }
+    ];
+    vm.runInContext(`expiryItems = ${JSON.stringify(sampleParityItems)}; activeExpiryFilter.branch = 'Kota Sentosa';`, sbDesktop.ctx);
+    const deskStats = vm.runInContext(`computeExpiryOverviewStats()`, sbDesktop.ctx);
+    const mobStats = sbMob.win.pmgExpiryMobile.computeOverviewStats(sampleParityItems);
+    assert.strictEqual(mobStats.criticalCount, deskStats.criticalCount, 'Mobile criticalCount must match Desktop');
+    assert.strictEqual(mobStats.urgentCount, deskStats.urgentCount, 'Mobile urgentCount must match Desktop');
+    assert.strictEqual(mobStats.total9mKpi, deskStats.total9mKpi, 'Mobile total9mKpi must match Desktop');
+    assert.strictEqual(mobStats.blank9mCount, deskStats.blank9mCount, 'Mobile blank9mCount must match Desktop');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
