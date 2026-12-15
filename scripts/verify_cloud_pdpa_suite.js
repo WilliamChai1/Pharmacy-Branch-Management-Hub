@@ -6128,6 +6128,185 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(mobStats.blank9mCount, deskStats.blank9mCount, 'Mobile blank9mCount must match Desktop');
   });
 
+  await testAsync('v98 Google Sheet Master Single-Source-of-Truth (Publish PC1 -> Clean Sheet -> 100% Exact Parity on Home Laptop & Phone + OneDrive Guard)', async () => {
+    const expirySrc = fs.readFileSync(path.join(ROOT, 'js', 'expiry.js'), 'utf8');
+    const expMobJs = fs.readFileSync(path.join(ROOT, 'expiry', 'expiry-mobile.js'), 'utf8');
+    const odSrc = fs.readFileSync(path.join(ROOT, 'js', 'onedrive-sync.js'), 'utf8');
+    const mainHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+
+    assert(mainHtml.includes('id="expiryPublishMasterBtn"') && mainHtml.includes('publishLocalExpiryAsGoogleSheetMaster()'), 'index.html must expose Publish PC as Sheet Master button');
+    assert(mainHtml.includes('Sync Google Sheet'), 'index.html must label Desktop expiry sync button as Sync Google Sheet');
+
+    // Shared in-memory Google Sheet Master_Expiry + PMG_EXPIRY_EDITS_VAULT_KS01 backend
+    let sheetRows = [
+      { rowId: 2, branch: 'Kota Sentosa', itemCode: 'TEST-130', itemDescription: 'Test Product 130', batchNumber: 'TEST-B130', expiryDate: '15/10/2026', quantity: 5, status: 'Active', actionPlan: '' },
+      { rowId: 3, branch: 'Kota Sentosa', itemCode: 'STALE-999', itemDescription: 'OLD SHEET GHOST ITEM', batchNumber: 'GHOST1', expiryDate: '15/02/2027', quantity: 10, status: 'Active', actionPlan: '' }
+    ];
+    let cloudVault = null;
+    const sheetActionLog = [];
+
+    const sharedCloudFetch = async (url, opts = {}) => {
+      const u = String(url || '');
+      if (u.includes('PMG_EXPIRY_EDITS_VAULT_KS01') && (!opts.method || opts.method === 'GET')) {
+        return { ok: true, json: async () => ({ success: true, schedule: cloudVault }) };
+      }
+      if (opts.method === 'POST' && opts.body) {
+        const body = JSON.parse(opts.body);
+        if (body.branch === 'PMG_EXPIRY_EDITS_VAULT_KS01') {
+          cloudVault = body.schedule;
+          return { ok: true, text: async () => JSON.stringify({ success: true }), json: async () => ({ success: true }) };
+        }
+        if (body.action === 'clear_all') {
+          sheetActionLog.push('clear_all');
+          sheetRows = [];
+          return { ok: true, text: async () => JSON.stringify({ success: true }), json: async () => ({ success: true }) };
+        }
+        if (body.action === 'batch_insert') {
+          sheetActionLog.push(`batch_insert:${(body.items || []).length}`);
+          (body.items || []).forEach(it => {
+            const nextId = sheetRows.length + 2;
+            sheetRows.push({
+              rowId: nextId,
+              branch: it.branch || 'Kota Sentosa',
+              batchNumber: it.batchNumber || 'N/A',
+              itemCode: it.itemCode || 'N/A',
+              itemDescription: it.itemDescription || '',
+              expiryDate: it.expiryDate || '',
+              quantity: Number(it.quantity) || 0,
+              sourceFile: it.sourceFile || 'Outlet Master',
+              status: it.status || 'Active',
+              lastUpdated: new Date().toISOString(),
+              updatedBy: body.updatedBy || 'Outlet PC 1',
+              actionPlan: it.actionPlan || '',
+              offeredPrice: it.offeredPrice !== '' ? it.offeredPrice : undefined
+            });
+          });
+          return { ok: true, text: async () => JSON.stringify({ success: true, count: (body.items || []).length }), json: async () => ({ success: true }) };
+        }
+        if (body.action === 'rebuild_tabs') {
+          sheetActionLog.push('rebuild_tabs');
+          return { ok: true, text: async () => JSON.stringify({ success: true }), json: async () => ({ success: true }) };
+        }
+      }
+      if (u.includes('action=getExpiry')) {
+        const branchMatch = u.match(/branch=([^&]+)/);
+        const br = branchMatch ? decodeURIComponent(branchMatch[1]) : 'all';
+        const items = (br && br !== 'all')
+          ? sheetRows.filter(r => String(r.branch).toLowerCase() === br.toLowerCase())
+          : sheetRows.slice();
+        return { ok: true, json: async () => ({ success: true, items: items.map(x => ({ ...x })) }) };
+      }
+      return { ok: true, text: async () => JSON.stringify({ success: true }), json: async () => ({ success: true }) };
+    };
+
+    // 1. OUTLET PC 1: Clean items + custom Action Plan + Offer Price + Cleared item + synthetic TEST junk (should be purged!)
+    const sbPc1 = createBrowserSandbox(sharedCloudFetch);
+    sbPc1.ctx.setText = sbPc1.win.setText = () => {};
+    vm.runInContext(expirySrc, sbPc1.ctx);
+    vm.runInContext(`
+      localStorage.setItem('pmg_expiry_user_edits', JSON.stringify({
+        'ROW_9999': { itemCode: 'OLD', actionPlan: 'STALE ROW KEY', lastUpdated: '2026-10-01T00:00:00.000Z' }
+      }));
+      localStorage.setItem('pmg_cleared_expiry_keys', JSON.stringify(['ROW_14', 'ROW_321']));
+      expiryItems = [
+        { rowId: 'qa_1', branch: 'Kota Sentosa', itemCode: '102584 - TUBE', itemDescription: 'SENSODYNE EXTRA FRESH 100G', batchNumber: '25041902', expiryDate: '13/04/2027', quantity: 4, status: 'Active', actionPlan: 'RETURN ON 02/2027', actionPlanUpdatedAt: '2026-12-15T10:00:00.000Z', lastUpdated: '2026-12-15T10:00:00.000Z' },
+        { rowId: 88, branch: 'Kota Sentosa', itemCode: '200100', itemDescription: 'CLEARANCE VITAMIN C 60S', batchNumber: 'VC26A', expiryDate: '20/01/2027', quantity: 6, status: 'Active', actionPlan: 'Clearance Promo (Offer: RM 19.90)', offeredPrice: 19.90, clearancePrice: 19.90, lastUpdated: '2026-12-15T10:05:00.000Z' },
+        { rowId: 89, branch: 'Kota Sentosa', itemCode: '300200', itemDescription: 'ALREADY SOLD OUT SYRUP', batchNumber: 'SY99', expiryDate: '10/03/2027', quantity: 0, status: 'DONE', actionPlan: '', lastUpdated: '2026-12-15T09:00:00.000Z' },
+        { rowId: 90, branch: 'Kota Sentosa', itemCode: 'TEST-130', itemDescription: 'Test Product 130', batchNumber: 'TEST-B130', expiryDate: '15/10/2026', quantity: 5, status: 'Active', actionPlan: '' },
+        { rowId: 91, branch: 'Kota Sentosa', itemCode: '119253', itemDescription: 'OBSOLETE DISCONTINUED SKU', batchNumber: 'OBS1', expiryDate: '15/02/2027', quantity: 2, status: 'Active', actionPlan: '' }
+      ];
+    `, sbPc1.ctx);
+
+    const pubRes = await sbPc1.win.publishLocalExpiryAsGoogleSheetMaster({ skipConfirm: true, chunkSize: 2, updatedBy: 'William PC1' });
+    assert.strictEqual(pubRes.success, true, 'publishLocalExpiryAsGoogleSheetMaster must succeed');
+    assert.strictEqual(pubRes.rowCount, 3, `PC1 publish must upload exactly 3 clean rows (purging TEST-130 & obsolete 119253), got ${pubRes.rowCount}`);
+    assert.strictEqual(sheetActionLog[0], 'clear_all', 'Publish must wipe Master_Expiry via clear_all first');
+    assert(sheetActionLog.includes('batch_insert:2') && sheetActionLog.includes('batch_insert:1'), 'Publish must chunk uploads cleanly');
+    assert(sheetActionLog.includes('rebuild_tabs'), 'Publish must trigger rebuild_tabs');
+    assert.strictEqual(sheetRows.length, 3, 'Google Sheet Master_Expiry must hold exactly 3 clean rows');
+    assert(sheetRows.every(r => !/^TEST-/i.test(r.itemCode)), 'Google Sheet Master_Expiry must contain ZERO TEST-xxx rows');
+    assert(cloudVault && cloudVault.masterPublishedAt, 'Cloud Vault must stamp masterPublishedAt');
+    assert(Object.keys(cloudVault.edits || {}).every(k => !/^ROW_/i.test(k)), 'Cloud Vault edits must contain ZERO ROW_* keys after Master publish');
+    assert((cloudVault.clearedKeys || []).every(k => !/^ROW_/i.test(k)), 'Cloud Vault clearedKeys must contain ZERO ROW_* keys after Master publish');
+
+    const pc1Items = sbPc1.win.pmgExpiry.getItems();
+    assert.strictEqual(pc1Items.length, 3, 'PC1 must adopt the 3 fresh numeric Sheet rows');
+    assert(pc1Items.every(it => /^\d+$/.test(String(it.rowId))), 'PC1 rows must all have fresh numeric Sheet rowIds (2, 3, 4)');
+
+    // 2. HOME LAPTOP: Starts with totally different stale local items, old ROW_2 edit, and static seed fallback
+    const sbLaptop = createBrowserSandbox(sharedCloudFetch);
+    sbLaptop.ctx.setText = sbLaptop.win.setText = () => {};
+    sbLaptop.win.PMG_SEED_EXPIRY_DATA = [
+      { rowId: 7001, branch: 'Kota Sentosa', itemCode: 'SEED-OLD', itemDescription: 'STALE STATIC SEED ROW', batchNumber: 'S1', expiryDate: '01/02/2027', quantity: 9, status: 'Active' }
+    ];
+    vm.runInContext(expirySrc, sbLaptop.ctx);
+    vm.runInContext(`
+      localStorage.setItem('pmg_expiry_user_edits', JSON.stringify({
+        'ROW_2': { itemCode: '102584', actionPlan: 'WRONG OLD ROW_2 OVERRIDE', lastUpdated: '2099-01-01T00:00:00.000Z' }
+      }));
+      expiryItems = [
+        { rowId: 7001, branch: 'Kota Sentosa', itemCode: 'SEED-OLD', itemDescription: 'STALE STATIC SEED ROW', batchNumber: 'S1', expiryDate: '01/02/2027', quantity: 9, status: 'Active' },
+        { rowId: 7002, branch: 'Kuching', itemCode: 'OLD-OTHER-BR', itemDescription: 'STALE OTHER BRANCH ITEM', batchNumber: 'K1', expiryDate: '01/02/2027', quantity: 4, status: 'Active' }
+      ];
+      activeExpiryFilter.branch = 'Kota Sentosa';
+    `, sbLaptop.ctx);
+
+    await sbLaptop.win.pmgExpiry.syncFromSheets(false);
+    const laptopItems = sbLaptop.win.pmgExpiry.getItems();
+    assert.strictEqual(laptopItems.length, 3, `Home Laptop must cleanly replace stale cache with exactly 3 Google Sheet Master rows, got ${laptopItems.length}`);
+    assert(!laptopItems.some(it => it.itemCode === 'SEED-OLD' || it.itemCode === 'OLD-OTHER-BR'), 'Home Laptop must NOT retain stale seed or old branch rows after adopting Master');
+    const laptopSensodyne = laptopItems.find(it => String(it.itemCode).includes('102584'));
+    assert.strictEqual(laptopSensodyne.actionPlan, 'RETURN ON 02/2027', `Home Laptop must strip stale ROW_2 key and display PC1 Action Plan, got "${laptopSensodyne.actionPlan}"`);
+    const laptopVitC = laptopItems.find(it => it.itemCode === '200100');
+    assert.strictEqual(Number(laptopVitC.offeredPrice), 19.90, 'Home Laptop must preserve Offered Price RM 19.90');
+    const laptopDone = laptopItems.find(it => it.itemCode === '300200');
+    assert.strictEqual(laptopDone.status, 'DONE', 'Home Laptop must match PC1 Cleared status');
+
+    // Verify Home Laptop loadLocalExpiryData never resurrects PMG_SEED_EXPIRY_DATA once Master Mode is active
+    sbLaptop.win.PMG_SEED_EXPIRY_DATA = [
+      { rowId: 9999, branch: 'Kota Sentosa', itemCode: 'SEED-ZOMBIE', itemDescription: 'ZOMBIE SEED', batchNumber: 'Z1', expiryDate: '01/02/2027', quantity: 5, status: 'Active' }
+    ];
+    sbLaptop.win.localStorage.removeItem('pmg_stock_expiry_data');
+    vm.runInContext(`expiryItems = []; loadLocalExpiryData();`, sbLaptop.ctx);
+    assert.strictEqual(sbLaptop.win.pmgExpiry.getItems().length, 0, 'Desktop loadLocalExpiryData must NOT resurrect static seed once Google Sheet Master Mode is active');
+
+    // 3. PHONE (expiry/expiry-mobile.js): Starts with stale cache & stale seed, syncs against same Google Sheet Master
+    const sbPhone = createBrowserSandbox(sharedCloudFetch);
+    sbPhone.win.PMG_SEED_EXPIRY_DATA = [
+      { rowId: 7001, branch: 'Kota Sentosa', itemCode: 'SEED-OLD', itemDescription: 'STALE STATIC SEED ROW', batchNumber: 'S1', expiryDate: '01/02/2027', quantity: 9, status: 'Active' }
+    ];
+    vm.runInContext(expMobJs, sbPhone.ctx);
+    await sbPhone.win.pmgExpiryMobile.syncWithCloud(false);
+    const phoneState = sbPhone.win.pmgExpiryMobile.getState();
+    assert.strictEqual(phoneState.expiryItems.length, 3, `Phone must adopt exactly 3 Google Sheet Master rows, got ${phoneState.expiryItems.length}`);
+    const phoneSensodyne = phoneState.expiryItems.find(it => String(it.itemCode).includes('102584'));
+    assert.strictEqual(phoneSensodyne.actionPlan, 'RETURN ON 02/2027', 'Phone must match PC1 custom Action Plan 100%');
+    const phoneDone = phoneState.expiryItems.find(it => it.itemCode === '300200');
+    assert.strictEqual(phoneDone.status, 'DONE', 'Phone must match PC1 Cleared status 100%');
+    assert(sbPhone.win.pmgExpiryMobile.getMasterMeta() && sbPhone.win.pmgExpiryMobile.getMasterMeta().masterPublishedAt === cloudVault.masterPublishedAt, 'Phone must persist Master Mode metadata');
+
+    // Verify 3-way KPI parity: Outlet PC 1 === Home Laptop === Phone
+    vm.runInContext(`activeExpiryFilter.branch = 'Kota Sentosa';`, sbPc1.ctx);
+    const pc1Stats = vm.runInContext(`computeExpiryOverviewStats()`, sbPc1.ctx);
+    const phoneStats = sbPhone.win.pmgExpiryMobile.computeOverviewStats(phoneState.expiryItems);
+    assert.strictEqual(phoneStats.criticalCount, pc1Stats.criticalCount, 'Phone & PC1 criticalCount must match 100%');
+    assert.strictEqual(phoneStats.urgentCount, pc1Stats.urgentCount, 'Phone & PC1 urgentCount must match 100%');
+    assert.strictEqual(phoneStats.total9mKpi, pc1Stats.total9mKpi, 'Phone & PC1 total9mKpi must match 100%');
+    assert.strictEqual(phoneStats.clearedCount, pc1Stats.clearedCount, 'Phone & PC1 clearedCount must match 100%');
+
+    // 4. Verify OneDriveSyncEngine.syncStockExpiryWithOneDrive skips once Master Mode is active
+    const sbOd = createBrowserSandbox();
+    vm.runInContext(odSrc, sbOd.ctx);
+    sbOd.win.localStorage.setItem('pmg_expiry_master_published_at', cloudVault.masterPublishedAt);
+    sbOd.win.pmgOneDriveSync.rootHandle = { kind: 'directory', name: 'MOCK' };
+    sbOd.win.pmgOneDriveSync.mode = 'CONNECTED';
+    let odCalledLoad = false;
+    sbOd.win.pmgOneDriveSync.loadStockExpiryFromOneDrive = async () => { odCalledLoad = true; return []; };
+    const odRes = await sbOd.win.pmgOneDriveSync.syncStockExpiryWithOneDrive(false);
+    assert.strictEqual(odRes, false, 'OneDriveSyncEngine.syncStockExpiryWithOneDrive must return false in Sheet Master Mode');
+    assert.strictEqual(odCalledLoad, false, 'OneDriveSyncEngine must NOT read OneDrive stock_expiry.json once Sheet Master Mode is active');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

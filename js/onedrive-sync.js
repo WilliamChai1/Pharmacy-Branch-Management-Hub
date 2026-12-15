@@ -2299,6 +2299,11 @@
 
     // ─── BIDIRECTIONAL SYNC & MERGE STOCK EXPIRY WITH ONEDRIVE ───────────────
     async syncStockExpiryWithOneDrive(silent = false) {
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage.getItem('pmg_expiry_master_published_at')) {
+          return false;
+        }
+      } catch (_) {}
       if (!this.rootHandle || this.mode === 'DISCONNECTED') return false;
       if (silent && typeof window.isPmgSyncPaused === 'function' && window.isPmgSyncPaused()) {
         return false;

@@ -133,7 +133,7 @@
       <div>
         <h1 class="text-base font-bold tracking-wide leading-tight flex items-center flex-wrap gap-1.5">
           <span>PMG Branch Operations &amp; Management Hub</span>
-          <span id="pmgAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50" title="Active PMG Hub build version">v96</span>
+          <span id="pmgAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50" title="Active PMG Hub build version">v98</span>
         </h1>
         <p class="text-blue-300 text-xs leading-tight hidden sm:block">Retail Pharmacy Operations Platform</p>
       </div>
@@ -1913,7 +1913,7 @@
           <div>
             <h3 class="text-base font-bold flex items-center gap-2">
               <span>Universal OneDrive Live Sync Engine</span>
-              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v96</span>
+              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v98</span>
             </h3>
             <p class="text-xs text-blue-200">Synchronizes Patient Care, Recruitment, Credit Notes, Pricing &amp; Expiries</p>
           </div>
@@ -2074,13 +2074,18 @@
         <div class="flex items-center gap-2 flex-wrap">
           <a href="https://pmg-stock-expiry.vercel.app/" target="_blank" rel="noopener noreferrer"
             class="px-3.5 py-2 text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-800 rounded-lg border border-rose-300 transition flex items-center gap-1.5 shadow-xs"
-            title="Open the dedicated standalone Mobile Stock Expiry PWA (live synced with this list)">
+            title="Open the dedicated standalone Mobile Stock Expiry PWA (live synced with Google Sheets)">
             <i class="fa-solid fa-mobile-screen-button text-sm text-rose-600"></i> Mobile Expiry App
           </a>
+          <button type="button" id="expiryPublishMasterBtn" onclick="publishLocalExpiryAsGoogleSheetMaster()"
+            class="px-3.5 py-2 text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-800 rounded-lg border border-indigo-300 transition flex items-center gap-1.5 shadow-xs"
+            title="Click once on Outlet PC 1 to replace Google Sheet Master_Expiry with this PC's exact clean Active + Cleared list and lock Google Sheets as the live Single Source of Truth across all PCs & Phone">
+            <i class="fa-solid fa-cloud-arrow-up text-sm text-indigo-600"></i> Publish PC as Sheet Master
+          </button>
           <button type="button" id="expirySyncBtn" onclick="syncExpiryFromSheets(true)"
             class="px-3.5 py-2 text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg border border-slate-300 transition flex items-center gap-1.5 shadow-xs"
-            title="Synchronize cleared items and expiry updates live with OneDrive folder and Google Sheets">
-            <i class="fa-solid fa-arrows-rotate text-sm text-blue-600"></i> Sync Cloud & Folder
+            title="Synchronize cleared items, action plans, and stock expiry updates live with Google Sheets">
+            <i class="fa-solid fa-arrows-rotate text-sm text-blue-600"></i> Sync Google Sheet
           </button>
           <button type="button" id="expiryExportBtn" onclick="exportHqExpiryExcel()"
             class="px-4 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition flex items-center gap-2 shadow-sm">
@@ -5116,10 +5121,10 @@ ItemCode,Description,Brand,Category,Cost,SellingPrice,Supplier
 <script src="js/scheduler.js?v=20261214_agnes_v96"></script>
 <script src="js/db.js?v=20261202_lab_viewer_v1"></script>
 <!-- Patient module extracted to standalone /patient/ webapp for zero-lag performance -->
-<script src="js/onedrive-sync.js?v=20261211_snapshot_v82"></script>
+<script src="js/onedrive-sync.js?v=20261215_sheet_master_v98"></script>
 <script src="js/seed_expiry_data.js?v=20261029_actionplans_v8"></script>
 <script src="js/hq_return_policy.js?v=20261024_v7"></script>
-<script src="js/expiry.js?v=20261215_expiry_pwa_v96"></script>
+<script src="js/expiry.js?v=20261215_sheet_master_v98"></script>
 <script src="js/ssj-receiving.js?v=20261214_standalone_v91"></script>
 <script src="js/returns-cn.js?v=20261202_returns_card_ui_v74"></script>
 <script src="js/pricing-intelligence.js?v=20261121_full_audit_v4"></script>

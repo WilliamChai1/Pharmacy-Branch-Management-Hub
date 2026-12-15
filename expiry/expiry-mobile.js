@@ -18,6 +18,8 @@
   const LS_REACTIVATED_KEY = 'pmg_reactivated_expiry_keys';
   const LS_WRITEOFF_IDS_KEY = 'pmg_accumulated_write_off_ids';
   const LS_LAST_SYNC_KEY = 'pmg_expiry_mobile_last_sync';
+  const LS_MASTER_PUBLISHED_KEY = 'pmg_expiry_master_published_at';
+  const LS_MASTER_META_KEY = 'pmg_expiry_master_meta';
   const IDB_NAME = 'pmg_expiry_mobile_db';
   const IDB_STORE = 'kv';
   const IDB_ITEMS_KEY = 'expiry_items_cache_v1';
@@ -576,6 +578,61 @@
   }
 
   // ─── GOOGLE CLOUD VAULT SYNC (PMG_EXPIRY_EDITS_VAULT_KS01) ──────────────────
+  function getMasterPublishedAt() {
+    try {
+      return String(localStorage.getItem(LS_MASTER_PUBLISHED_KEY) || '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function getMasterMeta() {
+    try {
+      const raw = localStorage.getItem(LS_MASTER_META_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && parsed.masterPublishedAt) return parsed;
+      }
+    } catch (_) {}
+    const ts = getMasterPublishedAt();
+    return ts ? { masterPublishedAt: ts, masterPublishedBy: '', masterRowCount: 0 } : null;
+  }
+
+  function setMasterMeta(meta) {
+    if (!meta || !meta.masterPublishedAt) return;
+    const clean = {
+      masterPublishedAt: String(meta.masterPublishedAt).trim(),
+      masterPublishedBy: String(meta.masterPublishedBy || '').trim(),
+      masterRowCount: Number(meta.masterRowCount) || 0
+    };
+    try {
+      localStorage.setItem(LS_MASTER_PUBLISHED_KEY, clean.masterPublishedAt);
+      localStorage.setItem(LS_MASTER_META_KEY, JSON.stringify(clean));
+    } catch (_) {}
+  }
+
+  function stripRowIdKeysFromEdits(editsObj) {
+    const out = {};
+    if (!editsObj || typeof editsObj !== 'object') return out;
+    Object.keys(editsObj).forEach(k => {
+      if (!k || /^ROW_/i.test(k)) return;
+      const val = editsObj[k];
+      if (val && typeof val === 'object') out[k] = val;
+    });
+    return out;
+  }
+
+  function stripRowIdKeysFromCleared(setOrArr) {
+    const out = new Set();
+    const iter = setOrArr instanceof Set ? Array.from(setOrArr) : (Array.isArray(setOrArr) ? setOrArr : []);
+    iter.forEach(k => {
+      const u = String(k || '').trim().toUpperCase();
+      if (!u || /^ROW_/i.test(u)) return;
+      out.add(u);
+    });
+    return out;
+  }
+
   function buildCompactCloudEditsMap(editsObj) {
     const out = {};
     if (!editsObj || typeof editsObj !== 'object') return out;
@@ -589,6 +646,8 @@
   }
 
   function buildCloudVaultPayload() {
+    const masterMeta = getMasterMeta();
+    const isMasterMode = Boolean(masterMeta && masterMeta.masterPublishedAt);
     const writeOffKeys = [];
     writeOffIds.forEach(id => {
       const it = findItemById(id);
@@ -597,15 +656,22 @@
         if (itemKey) writeOffKeys.push(itemKey);
       }
     });
-    return {
+    const compactEdits = buildCompactCloudEditsMap(userEdits);
+    const payload = {
       version: 1,
       updatedAt: new Date().toISOString(),
-      edits: buildCompactCloudEditsMap(userEdits),
-      clearedKeys: Array.from(clearedKeys),
+      edits: isMasterMode ? stripRowIdKeysFromEdits(compactEdits) : compactEdits,
+      clearedKeys: Array.from(isMasterMode ? stripRowIdKeysFromCleared(clearedKeys) : clearedKeys),
       reactivatedKeys: { ...reactivatedKeys },
       writeOffIds: Array.from(writeOffIds),
       writeOffKeys: Array.from(new Set(writeOffKeys))
     };
+    if (isMasterMode) {
+      payload.masterPublishedAt = masterMeta.masterPublishedAt;
+      payload.masterPublishedBy = masterMeta.masterPublishedBy || '';
+      payload.masterRowCount = Number(masterMeta.masterRowCount) || 0;
+    }
+    return payload;
   }
 
   async function readCloudVault() {
@@ -781,9 +847,54 @@
 
   async function reconcileCloudVault(prefetchedVault) {
     const cloudVault = prefetchedVault !== undefined ? prefetchedVault : await readCloudVault();
-    if (!cloudVault) return { cloudAvailable: false, pulled: false, pushed: false };
+    const localMasterAt = getMasterPublishedAt();
+    if (!cloudVault) {
+      return { cloudAvailable: false, pulled: false, pushed: false, masterPublishedAt: localMasterAt, adoptedNewMaster: false };
+    }
 
-    const { merged, localNewer, cloudNewer } = mergeEditsMaps(userEdits, cloudVault.edits || {});
+    const cloudMasterAt = cloudVault.masterPublishedAt ? String(cloudVault.masterPublishedAt).trim() : '';
+
+    // MASTER ADOPTION PATH: When Outlet PC 1 publishes a new Google Sheet Master, Phone cleanly
+    // adopts canonical cloud edits/clearedKeys (ROW_* stripped) and never echoes stale local cache back up.
+    if (cloudMasterAt && (!localMasterAt || cloudMasterAt > localMasterAt)) {
+      const adoptedEdits = stripRowIdKeysFromEdits(
+        (cloudVault.edits && typeof cloudVault.edits === 'object') ? cloudVault.edits : {}
+      );
+      const adoptedCleared = stripRowIdKeysFromCleared(
+        Array.isArray(cloudVault.clearedKeys) ? cloudVault.clearedKeys : []
+      );
+      const adoptedReact = (cloudVault.reactivatedKeys && typeof cloudVault.reactivatedKeys === 'object')
+        ? { ...cloudVault.reactivatedKeys }
+        : {};
+
+      suppressVaultPush = true;
+      try {
+        userEdits = adoptedEdits;
+        clearedKeys = adoptedCleared;
+        reactivatedKeys = adoptedReact;
+        setMasterMeta({
+          masterPublishedAt: cloudMasterAt,
+          masterPublishedBy: cloudVault.masterPublishedBy || '',
+          masterRowCount: Number(cloudVault.masterRowCount) || 0
+        });
+        persistLocalEdits();
+      } finally {
+        suppressVaultPush = false;
+      }
+
+      return {
+        cloudAvailable: true,
+        pulled: true,
+        pushed: false,
+        masterPublishedAt: cloudMasterAt,
+        adoptedNewMaster: true
+      };
+    }
+
+    const isMasterMode = Boolean(localMasterAt || cloudMasterAt);
+    const locEditsForMerge = isMasterMode ? stripRowIdKeysFromEdits(userEdits) : userEdits;
+    const cldEditsForMerge = isMasterMode ? stripRowIdKeysFromEdits(cloudVault.edits || {}) : (cloudVault.edits || {});
+    const { merged, localNewer, cloudNewer } = mergeEditsMaps(locEditsForMerge, cldEditsForMerge);
     const cloudReact = (cloudVault.reactivatedKeys && typeof cloudVault.reactivatedKeys === 'object') ? cloudVault.reactivatedKeys : {};
     const mergedReact = { ...cloudReact };
     let reactLocalNewer = false;
@@ -795,19 +906,22 @@
     });
 
     const cloudVaultTs = cloudVault.updatedAt ? new Date(cloudVault.updatedAt).getTime() : 0;
-    const cloudCleared = new Set((Array.isArray(cloudVault.clearedKeys) ? cloudVault.clearedKeys : []).map(k => String(k || '').trim().toUpperCase()).filter(Boolean));
+    const locClearedForMerge = isMasterMode ? stripRowIdKeysFromCleared(clearedKeys) : clearedKeys;
+    const cloudCleared = isMasterMode
+      ? stripRowIdKeysFromCleared(Array.isArray(cloudVault.clearedKeys) ? cloudVault.clearedKeys : [])
+      : new Set((Array.isArray(cloudVault.clearedKeys) ? cloudVault.clearedKeys : []).map(k => String(k || '').trim().toUpperCase()).filter(Boolean));
     const mergedCleared = new Set();
     let clearedLocalNewer = false;
     let clearedCloudNewer = false;
 
-    clearedKeys.forEach(k => {
+    locClearedForMerge.forEach(k => {
       mergedCleared.add(k);
       if (!cloudCleared.has(k)) clearedLocalNewer = true;
     });
     cloudCleared.forEach(u => {
       const rTs = mergedReact[u] ? new Date(mergedReact[u]).getTime() : 0;
       if (rTs > 0 && (!cloudVaultTs || rTs > cloudVaultTs)) return;
-      if (!clearedKeys.has(u)) clearedCloudNewer = true;
+      if (!locClearedForMerge.has(u)) clearedCloudNewer = true;
       mergedCleared.add(u);
     });
 
@@ -835,25 +949,38 @@
     if (shouldPush) {
       await writeCloudVault(buildCloudVaultPayload());
     }
-    return { cloudAvailable: true, pulled: cloudNewer || clearedCloudNewer, pushed: shouldPush };
+    return {
+      cloudAvailable: true,
+      pulled: cloudNewer || clearedCloudNewer,
+      pushed: shouldPush,
+      masterPublishedAt: cloudMasterAt || localMasterAt,
+      adoptedNewMaster: false
+    };
   }
 
   function initDefaultClearedTombstones() {
-    const defaultCleared = [
-      '119253', 'ROW_6951', 'KOTA SENTOSA|119253|NO_BATCH',
-      '232903', 'ROW_321', 'KOTA SENTOSA|232903|DLVL',
-      '102787', 'ROW_7076', 'ROW_7109', 'KOTA SENTOSA|102787|5F01097', 'KOTA SENTOSA|102787|5H04819',
-      'ROW_14', 'ROW_1815', 'ROW_3675', 'ROW_3676', 'ROW_3678', 'ROW_1818', 'ROW_3383',
+    const isMasterMode = Boolean(getMasterPublishedAt());
+    const canonicalCleared = [
+      '119253', 'KOTA SENTOSA|119253|NO_BATCH',
+      '232903', 'KOTA SENTOSA|232903|DLVL',
+      '102787', 'KOTA SENTOSA|102787|5F01097', 'KOTA SENTOSA|102787|5H04819',
       'KOTA SENTOSA|123590|NO_BATCH_12/11/2026_YUMMY BITES (APPLE)|12/11/2026',
       'KOTA SENTOSA|123590|NO_BATCH_12/10/2026_YUMMY BITES (APPLE)|12/10/2026',
       'KOTA SENTOSA|145662|612125-A|30/11/2026',
       'KOTA SENTOSA|145662|612125A|30/11/2026'
     ];
+    const legacyRowCleared = [
+      'ROW_6951', 'ROW_321', 'ROW_7076', 'ROW_7109',
+      'ROW_14', 'ROW_1815', 'ROW_3675', 'ROW_3676', 'ROW_3678', 'ROW_1818', 'ROW_3383'
+    ];
     const defaultUnblocked = [
       '112551', '3952', 'ROW_3952', '1076', 'ROW_1076', '14', 'N/A', 'ROW_UNDEFINED', 'ROW_NULL',
       '17', 'ROW_17', '151766', 'ROW_3526', 'ROW_4086', 'KOTA SENTOSA|151766|26001|15/04/2028'
     ];
-    defaultCleared.forEach(k => clearedKeys.add(k.toUpperCase()));
+    canonicalCleared.forEach(k => clearedKeys.add(k.toUpperCase()));
+    if (!isMasterMode) {
+      legacyRowCleared.forEach(k => clearedKeys.add(k.toUpperCase()));
+    }
     defaultUnblocked.forEach(k => clearedKeys.delete(k.toUpperCase()));
   }
 
@@ -1058,6 +1185,80 @@
     }
   }
 
+  function _fetchSheetRows(branchParam = 'all', timeoutMs = 25000) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    return fetch(
+      `${PMG_EXPIRY_API_URL}?action=getExpiry&branch=${encodeURIComponent(branchParam || 'all')}`,
+      controller ? { method: 'GET', signal: controller.signal } : { method: 'GET' }
+    )
+      .then(async res => {
+        if (timer) clearTimeout(timer);
+        if (res && res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data && data.success && Array.isArray(data.items)) return data.items;
+        }
+        return null;
+      })
+      .catch(err => {
+        if (timer) clearTimeout(timer);
+        console.warn('[Expiry Mobile] Sheet fetch notice:', err?.message || err);
+        return null;
+      });
+  }
+
+  function replaceWithSheetMaster(remoteList, scopeBranch = 'all') {
+    const cleanRemote = (Array.isArray(remoteList) ? remoteList : [])
+      .filter(it => {
+        if (!it || isSyntheticTestItem(it)) return false;
+        const baseCode = extractBaseProductCode(it.itemCode);
+        if (baseCode && OBSOLETE_DISCONTINUED_SKUS.has(baseCode)) return false;
+        return true;
+      })
+      .map(it => ({
+        ...it,
+        branch: normalizeBranchCode(it.branch || 'Kota Sentosa')
+      }));
+
+    const scopeNorm = (!scopeBranch || scopeBranch === 'all')
+      ? 'all'
+      : normalizeBranchCode(scopeBranch).toLowerCase();
+
+    const remoteKeys = new Set();
+    cleanRemote.forEach(it => {
+      const k = getExpiryItemKey(it);
+      if (k) remoteKeys.add(k.toUpperCase());
+    });
+
+    const keptLocal = [];
+    for (let i = 0; i < expiryItems.length; i++) {
+      const loc = expiryItems[i];
+      if (!loc || isSyntheticTestItem(loc)) continue;
+      const locBranchNorm = normalizeBranchCode(loc.branch || 'Kota Sentosa').toLowerCase();
+      if (scopeNorm !== 'all' && locBranchNorm !== scopeNorm) {
+        keptLocal.push(loc);
+        continue;
+      }
+      if (loc._pendingSheetInsert) {
+        const k = getExpiryItemKey(loc).toUpperCase();
+        if (!k || !remoteKeys.has(k)) {
+          keptLocal.push(loc);
+        }
+      }
+    }
+
+    const consolidated = sanitizeAndConsolidateItems([...cleanRemote, ...keptLocal]);
+    applyUserEdits(consolidated);
+    consolidated.forEach(it => {
+      if (it && isItemCleared(it)) {
+        it.status = String(it.status || '').toUpperCase() === 'WRITTEN-OFF' ? 'Written-Off' : 'DONE';
+        it.quantity = 0;
+        it.remainingQty = 0;
+      }
+    });
+    return consolidated;
+  }
+
   async function syncWithCloud(showToastMsg = false) {
     if (syncInFlight) return syncInFlight;
     setSyncBadge('syncing');
@@ -1065,40 +1266,38 @@
     syncInFlight = (async () => {
       try {
         const branchParam = filterState.branch === 'all' ? 'all' : filterState.branch;
-        const sheetPromise = (async () => {
-          const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-          const timer = controller ? setTimeout(() => controller.abort(), 25000) : null;
-          try {
-            const res = await fetch(
-              `${PMG_EXPIRY_API_URL}?action=getExpiry&branch=${encodeURIComponent(branchParam)}`,
-              controller ? { method: 'GET', signal: controller.signal } : { method: 'GET' }
-            );
-            if (timer) clearTimeout(timer);
-            if (res && res.ok) {
-              const data = await res.json().catch(() => null);
-              if (data && data.success && Array.isArray(data.items)) return data.items;
-            }
-          } catch (err) {
-            if (timer) clearTimeout(timer);
-            console.warn('[Expiry Mobile] Sheet fetch notice:', err?.message || err);
-          }
-          return null;
-        })();
-
+        const sheetPromise = _fetchSheetRows(branchParam, 25000);
         const vaultPromise = readCloudVault().catch(() => null);
 
         // STAGE 1 (~300ms): Reconcile Cloud Vault immediately so Action Plans/Qty appear right away
         const prefetchedVault = await vaultPromise;
         const vaultRes = await reconcileCloudVault(prefetchedVault);
-        if (vaultRes.pulled && expiryItems.length > 0) {
+        if (vaultRes.pulled && !vaultRes.adoptedNewMaster && expiryItems.length > 0) {
           persistCachedItems();
           renderApp();
         }
 
-        // STAGE 2: Merge full branch rows from Google Sheet
-        const remoteItems = await sheetPromise;
+        // STAGE 2: Apply live Google Sheet rows
+        const isMasterMode = Boolean(vaultRes.masterPublishedAt || getMasterPublishedAt());
+        let remoteItems = null;
+        let effectiveScope = branchParam;
+
+        if (vaultRes.adoptedNewMaster && branchParam !== 'all') {
+          const fullSnapshot = await _fetchSheetRows('all', 25000);
+          if (Array.isArray(fullSnapshot) && fullSnapshot.length > 0) {
+            remoteItems = fullSnapshot;
+            effectiveScope = 'all';
+          } else {
+            remoteItems = await sheetPromise;
+          }
+        } else {
+          remoteItems = await sheetPromise;
+        }
+
         if (Array.isArray(remoteItems) && remoteItems.length > 0) {
-          expiryItems = mergeSheetItems(expiryItems, remoteItems);
+          expiryItems = isMasterMode
+            ? replaceWithSheetMaster(remoteItems, effectiveScope)
+            : mergeSheetItems(expiryItems, remoteItems);
           persistCachedItems();
         } else if (expiryItems.length > 0) {
           applyUserEdits(expiryItems);
@@ -1108,7 +1307,10 @@
         try { localStorage.setItem(LS_LAST_SYNC_KEY, String(lastSyncMs)); } catch (_) {}
         setSyncBadge('synced');
         renderApp();
-        if (showToastMsg) showToast(`Synced ${expiryItems.length} stock expiry records live!`);
+        if (showToastMsg) {
+          const modeLabel = isMasterMode ? 'Google Sheet Master' : 'Cloud';
+          showToast(`Synced ${expiryItems.length} stock expiry records live with ${modeLabel}!`);
+        }
       } catch (err) {
         console.warn('[Expiry Mobile] Sync error:', err);
         setSyncBadge('offline');
@@ -1375,7 +1577,8 @@
       actionPlan: plan,
       actionPlanUpdatedAt: plan ? nowIso : undefined,
       lastUpdated: nowIso,
-      updatedBy: (currentSession && currentSession.displayName) || 'Staff'
+      updatedBy: (currentSession && currentSession.displayName) || 'Staff',
+      _pendingSheetInsert: true
     };
 
     expiryItems.unshift(newItem);
@@ -1393,7 +1596,11 @@
     renderApp();
     showToast(`Added ${desc} & syncing to Cloud…`);
 
-    await pushBatchInsertToSheets(newItem);
+    const insertedOk = await pushBatchInsertToSheets(newItem);
+    if (insertedOk) {
+      delete newItem._pendingSheetInsert;
+      persistCachedItems();
+    }
     scheduleVaultPush(true);
   }
 
@@ -1470,12 +1677,13 @@
     }
     if (!el) return;
     if (state === 'syncing') {
-      el.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-300 animate-ping"></span> Syncing Cloud…`;
+      el.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-300 animate-ping"></span> Syncing Sheet…`;
     } else if (state === 'offline') {
       el.innerHTML = `<span class="w-2 h-2 rounded-full bg-rose-300"></span> Offline Cache`;
     } else {
       const timeStr = lastSyncMs ? new Date(lastSyncMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Now';
-      el.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400"></span> Live · ${timeStr}`;
+      const label = getMasterPublishedAt() ? 'Sheet Master' : 'Live';
+      el.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400"></span> ${label} · ${timeStr}`;
     }
   }
 
@@ -1812,9 +2020,12 @@
     loadLocalEdits();
     initDefaultClearedTombstones();
 
+    const isMasterMode = Boolean(getMasterPublishedAt());
     const cached = await idbGet(IDB_ITEMS_KEY);
     const cleanCached = Array.isArray(cached) ? sanitizeAndConsolidateItems(cached) : [];
-    if (cleanCached.length >= 500) {
+    if (isMasterMode) {
+      expiryItems = cleanCached;
+    } else if (cleanCached.length >= 500) {
       expiryItems = cleanCached;
     } else if (Array.isArray(global.PMG_SEED_EXPIRY_DATA) && global.PMG_SEED_EXPIRY_DATA.length > 0) {
       // Merge master Kota Sentosa baseline seed with any valid cached rows (purging all TEST-xxx rows)
@@ -1889,6 +2100,8 @@
     isSyntheticTestItem,
     sanitizeAndConsolidateItems,
     mergeSheetItems,
+    replaceWithSheetMaster,
+    getMasterMeta,
     computeOverviewStats,
     buildExpiryEditKeys,
     getItemActionPlan,

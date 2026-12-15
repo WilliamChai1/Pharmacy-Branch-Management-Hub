@@ -158,6 +158,8 @@ const EXPIRY_EDITS_CLOUD_API_URL = (typeof window !== 'undefined' && window.PMG_
   || 'https://script.google.com/macros/s/AKfycbyYfM2i7OXo6WojdLv7KwohWD4qnPfwsq-dCH6ECoEhtPnfKJnM8jKCzOC_dB9hSljVdQ/exec';
 const EXPIRY_EDITS_CLOUD_VAULT_KEY = 'PMG_EXPIRY_EDITS_VAULT_KS01';
 const EXPIRY_SEED_BACKFILL_CUTOFF_ISO = '2026-10-30T00:00:00.000Z';
+const EXPIRY_MASTER_PUBLISHED_AT_KEY = 'pmg_expiry_master_published_at';
+const EXPIRY_MASTER_META_KEY = 'pmg_expiry_master_meta';
 
 let _cachedClearedExpiryKeysSet = null;
 let _clearedKeysBatchDepth = 0;
@@ -167,6 +169,73 @@ let _suppressExpiryCloudVaultPush = false;
 let _expiryCloudVaultPushTimer = null;
 let _expiryCloudVaultPushInFlight = false;
 let _expiryCloudVaultPushQueued = false;
+let _publishMasterInFlight = false;
+
+function getExpiryMasterPublishedAt() {
+  try {
+    return String(localStorage.getItem(EXPIRY_MASTER_PUBLISHED_AT_KEY) || '').trim();
+  } catch (_) {
+    return '';
+  }
+}
+
+function getExpiryMasterMeta() {
+  try {
+    const raw = localStorage.getItem(EXPIRY_MASTER_META_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && parsed.masterPublishedAt) return parsed;
+    }
+  } catch (_) {}
+  const ts = getExpiryMasterPublishedAt();
+  return ts ? { masterPublishedAt: ts, masterPublishedBy: '', masterRowCount: 0 } : null;
+}
+
+function setExpiryMasterMeta(meta) {
+  if (!meta || !meta.masterPublishedAt) return;
+  const cleanMeta = {
+    masterPublishedAt: String(meta.masterPublishedAt).trim(),
+    masterPublishedBy: String(meta.masterPublishedBy || '').trim(),
+    masterRowCount: Number(meta.masterRowCount) || 0
+  };
+  try {
+    localStorage.setItem(EXPIRY_MASTER_PUBLISHED_AT_KEY, cleanMeta.masterPublishedAt);
+    localStorage.setItem(EXPIRY_MASTER_META_KEY, JSON.stringify(cleanMeta));
+  } catch (_) {}
+}
+
+function stripRowIdKeysFromEditsMap(editsObj) {
+  const out = {};
+  if (!editsObj || typeof editsObj !== 'object') return out;
+  Object.keys(editsObj).forEach(k => {
+    if (!k || /^ROW_/i.test(k)) return;
+    const val = editsObj[k];
+    if (val && typeof val === 'object') out[k] = val;
+  });
+  return out;
+}
+
+function stripRowIdKeysFromClearedSet(setOrArr) {
+  const out = new Set();
+  if (!setOrArr) return out;
+  const iter = setOrArr instanceof Set ? Array.from(setOrArr) : (Array.isArray(setOrArr) ? setOrArr : []);
+  iter.forEach(k => {
+    const u = String(k || '').trim().toUpperCase();
+    if (!u || /^ROW_/i.test(u)) return;
+    out.add(u);
+  });
+  return out;
+}
+
+function isSyntheticTestExpiryItem(it) {
+  if (!it) return true;
+  const code = String(it.itemCode || '').trim();
+  const desc = String(it.itemDescription || '').trim();
+  const batch = String(it.batchNumber || '').trim();
+  if (/^TEST-\d+$/i.test(code) && /^Test Product \d+$/i.test(desc)) return true;
+  if (/^TEST-\d+$/i.test(code) && /^TEST-B\d+$/i.test(batch)) return true;
+  return false;
+}
 
 function getReactivatedExpiryKeys(forceRefresh = false) {
   if (!forceRefresh && _cachedReactivatedExpiryKeys !== null) {
@@ -725,8 +794,12 @@ function buildCompactCloudEditsMap(editsObj) {
 }
 
 function buildExpiryEditsCloudPayload() {
-  const edits = buildCompactCloudEditsMap(getUserEdits());
-  const clearedKeys = Array.from(getClearedExpiryKeys());
+  const masterMeta = getExpiryMasterMeta();
+  const isMasterMode = Boolean(masterMeta && masterMeta.masterPublishedAt);
+  const rawCompactEdits = buildCompactCloudEditsMap(getUserEdits());
+  const edits = isMasterMode ? stripRowIdKeysFromEditsMap(rawCompactEdits) : rawCompactEdits;
+  const clearedSet = getClearedExpiryKeys();
+  const clearedKeys = Array.from(isMasterMode ? stripRowIdKeysFromClearedSet(clearedSet) : clearedSet);
   const reactivatedKeys = { ...getReactivatedExpiryKeys() };
   let writeOffIds = [];
   const writeOffKeys = [];
@@ -741,7 +814,7 @@ function buildExpiryEditsCloudPayload() {
     });
   } catch (_) {}
 
-  return {
+  const payload = {
     version: 1,
     updatedAt: new Date().toISOString(),
     edits,
@@ -750,6 +823,12 @@ function buildExpiryEditsCloudPayload() {
     writeOffIds,
     writeOffKeys: Array.from(new Set(writeOffKeys))
   };
+  if (isMasterMode) {
+    payload.masterPublishedAt = masterMeta.masterPublishedAt;
+    payload.masterPublishedBy = masterMeta.masterPublishedBy || '';
+    payload.masterRowCount = Number(masterMeta.masterRowCount) || 0;
+  }
+  return payload;
 }
 
 function backfillUserEditsFromLocalItems(items) {
@@ -929,15 +1008,64 @@ function schedulePushExpiryEditsVaultToCloud(immediate = false) {
 }
 
 async function reconcileExpiryEditsVaultWithCloud(prefetchedCloudVault = undefined) {
-  // 1. Backfill any recent local item edits (e.g., Outlet Admin PC 1 edits from before v71)
-  backfillUserEditsFromLocalItems(expiryItems);
-
   const cloudVault = (prefetchedCloudVault !== undefined)
     ? prefetchedCloudVault
     : await readExpiryEditsCloudVault();
 
-  const localEdits = getUserEdits();
-  const cloudEdits = (cloudVault && cloudVault.edits && typeof cloudVault.edits === 'object') ? cloudVault.edits : {};
+  const localMasterAt = getExpiryMasterPublishedAt();
+  const cloudMasterAt = (cloudVault && cloudVault.masterPublishedAt) ? String(cloudVault.masterPublishedAt).trim() : '';
+
+  // MASTER ADOPTION PATH: When Outlet PC 1 publishes a new Google Sheet Master, other devices
+  // cleanly adopt the cloud canonical vault & strip all old ROW_* keys so stale local caches never echo back.
+  if (cloudMasterAt && (!localMasterAt || cloudMasterAt > localMasterAt)) {
+    const adoptedEdits = stripRowIdKeysFromEditsMap(
+      (cloudVault && cloudVault.edits && typeof cloudVault.edits === 'object') ? cloudVault.edits : {}
+    );
+    const adoptedCleared = stripRowIdKeysFromClearedSet(
+      (cloudVault && Array.isArray(cloudVault.clearedKeys)) ? cloudVault.clearedKeys : []
+    );
+    const adoptedReactivated = (cloudVault && cloudVault.reactivatedKeys && typeof cloudVault.reactivatedKeys === 'object')
+      ? { ...cloudVault.reactivatedKeys }
+      : {};
+
+    const prevSuppress = _suppressExpiryCloudVaultPush;
+    _suppressExpiryCloudVaultPush = true;
+    try {
+      _cachedUserEdits = adoptedEdits;
+      try { localStorage.setItem(EXPIRY_USER_EDITS_KEY, JSON.stringify(adoptedEdits)); } catch (_) {}
+      if (typeof setIdbItem === 'function') {
+        setIdbItem(EXPIRY_USER_EDITS_KEY, adoptedEdits).catch(() => {});
+      }
+      _cachedClearedExpiryKeysSet = adoptedCleared;
+      try { localStorage.setItem(EXPIRY_CLEARED_KEYS_KEY, JSON.stringify(Array.from(adoptedCleared))); } catch (_) {}
+      saveReactivatedExpiryKeys(adoptedReactivated);
+      setExpiryMasterMeta({
+        masterPublishedAt: cloudMasterAt,
+        masterPublishedBy: cloudVault.masterPublishedBy || '',
+        masterRowCount: Number(cloudVault.masterRowCount) || 0
+      });
+    } finally {
+      _suppressExpiryCloudVaultPush = prevSuppress;
+    }
+
+    return {
+      cloudAvailable: true,
+      editsCount: Object.keys(adoptedEdits).length,
+      pushedToCloud: false,
+      pulledFromCloud: true,
+      masterPublishedAt: cloudMasterAt,
+      adoptedNewMaster: true
+    };
+  }
+
+  // 1. Backfill any recent local item edits (only when not adopting a new Sheet Master)
+  backfillUserEditsFromLocalItems(expiryItems);
+
+  const isMasterMode = Boolean(localMasterAt || cloudMasterAt);
+  const rawLocalEdits = getUserEdits();
+  const rawCloudEdits = (cloudVault && cloudVault.edits && typeof cloudVault.edits === 'object') ? cloudVault.edits : {};
+  const localEdits = isMasterMode ? stripRowIdKeysFromEditsMap(rawLocalEdits) : rawLocalEdits;
+  const cloudEdits = isMasterMode ? stripRowIdKeysFromEditsMap(rawCloudEdits) : rawCloudEdits;
   const { merged: mergedEdits, localHasNewer: editsLocalNewer, cloudHasNewer: editsCloudNewer } =
     mergeExpiryUserEditsMaps(localEdits, cloudEdits);
 
@@ -957,9 +1085,12 @@ async function reconcileExpiryEditsVaultWithCloud(prefetchedCloudVault = undefin
   });
 
   // 3. Merge cleared tombstones (union of local + cloud, minus keys explicitly reactivated AFTER cloudVault.updatedAt)
-  const localCleared = getClearedExpiryKeys();
+  const localClearedRaw = getClearedExpiryKeys();
+  const localCleared = isMasterMode ? stripRowIdKeysFromClearedSet(localClearedRaw) : localClearedRaw;
   const cloudClearedArr = (cloudVault && Array.isArray(cloudVault.clearedKeys)) ? cloudVault.clearedKeys : [];
-  const cloudClearedSet = new Set(cloudClearedArr.map(k => String(k || '').trim().toUpperCase()).filter(Boolean));
+  const cloudClearedSet = isMasterMode
+    ? stripRowIdKeysFromClearedSet(cloudClearedArr)
+    : new Set(cloudClearedArr.map(k => String(k || '').trim().toUpperCase()).filter(Boolean));
   const cloudVaultTs = (cloudVault && cloudVault.updatedAt) ? new Date(cloudVault.updatedAt).getTime() : 0;
 
   let clearedLocalNewer = false;
@@ -986,13 +1117,13 @@ async function reconcileExpiryEditsVaultWithCloud(prefetchedCloudVault = undefin
   _suppressExpiryCloudVaultPush = true;
   try {
     _cachedUserEdits = mergedEdits;
-    if (editsCloudNewer || Object.keys(mergedEdits).length > 0) {
+    if (editsCloudNewer || isMasterMode || Object.keys(mergedEdits).length > 0) {
       try { localStorage.setItem(EXPIRY_USER_EDITS_KEY, JSON.stringify(mergedEdits)); } catch (_) {}
       if (typeof setIdbItem === 'function') {
         setIdbItem(EXPIRY_USER_EDITS_KEY, mergedEdits).catch(() => {});
       }
     }
-    if (clearedCloudNewer) {
+    if (clearedCloudNewer || isMasterMode) {
       _cachedClearedExpiryKeysSet = mergedCleared;
       try { localStorage.setItem(EXPIRY_CLEARED_KEYS_KEY, JSON.stringify(Array.from(mergedCleared))); } catch (_) {}
     }
@@ -1045,7 +1176,8 @@ async function reconcileExpiryEditsVaultWithCloud(prefetchedCloudVault = undefin
   const shouldPushToCloud = (!cloudVault && compactLocalEditCount > 0) ||
     editsLocalNewer ||
     reactivatedLocalNewer ||
-    (clearedLocalNewer && compactLocalEditCount > 0);
+    (clearedLocalNewer && compactLocalEditCount > 0) ||
+    Boolean(localMasterAt && !cloudMasterAt);
 
   if (shouldPushToCloud) {
     await writeExpiryEditsCloudVault(buildExpiryEditsCloudPayload());
@@ -1055,7 +1187,9 @@ async function reconcileExpiryEditsVaultWithCloud(prefetchedCloudVault = undefin
     cloudAvailable: Boolean(cloudVault),
     editsCount: Object.keys(mergedEdits).length,
     pushedToCloud: shouldPushToCloud,
-    pulledFromCloud: editsCloudNewer || clearedCloudNewer
+    pulledFromCloud: editsCloudNewer || clearedCloudNewer,
+    masterPublishedAt: cloudMasterAt || localMasterAt,
+    adoptedNewMaster: false
   };
 }
 
@@ -1399,14 +1533,8 @@ function findExpiryItemById(rowId) {
 function ensureUniqueExpiryRowIds(itemsArray) {
   if (!Array.isArray(itemsArray)) return [];
 
-  // 1. Filter out synthetic test items (TEST-0..TEST-999 / Test Product 0..999)
-  const cleaned = itemsArray.filter(it => {
-    if (!it) return false;
-    const code = String(it.itemCode || '').trim();
-    const desc = String(it.itemDescription || '').trim();
-    if (/^TEST-\d+$/i.test(code) && /^Test Product \d+$/i.test(desc)) return false;
-    return true;
-  });
+  // 1. Filter out synthetic test items (TEST-0..TEST-999 / Test Product 0..999 / TEST-B...)
+  const cleaned = itemsArray.filter(it => !isSyntheticTestExpiryItem(it));
 
   // 2. Auto-heal misplaced Galvus Met 50/500 (expiry 03/2027) clearance promo that landed on 195 ENO BOTTLE (expiry 10/2028)
   const enoMisplaced = cleaned.find(it =>
@@ -1493,29 +1621,32 @@ function initDefaultClearedTombstones() {
   _suppressExpiryCloudVaultPush = true;
   beginClearedKeysBatch();
   try {
-    // Ensure default cleared SKUs and records are in persistent tombstone
+    const isMasterMode = Boolean(getExpiryMasterPublishedAt());
+    // Ensure default cleared SKUs and records are in persistent tombstone (canonical keys always safe; ROW_* only pre-Master)
     addClearedExpiryKey('119253');
-    addClearedExpiryKey('ROW_6951');
     addClearedExpiryKey('KOTA SENTOSA|119253|NO_BATCH');
     addClearedExpiryKey('232903');
-    addClearedExpiryKey('ROW_321');
     addClearedExpiryKey('KOTA SENTOSA|232903|DLVL');
     addClearedExpiryKey('102787');
-    addClearedExpiryKey('ROW_7076');
-    addClearedExpiryKey('ROW_7109');
     addClearedExpiryKey('KOTA SENTOSA|102787|5F01097');
     addClearedExpiryKey('KOTA SENTOSA|102787|5H04819');
-    addClearedExpiryKey('ROW_14');
-    addClearedExpiryKey('ROW_1815');
-    addClearedExpiryKey('ROW_3675');
-    addClearedExpiryKey('ROW_3676');
-    addClearedExpiryKey('ROW_3678');
-    addClearedExpiryKey('ROW_1818');
-    addClearedExpiryKey('ROW_3383');
     addClearedExpiryKey('KOTA SENTOSA|123590|NO_BATCH_12/11/2026_YUMMY BITES (APPLE)|12/11/2026');
     addClearedExpiryKey('KOTA SENTOSA|123590|NO_BATCH_12/10/2026_YUMMY BITES (APPLE)|12/10/2026');
     addClearedExpiryKey('KOTA SENTOSA|145662|612125-A|30/11/2026');
     addClearedExpiryKey('KOTA SENTOSA|145662|612125A|30/11/2026');
+    if (!isMasterMode) {
+      addClearedExpiryKey('ROW_6951');
+      addClearedExpiryKey('ROW_321');
+      addClearedExpiryKey('ROW_7076');
+      addClearedExpiryKey('ROW_7109');
+      addClearedExpiryKey('ROW_14');
+      addClearedExpiryKey('ROW_1815');
+      addClearedExpiryKey('ROW_3675');
+      addClearedExpiryKey('ROW_3676');
+      addClearedExpiryKey('ROW_3678');
+      addClearedExpiryKey('ROW_1818');
+      addClearedExpiryKey('ROW_3383');
+    }
 
     // Purge any accidental bare number or product code tombstones if any were stored in client localStorage
     removeClearedExpiryKey('112551');
@@ -1553,7 +1684,8 @@ function initExpiryModule() {
     ? getIdbItem(EXPIRY_USER_EDITS_KEY).then(idbEdits => {
         if (idbEdits && typeof idbEdits === 'object' && Object.keys(idbEdits).length > 0) {
           const localEdits = getUserEdits();
-          const mergedEdits = { ...idbEdits, ...localEdits };
+          const rawMerged = { ...idbEdits, ...localEdits };
+          const mergedEdits = getExpiryMasterPublishedAt() ? stripRowIdKeysFromEditsMap(rawMerged) : rawMerged;
           _cachedUserEdits = mergedEdits;
           try { localStorage.setItem(EXPIRY_USER_EDITS_KEY, JSON.stringify(mergedEdits)); } catch (_) {}
           if (expiryItems.length > 0) {
@@ -1621,7 +1753,7 @@ function initExpiryModule() {
         });
         applyUserEdits(expiryItems);
         invalidateExpiryCaches();
-      } else if (Array.isArray(window.PMG_SEED_EXPIRY_DATA) && window.PMG_SEED_EXPIRY_DATA.length > 0) {
+      } else if (!getExpiryMasterPublishedAt() && Array.isArray(window.PMG_SEED_EXPIRY_DATA) && window.PMG_SEED_EXPIRY_DATA.length > 0) {
         expiryItems = ensureUniqueExpiryRowIds(window.PMG_SEED_EXPIRY_DATA);
         applyUserEdits(expiryItems);
         invalidateExpiryCaches();
@@ -1660,14 +1792,15 @@ function initExpiryModule() {
 
 function loadLocalExpiryData() {
   initDefaultClearedTombstones();
+  const isMasterMode = Boolean(getExpiryMasterPublishedAt());
 
   try {
     const raw = localStorage.getItem(EXPIRY_STORAGE_KEY);
     if (raw) {
       expiryItems = JSON.parse(raw);
     }
-    // If local storage is empty or only had small preliminary test items, seed with full Kota Sentosa master dataset
-    if ((!expiryItems || expiryItems.length < 500) && Array.isArray(window.PMG_SEED_EXPIRY_DATA) && window.PMG_SEED_EXPIRY_DATA.length > 0) {
+    // Only preload static Kota Sentosa seed before Google Sheet Master Mode is published
+    if (!isMasterMode && (!expiryItems || expiryItems.length < 500) && Array.isArray(window.PMG_SEED_EXPIRY_DATA) && window.PMG_SEED_EXPIRY_DATA.length > 0) {
       console.log(`[PMG Expiry] Preloading ${window.PMG_SEED_EXPIRY_DATA.length} master seed records for Kota Sentosa...`);
       expiryItems = window.PMG_SEED_EXPIRY_DATA;
     }
@@ -1702,7 +1835,7 @@ function loadLocalExpiryData() {
     // seed data would OVERWRITE the user's edits in IndexedDB before safeStorageGet could even read them!
   } catch (e) {
     console.warn('[PMG Expiry] Error reading local expiry data:', e);
-    if (Array.isArray(window.PMG_SEED_EXPIRY_DATA)) {
+    if (!isMasterMode && Array.isArray(window.PMG_SEED_EXPIRY_DATA)) {
       expiryItems = ensureUniqueExpiryRowIds(window.PMG_SEED_EXPIRY_DATA);
     } else {
       expiryItems = [];
@@ -3094,10 +3227,97 @@ function calculateExpiryHorizon(dateVal, overrideTodayMs) {
   }
 }
 
-// ─── GOOGLE SHEETS & ONEDRIVE SYNC ───────────────────────────────────────────
+// ─── GOOGLE SHEETS SINGLE-SOURCE-OF-TRUTH SYNC & MASTER PUBLISHER ────────────
+
+function _fetchExpiryRowsFromSheet(branchParam = 'all', timeoutMs = 30000) {
+  const url = `${PMG_EXPIRY_API_URL}?action=getExpiry&branch=${encodeURIComponent(branchParam || 'all')}`;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeout = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  return fetch(url, controller ? { method: 'GET', signal: controller.signal } : { method: 'GET' })
+    .then(async res => {
+      if (timeout) clearTimeout(timeout);
+      if (res && res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && data.success && Array.isArray(data.items)) {
+          return data.items;
+        }
+      }
+      return null;
+    })
+    .catch(err => {
+      if (timeout) clearTimeout(timeout);
+      console.warn('[PMG Expiry] Sheets fetch notice:', err);
+      return null;
+    });
+}
+
 /**
- * Synchronizes stock expiry items bidirectionally across OneDrive folder and Google Sheets.
- * Coalesces overlapping requests to prevent concurrent 1MB+ downloads and memory spikes.
+ * Replaces the local dataset (or active branch slice) cleanly with live Google Sheet rows
+ * once Google Sheet Master Mode is active, preserving only brand-new local _pendingSheetInsert items.
+ */
+function replaceExpiryWithSheetMaster(remoteItems, scopeBranch = 'all') {
+  const cleanRemote = (Array.isArray(remoteItems) ? remoteItems : [])
+    .filter(it => {
+      if (!it || isSyntheticTestExpiryItem(it)) return false;
+      const baseCode = extractBaseProductCode(it.itemCode);
+      if (baseCode && OBSOLETE_DISCONTINUED_SKUS.has(baseCode)) return false;
+      return true;
+    })
+    .map(it => ({
+      ...it,
+      branch: normalizeBranchCode(it.branch || 'Kota Sentosa')
+    }));
+
+  const scopeNorm = (!scopeBranch || scopeBranch === 'all')
+    ? 'all'
+    : normalizeBranchCode(scopeBranch).toLowerCase();
+
+  const remoteKeys = new Set();
+  cleanRemote.forEach(it => {
+    const k = getExpiryItemKey(it);
+    if (k) remoteKeys.add(k.toUpperCase());
+  });
+
+  // Preserve items from OTHER branches (when scoped) and brand-new local unsynced inserts not yet in Sheet
+  const keptLocal = [];
+  if (Array.isArray(expiryItems)) {
+    for (let i = 0; i < expiryItems.length; i++) {
+      const loc = expiryItems[i];
+      if (!loc || isSyntheticTestExpiryItem(loc)) continue;
+      const locBranchNorm = normalizeBranchCode(loc.branch || 'Kota Sentosa').toLowerCase();
+      if (scopeNorm !== 'all' && locBranchNorm !== scopeNorm) {
+        keptLocal.push(loc);
+        continue;
+      }
+      if (loc._pendingSheetInsert) {
+        const k = getExpiryItemKey(loc).toUpperCase();
+        if (!k || !remoteKeys.has(k)) {
+          keptLocal.push(loc);
+        }
+      }
+    }
+  }
+
+  let nextList = ensureUniqueExpiryRowIds([...cleanRemote, ...keptLocal]);
+  applyUserEdits(nextList);
+
+  const clearedSet = getClearedExpiryKeys();
+  nextList.forEach(it => {
+    if (it && isItemMarkedDoneOrCleared(it, clearedSet)) {
+      it.status = String(it.status || '').toUpperCase() === 'WRITTEN-OFF' ? 'Written-Off' : 'DONE';
+      it.quantity = 0;
+      it.remainingQty = 0;
+    }
+  });
+
+  invalidateExpiryCaches();
+  return nextList;
+}
+
+/**
+ * Synchronizes stock expiry items live with Google Sheets & Cross-PC Cloud Vault.
+ * Once Google Sheet Master Mode is active (masterPublishedAt set), Google Sheets Master_Expiry
+ * is the authoritative Single Source of Truth across Outlet PC 1, Home Laptop, and Phone.
  */
 async function syncExpiryFromSheets(showPrompt = true) {
   if (_activeExpirySyncPromise) {
@@ -3118,41 +3338,27 @@ async function syncExpiryFromSheets(showPrompt = true) {
     try {
       // Launch both requests in parallel:
       // - Stage 1 (fast, ~300ms): Cross-PC Edits Cloud Vault (PMG_EXPIRY_EDITS_VAULT_KS01)
-      // - Stage 2 (background): Master_Expiry rows from Google Sheets (scoped to active branch when possible)
+      // - Stage 2 (background): Master_Expiry rows from Google Sheets
       const activeBranchParam = (activeExpiryFilter && activeExpiryFilter.branch && activeExpiryFilter.branch !== 'all')
         ? activeExpiryFilter.branch
         : 'all';
 
-      const sheetFetchPromise = (async () => {
-        const url = `${PMG_EXPIRY_API_URL}?action=getExpiry&branch=${encodeURIComponent(activeBranchParam)}`;
-        const controller = new AbortController();
-        // 30-second timeout to accommodate cold starts and large payloads over mobile networks
-        const timeout = setTimeout(() => controller.abort(), 30000);
-        try {
-          const res = await fetch(url, { method: 'GET', signal: controller.signal });
-          clearTimeout(timeout);
-          if (res.ok) {
-            const data = await res.json();
-            if (data && data.success && Array.isArray(data.items) && data.items.length > 0) {
-              return data.items;
-            }
-          }
-        } catch (sheetErr) {
-          clearTimeout(timeout);
-          console.warn('[PMG Expiry] Sheets fetch notice:', sheetErr);
-        }
-        return null;
-      })();
-
+      const sheetFetchPromise = _fetchExpiryRowsFromSheet(activeBranchParam, 30000);
       const cloudVaultPromise = readExpiryEditsCloudVault().catch(() => null);
 
       // STAGE 1: Reconcile Cloud Vault as soon as it arrives (never blocked by slow 1MB Sheet fetch!)
-      let vaultResult = { cloudAvailable: false, pulledFromCloud: false, pushedToCloud: false };
+      let vaultResult = {
+        cloudAvailable: false,
+        pulledFromCloud: false,
+        pushedToCloud: false,
+        masterPublishedAt: getExpiryMasterPublishedAt(),
+        adoptedNewMaster: false
+      };
       let stage1Updated = false;
       try {
         const prefetchedVault = await cloudVaultPromise;
         vaultResult = await reconcileExpiryEditsVaultWithCloud(prefetchedVault);
-        if (vaultResult.pulledFromCloud && Array.isArray(expiryItems) && expiryItems.length > 0) {
+        if (vaultResult.pulledFromCloud && !vaultResult.adoptedNewMaster && Array.isArray(expiryItems) && expiryItems.length > 0) {
           applyUserEdits(expiryItems);
           invalidateExpiryCaches();
           saveLocalExpiryData({ skipHeal: true });
@@ -3166,11 +3372,31 @@ async function syncExpiryFromSheets(showPrompt = true) {
         console.warn('[PMG Expiry] Cloud vault reconcile notice:', vaultErr);
       }
 
-      // STAGE 2: Merge live Google Sheets items once ready (preserves all merged user edits & custom Action Plans)
-      const remoteItems = await sheetFetchPromise;
+      // STAGE 2: Apply live Google Sheets rows
+      const isMasterMode = Boolean(vaultResult.masterPublishedAt || getExpiryMasterPublishedAt());
+      let remoteItems = null;
+      let effectiveScope = activeBranchParam;
+
+      if (vaultResult.adoptedNewMaster && activeBranchParam !== 'all') {
+        // Fresh Master adopted: fetch full 'all' snapshot so stale rows from every branch are replaced cleanly
+        const fullSnapshot = await _fetchExpiryRowsFromSheet('all', 30000);
+        if (Array.isArray(fullSnapshot) && fullSnapshot.length > 0) {
+          remoteItems = fullSnapshot;
+          effectiveScope = 'all';
+        } else {
+          remoteItems = await sheetFetchPromise;
+        }
+      } else {
+        remoteItems = await sheetFetchPromise;
+      }
+
       let didUpdateDataset = stage1Updated;
       if (Array.isArray(remoteItems) && remoteItems.length > 0) {
-        expiryItems = mergeExpiryDatasets(expiryItems, remoteItems);
+        if (isMasterMode) {
+          expiryItems = replaceExpiryWithSheetMaster(remoteItems, effectiveScope);
+        } else {
+          expiryItems = mergeExpiryDatasets(expiryItems, remoteItems);
+        }
         if (window.PMG_SEED_EXPIRY_DATA && window.PMG_SEED_EXPIRY_DATA !== expiryItems) {
           window.PMG_SEED_EXPIRY_DATA = null;
         }
@@ -3203,7 +3429,8 @@ async function syncExpiryFromSheets(showPrompt = true) {
           renderExpiryUI();
         }
         if (showPrompt) {
-          showExpiryToast(`✅ Synced ${expiryItems.length} items live with Google Sheets & Cloud Vault!`);
+          const modeLabel = isMasterMode ? 'Google Sheet Master' : 'Google Sheets & Cloud Vault';
+          showExpiryToast(`✅ Synced ${expiryItems.length} items live with ${modeLabel}!`);
         }
         return;
       }
@@ -3226,6 +3453,312 @@ async function syncExpiryFromSheets(showPrompt = true) {
   _activeExpirySyncPromise = runSync;
   return runSync;
 }
+
+/**
+ * 1-Click Master Publisher (run once on Outlet PC 1):
+ * Replaces Google Sheet Master_Expiry with this PC's exact sanitized Active + Cleared dataset,
+ * purges all TEST-xxx / duplicate rows, assigns fresh numeric Sheet rowIds, strips old ROW_*
+ * keys, and stamps masterPublishedAt into PMG_EXPIRY_EDITS_VAULT_KS01 so Home Laptop and Phone
+ * adopt Google Sheets as the single live Source of Truth.
+ */
+async function publishLocalExpiryAsGoogleSheetMaster(options = {}) {
+  if (_publishMasterInFlight) {
+    showExpiryToast('⏳ Publishing to Google Sheet Master is already in progress...');
+    return { success: false, reason: 'in_flight' };
+  }
+
+  const session = typeof getSession === 'function' ? getSession() : null;
+  const updatedBy = options.updatedBy || session?.displayName || localStorage.getItem('pmg_user_name') || 'Outlet PC 1 Master';
+
+  // 1. Prepare exact clean, deduplicated local list (Active + Cleared, zero TEST-xxx / obsolete SKUs)
+  flushUserEdits();
+  const workingCopy = (Array.isArray(expiryItems) ? expiryItems : [])
+    .filter(it => {
+      if (!it || isSyntheticTestExpiryItem(it)) return false;
+      const baseCode = extractBaseProductCode(it.itemCode);
+      if (baseCode && OBSOLETE_DISCONTINUED_SKUS.has(baseCode)) return false;
+      return true;
+    })
+    .map(it => ({
+      ...it,
+      branch: normalizeBranchCode(it.branch || 'Kota Sentosa')
+    }));
+
+  const cleanList = ensureUniqueExpiryRowIds(workingCopy);
+  applyUserEdits(cleanList);
+
+  const clearedSetNow = getClearedExpiryKeys();
+  let activeCount = 0;
+  let clearedCount = 0;
+  cleanList.forEach(it => {
+    const done = isItemMarkedDoneOrCleared(it, clearedSetNow);
+    if (done) {
+      it.status = String(it.status || '').toUpperCase() === 'WRITTEN-OFF' ? 'Written-Off' : 'DONE';
+      it.quantity = 0;
+      it.remainingQty = 0;
+      clearedCount++;
+    } else {
+      it.status = 'Active';
+      it.quantity = Number(it.quantity) || 0;
+      it.remainingQty = it.quantity;
+      activeCount++;
+    }
+  });
+
+  if (cleanList.length === 0) {
+    showExpiryToast('⚠️ No local expiry records found to publish.');
+    return { success: false, reason: 'empty' };
+  }
+
+  if (!options.skipConfirm && typeof confirm === 'function') {
+    const ok = confirm(
+      `☁️ PUBLISH THIS PC AS GOOGLE SHEET MASTER?\n\n` +
+      `• Total Clean Records: ${cleanList.length.toLocaleString()} (${activeCount.toLocaleString()} Active, ${clearedCount.toLocaleString()} Cleared)\n` +
+      `• Permanently clears old TEST-xxx & duplicate rows from Google Sheet Master_Expiry\n` +
+      `• Locks Google Sheets as the live Single Source of Truth for Outlet PC 1, Home Laptop & Phone\n\n` +
+      `Proceed now? (Takes ~15–30 seconds)`
+    );
+    if (!ok) return { success: false, reason: 'cancelled' };
+  }
+
+  _publishMasterInFlight = true;
+  const pubBtn = document.getElementById('expiryPublishMasterBtn');
+  const setPubBtn = (html, disabled = true) => {
+    if (!pubBtn) return;
+    pubBtn.disabled = disabled;
+    pubBtn.innerHTML = html;
+  };
+
+  const postSheetAction = async (payload, timeoutMs = 45000) => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(PMG_EXPIRY_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify(payload),
+        redirect: 'follow',
+        signal: controller ? controller.signal : undefined
+      });
+      if (timer) clearTimeout(timer);
+      if (!res || !res.ok) throw new Error(`HTTP ${res ? res.status : 'network'}`);
+      const txt = await res.text();
+      let data = null;
+      try { data = JSON.parse(txt); } catch (_) {}
+      if (data && data.success === false) {
+        throw new Error(data.error || 'Google Sheet rejected request');
+      }
+      return data || { success: true };
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      throw err;
+    }
+  };
+
+  try {
+    // 2. Wipe Google Sheet Master_Expiry cleanly (removes all 879 TEST-xxx & stale duplicate rows)
+    setPubBtn(`<i class="fa-solid fa-spinner fa-spin text-sm mr-1.5"></i>Clearing Sheet…`, true);
+    const clearRes = await postSheetAction({ action: 'clear_all', updatedBy }, 45000);
+    if (!clearRes || clearRes.success !== true) {
+      throw new Error('Failed to clear Master_Expiry tab on Google Sheets.');
+    }
+
+    // 3. Upload clean list in safe 250-row chunks with automatic retries
+    const CHUNK_SIZE = Math.max(1, Number(options.chunkSize) || 250);
+    const total = cleanList.length;
+    let uploaded = 0;
+
+    for (let i = 0; i < total; i += CHUNK_SIZE) {
+      const slice = cleanList.slice(i, i + CHUNK_SIZE);
+      const formattedChunk = slice.map(it => {
+        const isDone = String(it.status || '').toUpperCase() === 'DONE' || String(it.status || '').toUpperCase() === 'WRITTEN-OFF';
+        const rawPlan = String(it.actionPlan || '').trim();
+        const planToSave = !isDefaultOrEmptyActionPlan(rawPlan) ? rawPlan : '';
+        const offPrice = (it.offeredPrice !== undefined && it.offeredPrice !== null && it.offeredPrice !== '')
+          ? it.offeredPrice
+          : ((it.clearancePrice !== undefined && it.clearancePrice !== null && it.clearancePrice !== '') ? it.clearancePrice : '');
+        return {
+          branch: normalizeBranchCode(it.branch || 'Kota Sentosa'),
+          batchNumber: it.batchNumber || 'N/A',
+          itemCode: it.itemCode || 'N/A',
+          itemDescription: it.itemDescription || '',
+          expiryDate: formatExpiryDateDisplay(it.expiryDate || ''),
+          quantity: isDone ? 0 : (Number(it.quantity) || 0),
+          sourceFile: it.sourceFile || 'Outlet Master',
+          status: isDone ? (String(it.status || '').toUpperCase() === 'WRITTEN-OFF' ? 'Written-Off' : 'DONE') : 'Active',
+          actionPlan: planToSave,
+          offeredPrice: offPrice,
+          clearancePrice: offPrice
+        };
+      });
+
+      let chunkOk = false;
+      let lastErr = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          setPubBtn(
+            `<i class="fa-solid fa-cloud-arrow-up fa-bounce text-sm mr-1.5"></i>Uploading ${Math.min(uploaded + slice.length, total).toLocaleString()} / ${total.toLocaleString()}…`,
+            true
+          );
+          const batchRes = await postSheetAction({
+            action: 'batch_insert',
+            items: formattedChunk,
+            skipDistribution: true,
+            updatedBy
+          }, 60000);
+          if (batchRes && batchRes.success !== false) {
+            chunkOk = true;
+            break;
+          }
+          lastErr = new Error((batchRes && batchRes.error) || 'batch_insert failed');
+        } catch (err) {
+          lastErr = err;
+          if (attempt < 3) {
+            await new Promise(r => setTimeout(r, 800 * attempt));
+          }
+        }
+      }
+      if (!chunkOk) {
+        throw new Error(`Upload stopped at row ${uploaded + 1}: ${lastErr ? lastErr.message : 'unknown error'}`);
+      }
+      uploaded += slice.length;
+    }
+
+    // 4. Best-effort monthly tabs rebuild (non-fatal if Apps Script takes long)
+    setPubBtn(`<i class="fa-solid fa-table-list fa-spin text-sm mr-1.5"></i>Rebuilding Sheet Tabs…`, true);
+    try {
+      await postSheetAction({ action: 'rebuild_tabs', updatedBy }, 45000);
+    } catch (tabErr) {
+      console.warn('[PMG Expiry] Non-fatal rebuild_tabs notice:', tabErr?.message || tabErr);
+    }
+
+    // 5. Re-fetch Master_Expiry so Outlet PC 1 immediately adopts the fresh numeric rowIds (2, 3, 4…)
+    setPubBtn(`<i class="fa-solid fa-arrows-rotate fa-spin text-sm mr-1.5"></i>Refreshing Row IDs…`, true);
+    const freshRemote = await _fetchExpiryRowsFromSheet('all', 45000);
+    const masterPublishedAt = new Date().toISOString();
+
+    // 6. Rebuild strictly canonical (ROW_*-free) Cloud Vault edits & clearedKeys
+    const canonicalEdits = stripRowIdKeysFromEditsMap(getUserEdits());
+    const canonicalCleared = stripRowIdKeysFromClearedSet(getClearedExpiryKeys());
+    OBSOLETE_DISCONTINUED_SKUS.forEach(code => canonicalCleared.add(code));
+
+    cleanList.forEach(it => {
+      const { b, itemKey, descKey, baseCodeKey } = buildExpiryEditKeys(it);
+      const isDone = String(it.status || '').toUpperCase() === 'DONE' || String(it.status || '').toUpperCase() === 'WRITTEN-OFF';
+      const rawPlan = String(it.actionPlan || '').trim();
+      const hasCustomPlan = !isDefaultOrEmptyActionPlan(rawPlan);
+      const hasOffer = (it.offeredPrice !== undefined && it.offeredPrice !== null && Number(it.offeredPrice) > 0) ||
+        (it.clearancePrice !== undefined && it.clearancePrice !== null && Number(it.clearancePrice) > 0);
+
+      if (isDone) {
+        const k = getExpiryItemKey(it).toUpperCase();
+        if (k) canonicalCleared.add(k);
+      }
+
+      if (hasCustomPlan || hasOffer || isDone) {
+        const entry = {
+          branch: b,
+          itemCode: it.itemCode,
+          batchNumber: it.batchNumber,
+          itemDescription: it.itemDescription,
+          lastUpdated: masterPublishedAt
+        };
+        if (hasCustomPlan) {
+          entry.actionPlan = rawPlan;
+          entry.actionPlanUpdatedAt = it.actionPlanUpdatedAt || masterPublishedAt;
+        }
+        if (hasOffer) {
+          const offerVal = it.offeredPrice !== undefined ? it.offeredPrice : it.clearancePrice;
+          entry.offeredPrice = offerVal;
+          entry.clearancePrice = offerVal;
+          if (it.normalPrice !== undefined) entry.normalPrice = it.normalPrice;
+          if (it.tagTheme) entry.tagTheme = it.tagTheme;
+          if (it.tagSize) entry.tagSize = it.tagSize;
+          if (it.promoBanner) entry.promoBanner = it.promoBanner;
+          if (it.promoRemark) entry.promoRemark = it.promoRemark;
+        }
+        if (isDone) {
+          entry.status = it.status;
+          entry.quantity = 0;
+          entry.clearedAt = it.clearedAt || masterPublishedAt;
+        }
+        [itemKey, descKey, baseCodeKey].filter((k, idx, arr) => k && arr.indexOf(k) === idx).forEach(k => {
+          canonicalEdits[k] = { ...(canonicalEdits[k] || {}), ...entry };
+        });
+      }
+    });
+
+    // Apply fresh numeric Sheet rows (or fallback to cleanList if immediate re-fetch timed out)
+    const prevSuppress = _suppressExpiryCloudVaultPush;
+    _suppressExpiryCloudVaultPush = true;
+    try {
+      _cachedUserEdits = canonicalEdits;
+      try { localStorage.setItem(EXPIRY_USER_EDITS_KEY, JSON.stringify(canonicalEdits)); } catch (_) {}
+      if (typeof setIdbItem === 'function') {
+        setIdbItem(EXPIRY_USER_EDITS_KEY, canonicalEdits).catch(() => {});
+      }
+      _cachedClearedExpiryKeysSet = canonicalCleared;
+      try { localStorage.setItem(EXPIRY_CLEARED_KEYS_KEY, JSON.stringify(Array.from(canonicalCleared))); } catch (_) {}
+
+      const sourceRows = (Array.isArray(freshRemote) && freshRemote.length > 0) ? freshRemote : cleanList;
+      expiryItems = ensureUniqueExpiryRowIds(
+        sourceRows
+          .filter(it => it && !isSyntheticTestExpiryItem(it))
+          .map(it => ({ ...it, branch: normalizeBranchCode(it.branch || 'Kota Sentosa') }))
+      );
+      applyUserEdits(expiryItems);
+      expiryItems.forEach(it => {
+        if (it && isItemMarkedDoneOrCleared(it, canonicalCleared)) {
+          it.status = String(it.status || '').toUpperCase() === 'WRITTEN-OFF' ? 'Written-Off' : 'DONE';
+          it.quantity = 0;
+          it.remainingQty = 0;
+        }
+      });
+
+      setExpiryMasterMeta({
+        masterPublishedAt,
+        masterPublishedBy: updatedBy,
+        masterRowCount: expiryItems.length
+      });
+      if (window.PMG_SEED_EXPIRY_DATA && window.PMG_SEED_EXPIRY_DATA !== expiryItems) {
+        window.PMG_SEED_EXPIRY_DATA = null;
+      }
+      invalidateExpiryCaches();
+      saveLocalExpiryData({ skipHeal: true });
+      window._lastExpirySheetsSyncTime = Date.now();
+    } finally {
+      _suppressExpiryCloudVaultPush = prevSuppress;
+    }
+
+    // 7. Push Master Cloud Vault immediately so Home Laptop & Phone adopt Google Sheet Master on next sync
+    setPubBtn(`<i class="fa-solid fa-shield-check fa-pulse text-sm mr-1.5"></i>Finalizing Cloud Vault…`, true);
+    const vaultPayload = buildExpiryEditsCloudPayload();
+    const vaultOk = await writeExpiryEditsCloudVault(vaultPayload);
+
+    if (!document.getElementById('content-expiry')?.classList.contains('hidden')) {
+      try { renderExpiryUI(); } catch (_) {}
+    }
+    showExpiryToast(
+      `✅ Published ${expiryItems.length.toLocaleString()} clean items to Google Sheet Master! Home Laptop & Phone will now match 100% live.`
+    );
+    return {
+      success: true,
+      rowCount: expiryItems.length,
+      activeCount,
+      clearedCount,
+      masterPublishedAt,
+      vaultOk
+    };
+  } catch (err) {
+    console.error('[PMG Expiry] Publish Master error:', err);
+    showExpiryToast(`⚠️ Publish Sheet Master failed: ${err?.message || err}`);
+    return { success: false, error: err?.message || String(err) };
+  } finally {
+    _publishMasterInFlight = false;
+    setPubBtn(`<i class="fa-solid fa-cloud-arrow-up text-sm text-indigo-600"></i> Publish PC as Sheet Master`, false);
+  }
+}
+window.publishLocalExpiryAsGoogleSheetMaster = publishLocalExpiryAsGoogleSheetMaster;
 
 /**
  * Pushes updated quantity, expiry date, or clearance status to Google Sheets.
@@ -5600,6 +6133,7 @@ async function confirmOcrBatchInsert(itemsToCommit = null) {
         removeClearedExpiryKey(`ROW_${it.rowId}`);
         const itKey = getExpiryItemKey(it);
         if (itKey) removeClearedExpiryKey(itKey);
+        it._pendingSheetInsert = true;
         itemsToInsert.push(it);
       }
     });
@@ -5639,6 +6173,9 @@ async function confirmOcrBatchInsert(itemsToCommit = null) {
   let ok = true;
   if (itemsToInsert.length > 0) {
     ok = await pushBatchExpiryToSheets(itemsToInsert);
+    if (ok) {
+      itemsToInsert.forEach(it => { delete it._pendingSheetInsert; });
+    }
   }
 
   // 4. Bridge to SSJ Stock Receiving & Phone Tally Checker (/receiving/) with zero double-upload
@@ -8410,8 +8947,10 @@ async function handleQuickAddSubmit(e) {
 
   // Push once to Sheets and flag _pushedToSheet so immediate Action Plan / Price edits never duplicate the Sheet row
   newItem._pushedToSheet = true;
+  newItem._pendingSheetInsert = true;
   const insertedOk = await pushBatchExpiryToSheets([newItem]);
   if (insertedOk) {
+    delete newItem._pendingSheetInsert;
     // Reconcile the real numeric Google Sheet rowId in the background (non-blocking)
     setTimeout(() => {
       if (!_activeExpirySyncPromise) {
@@ -10078,6 +10617,9 @@ window.pmgExpiry = {
   syncFromOneDrive: () => syncExpiryFromSheets(false),
   saveToOneDrive: (branch) => Promise.resolve(true),
   syncFromSheets: syncExpiryFromSheets,
+  publishAsSheetMaster: publishLocalExpiryAsGoogleSheetMaster,
+  getMasterMeta: getExpiryMasterMeta,
+  replaceWithSheetMaster: replaceExpiryWithSheetMaster,
   syncEditsVaultWithCloud: reconcileExpiryEditsVaultWithCloud,
   pushEditsVaultToCloud: schedulePushExpiryEditsVaultToCloud,
   readEditsCloudVault: readExpiryEditsCloudVault,
