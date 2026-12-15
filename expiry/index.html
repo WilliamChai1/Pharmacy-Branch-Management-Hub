@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>PMG Kota Sentosa — Mobile Stock Expiry Tracker</title>
+  <meta name="description" content="Dedicated mobile-first Stock Expiry Tracker, Action Plan Manager & Live Cloud Sync for PMG Pharmacy Kota Sentosa.">
+  <meta name="theme-color" content="#9f1239">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Stock Expiry">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="./manifest.json?v=96">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png?v=96">
+  <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png?v=96">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+
+  <!-- Tailwind CSS & Font Awesome -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+
+  <style>
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: #f1f5f9; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    button, input, select { touch-action: manipulation; }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900 antialiased min-h-screen flex flex-col font-sans">
+
+  <!-- ═══════════════════════════════════════════════════════════════════════════
+       1. STAFF LOGIN GATE (PMG MASTER STAFF AUTH)
+  ══════════════════════════════════════════════════════════════════════════════ -->
+  <section id="mobLoginScreen" class="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-rose-950 via-rose-900 to-slate-900">
+    <div class="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 sm:p-8 space-y-5 border border-rose-100">
+      <div class="text-center space-y-2">
+        <img src="./icon-192.png?v=96" alt="PMG Stock Expiry" class="w-16 h-16 mx-auto rounded-2xl shadow-lg">
+        <div class="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200 text-[11px] font-extrabold">
+          <span>PMG PHARMACY KOTA SENTOSA</span>
+          <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">v96</span>
+        </div>
+        <h1 class="text-xl font-black text-slate-900 leading-tight">Mobile Stock Expiry Tracker</h1>
+        <p class="text-xs text-slate-500 leading-relaxed">
+          Sign in with your PMG Staff username &amp; password. Every Action Plan, shelf count, or cleared batch syncs live with the Desktop PMG Hub.
+        </p>
+      </div>
+
+      <div id="mobLoginError" class="hidden bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold rounded-xl p-3"></div>
+
+      <form onsubmit="window.pmgExpiryMobile.handleLogin(event)" class="space-y-3.5">
+        <div>
+          <label class="block text-xs font-extrabold text-slate-700 mb-1">Staff Username</label>
+          <div class="relative">
+            <i class="fa-solid fa-user text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+            <input type="text" id="mobLoginUser" autocomplete="username" required placeholder="e.g. William, Fiona, Penny..."
+              class="w-full pl-9 pr-3.5 py-3 rounded-xl border border-slate-300 text-sm font-semibold outline-none focus:ring-2 focus:ring-rose-500">
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-extrabold text-slate-700 mb-1">Password / PIN</label>
+          <div class="relative">
+            <i class="fa-solid fa-lock text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+            <input type="password" id="mobLoginPass" autocomplete="current-password" required placeholder="Enter your PMG password"
+              class="w-full pl-9 pr-3.5 py-3 rounded-xl border border-slate-300 text-sm font-semibold outline-none focus:ring-2 focus:ring-rose-500">
+          </div>
+        </div>
+        <button type="submit"
+          class="w-full py-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-[0.99] text-white font-extrabold text-sm shadow-md transition flex items-center justify-center gap-2 cursor-pointer">
+          <i class="fa-solid fa-right-to-bracket"></i>
+          <span>Sign In to Stock Expiry</span>
+        </button>
+        <button type="button" id="mobLoginInstallBtn" onclick="window.pmgExpiryMobile.triggerInstall()"
+          class="hidden w-full py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-extrabold text-xs transition flex items-center justify-center gap-2 cursor-pointer">
+          <i class="fa-solid fa-mobile-screen-button"></i>
+          <span>Install Stock Expiry App to Home Screen</span>
+        </button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════════
+       2. MAIN MOBILE STOCK EXPIRY APP SHELL
+  ══════════════════════════════════════════════════════════════════════════════ -->
+  <div id="mobAppShell" class="hidden flex-1 flex flex-col">
+
+    <!-- Sticky Crimson Header -->
+    <header class="sticky top-0 z-30 bg-gradient-to-r from-rose-950 via-rose-900 to-slate-900 text-white shadow-lg">
+      <div class="max-w-2xl mx-auto px-3.5 py-2.5 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <img src="./icon-192.png?v=96" alt="EXP" class="w-8 h-8 rounded-lg shadow-sm shrink-0">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5">
+                <h1 class="text-sm font-black tracking-tight truncate">PMG Stock Expiry</h1>
+                <span class="px-1.5 py-0.5 rounded-full text-[9px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">v96</span>
+              </div>
+              <div class="flex items-center gap-2 text-[10px] text-rose-200">
+                <span id="mobStaffName" class="font-bold truncate">Staff</span>
+                <span>·</span>
+                <span id="mobSyncStatus" class="inline-flex items-center gap-1 font-bold text-white">
+                  <span class="w-2 h-2 rounded-full bg-amber-300"></span> Connecting…
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" id="mobInstallBtn" onclick="window.pmgExpiryMobile.triggerInstall()"
+              class="hidden px-2.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-[11px] font-extrabold shadow-xs cursor-pointer">
+              <i class="fa-solid fa-download"></i>
+            </button>
+            <button type="button" onclick="window.pmgExpiryMobile.syncWithCloud(true)"
+              class="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+              title="Sync Live with Google Sheets & Cloud Vault">
+              <i id="mobSyncBtnIcon" class="fa-solid fa-arrows-rotate text-xs"></i>
+              <span class="hidden sm:inline">Sync</span>
+            </button>
+            <button type="button" onclick="window.pmgExpiryMobile.openQuickAddModal()"
+              class="px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black flex items-center gap-1 shadow-xs cursor-pointer">
+              <i class="fa-solid fa-plus"></i><span>Add</span>
+            </button>
+            <button type="button" onclick="window.pmgExpiryMobile.handleLogout()"
+              class="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-rose-200 text-xs cursor-pointer" title="Sign Out">
+              <i class="fa-solid fa-right-from-bracket"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Compact 4-KPI Strip -->
+        <div class="grid grid-cols-4 gap-1.5 text-center">
+          <button type="button" onclick="window.pmgExpiryMobile.setHorizon('critical')"
+            class="bg-rose-500/25 border border-rose-400/40 rounded-xl py-1 px-1 cursor-pointer">
+            <div id="mobKpiCrit" class="text-sm font-black text-white leading-tight">0</div>
+            <div class="text-[9px] font-bold text-rose-200 uppercase">≤3M / Exp</div>
+          </button>
+          <button type="button" onclick="window.pmgExpiryMobile.setHorizon('3to6')"
+            class="bg-amber-500/20 border border-amber-400/40 rounded-xl py-1 px-1 cursor-pointer">
+            <div id="mobKpi36" class="text-sm font-black text-white leading-tight">0</div>
+            <div class="text-[9px] font-bold text-amber-200 uppercase">3–6 Mos</div>
+          </button>
+          <button type="button" onclick="window.pmgExpiryMobile.setHorizon('6to9')"
+            class="bg-yellow-500/20 border border-yellow-400/40 rounded-xl py-1 px-1 cursor-pointer">
+            <div id="mobKpi69" class="text-sm font-black text-white leading-tight">0</div>
+            <div class="text-[9px] font-bold text-yellow-200 uppercase">6–9 Mos</div>
+          </button>
+          <button type="button" onclick="window.pmgExpiryMobile.setPlanFilter('needs_plan'); document.getElementById('mobPlanFilterSel').value='needs_plan';"
+            class="bg-white/10 border border-white/20 rounded-xl py-1 px-1 cursor-pointer">
+            <div id="mobKpiNeedsPlan" class="text-sm font-black text-white leading-tight">0</div>
+            <div class="text-[9px] font-bold text-slate-200 uppercase">Needs Plan</div>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Search & Filter Controls -->
+    <section class="max-w-2xl w-full mx-auto px-3 pt-3 space-y-2.5">
+      <!-- Search Bar (reserved layout slot for future HQ Barcode Scanner button once barcode-to-item-code mapping is confirmed) -->
+      <div class="flex items-center gap-2">
+        <div class="relative flex-1">
+          <i class="fa-solid fa-magnifying-glass text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+          <input type="search" id="mobSearchInput"
+            oninput="window.pmgExpiryMobile.setSearch(this.value)"
+            placeholder="Search item code, product name, batch or plan…"
+            class="w-full pl-9 pr-3 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold outline-none focus:ring-2 focus:ring-rose-400 shadow-2xs">
+        </div>
+        <select id="mobPlanFilterSel" onchange="window.pmgExpiryMobile.setPlanFilter(this.value)"
+          class="bg-white border border-slate-300 rounded-xl px-2.5 py-2.5 text-xs font-bold text-slate-700 outline-none shadow-2xs">
+          <option value="all">All Plans</option>
+          <option value="needs_plan">Closely Monitor / Blank</option>
+          <option value="returnable">Returnable</option>
+          <option value="clearance">Clearance Promo</option>
+          <option value="writeoff">Write-Off</option>
+        </select>
+      </div>
+
+      <!-- Horizon Filter Pills -->
+      <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+        <button type="button" data-mob-horizon="9months" onclick="window.pmgExpiryMobile.setHorizon('9months')"
+          class="shrink-0 px-3 py-1.5 rounded-full text-xs font-extrabold bg-rose-600 text-white shadow-xs cursor-pointer">≤ 9M KPI</button>
+        <button type="button" data-mob-horizon="critical" onclick="window.pmgExpiryMobile.setHorizon('critical')"
+          class="shrink-0 px-3 py-1.5 rounded-full text-xs font-bold bg-white text-slate-600 border border-slate-200 cursor-pointer">Critical ≤3M</button>
+        <button type="button" data-mob-horizon="3to6" onclick="window.pmgExpiryMobile.setHorizon('3to6')"
+          class="shrink-0 px-3 py-1.5 rounded-full text-xs font-bold bg-white text-slate-600 border border-slate-200 cursor-pointer">3–6M</button>
+        <button type="button" data-mob-horizon="6to9" onclick="window.pmgExpiryMobile.setHorizon('6to9')"
+          class="shrink-0 px-3 py-1.5 rounded-full text-xs font-bold bg-white text-slate-600 border border-slate-200 cursor-pointer">6–9M</button>
+        <button type="button" data-mob-horizon="all" onclick="window.pmgExpiryMobile.setHorizon('all')"
+          class="shrink-0 px-3 py-1.5 rounded-full text-xs font-bold bg-white text-slate-600 border border-slate-200 cursor-pointer">All Active</button>
+        <button type="button" data-mob-horizon="cleared" onclick="window.pmgExpiryMobile.setHorizon('cleared')"
+          class="shrink-0 px-3 py-1.5 rounded-full text-xs font-bold bg-white text-slate-600 border border-slate-200 cursor-pointer">Cleared</button>
+      </div>
+
+      <div class="flex items-center justify-between text-[11px] text-slate-500 px-0.5">
+        <span id="mobResultCount" class="font-bold">Loading…</span>
+        <select onchange="window.pmgExpiryMobile.setBranch(this.value)"
+          class="bg-transparent font-bold text-slate-600 outline-none text-[11px]">
+          <option value="Kota Sentosa" selected>Kota Sentosa (KS01)</option>
+          <option value="all">All Branches</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- Card List -->
+    <main class="max-w-2xl w-full mx-auto px-3 py-2.5 pb-20 space-y-2.5 flex-1">
+      <div id="mobExpiryCardList" class="space-y-2.5"></div>
+      <button type="button" id="mobLoadMoreBtn" onclick="window.pmgExpiryMobile.loadMore()"
+        class="hidden w-full py-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-extrabold text-xs shadow-2xs cursor-pointer">
+        Load More
+      </button>
+    </main>
+  </div>
+
+  <!-- Quick Add Batch Modal -->
+  <div id="mobQuickAddModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-3">
+    <div class="bg-white rounded-3xl shadow-2xl max-w-md w-full p-5 space-y-3.5">
+      <div class="flex items-center justify-between border-b pb-2.5">
+        <h2 class="text-sm font-black text-slate-900"><i class="fa-solid fa-plus-circle text-rose-600 mr-1.5"></i>Quick Add Near-Expiry Batch</h2>
+        <button type="button" onclick="window.pmgExpiryMobile.closeQuickAddModal()" class="text-slate-400 hover:text-slate-700 p-1 cursor-pointer">
+          <i class="fa-solid fa-xmark text-base"></i>
+        </button>
+      </div>
+      <form id="mobQuickAddForm" onsubmit="window.pmgExpiryMobile.submitQuickAdd(event)" class="space-y-3 text-xs">
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Item Code *</label>
+            <input type="text" id="mobQaCode" required placeholder="e.g. 102584"
+              class="w-full border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold outline-none focus:ring-2 focus:ring-rose-400">
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Batch No</label>
+            <input type="text" id="mobQaBatch" placeholder="e.g. 25041902"
+              class="w-full border border-slate-300 rounded-xl px-3 py-2 font-mono outline-none focus:ring-2 focus:ring-rose-400">
+          </div>
+        </div>
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Product Description *</label>
+          <input type="text" id="mobQaDesc" required placeholder="e.g. SENSODYNE REPAIR & PROTECT 100G"
+            class="w-full border border-slate-300 rounded-xl px-3 py-2 font-semibold outline-none focus:ring-2 focus:ring-rose-400">
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Expiry Date * (DD/MM/YYYY)</label>
+            <input type="text" id="mobQaExpiry" required placeholder="13/04/2027 or 04/2027"
+              class="w-full border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold outline-none focus:ring-2 focus:ring-rose-400">
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Shelf Qty *</label>
+            <input type="number" id="mobQaQty" min="1" value="1" required
+              class="w-full border border-slate-300 rounded-xl px-3 py-2 font-bold text-center outline-none focus:ring-2 focus:ring-rose-400">
+          </div>
+        </div>
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Action Plan Remark (Optional)</label>
+          <input type="text" id="mobQaPlan" placeholder="e.g. RETURN ON 02/2027"
+            class="w-full border border-slate-300 rounded-xl px-3 py-2 font-semibold outline-none focus:ring-2 focus:ring-rose-400">
+        </div>
+        <button type="submit"
+          class="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-sm shadow-md cursor-pointer">
+          Save &amp; Sync to Stock Expiry Cloud
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Floating Toast / Undo Bar -->
+  <div id="mobToast" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold flex items-center gap-2 max-w-[92vw]"></div>
+
+  <!-- Self-Contained Local Scripts (Zero parent-directory ../ paths for isolated Vercel Root Directory: expiry) -->
+  <script src="./data.js?v=20261215_expiry_pwa_v96"></script>
+  <script src="./hq_return_policy.js?v=20261215_expiry_pwa_v96"></script>
+  <script src="./expiry-mobile.js?v=20261215_expiry_pwa_v96"></script>
+
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+      });
+    }
+  </script>
+</body>
+</html>

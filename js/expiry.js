@@ -382,9 +382,15 @@ function buildExpiryEditKeys(item) {
   return { b, c, bt, d, rowId, itemKey, descKey, baseCodeKey, rowKey };
 }
 
+function isDefaultOrEmptyActionPlan(val) {
+  const s = String(val || '').trim().toLowerCase();
+  return !s || s === 'closely monitor' || s === 'returnable with condition';
+}
+
 function recordUserEdit(item, patch) {
   if (!item) return;
-  const { b, itemKey, descKey, rowKey } = buildExpiryEditKeys(item);
+  const { b, itemKey, descKey, baseCodeKey, rowKey } = buildExpiryEditKeys(item);
+  const nowIso = new Date().toISOString();
 
   // Strip undefined keys so we never clobber existing properties, while preserving explicit null (e.g. cleared offeredPrice)
   const cleanPatch = {};
@@ -394,6 +400,11 @@ function recordUserEdit(item, patch) {
     });
   }
 
+  const patchTs = cleanPatch.lastUpdated || nowIso;
+  if (cleanPatch.actionPlan !== undefined && !cleanPatch.actionPlanUpdatedAt) {
+    cleanPatch.actionPlanUpdatedAt = patchTs;
+  }
+
   const edits = getUserEdits();
   const editData = {
     ...cleanPatch,
@@ -401,27 +412,16 @@ function recordUserEdit(item, patch) {
     itemCode: item.itemCode,
     batchNumber: item.batchNumber,
     itemDescription: item.itemDescription,
-    lastUpdated: cleanPatch.lastUpdated || new Date().toISOString()
+    lastUpdated: patchTs
   };
 
-  edits[itemKey] = {
-    ...(edits[itemKey] || {}),
-    ...editData
-  };
-
-  if (descKey && descKey !== itemKey) {
-    edits[descKey] = {
-      ...(edits[descKey] || {}),
+  const keysToWrite = [itemKey, descKey, baseCodeKey, rowKey].filter((k, idx, arr) => k && arr.indexOf(k) === idx);
+  keysToWrite.forEach(k => {
+    edits[k] = {
+      ...(edits[k] || {}),
       ...editData
     };
-  }
-
-  if (rowKey) {
-    edits[rowKey] = {
-      ...(edits[rowKey] || {}),
-      ...editData
-    };
-  }
+  });
 
   _cachedUserEdits = edits;
   _userEditsDirty = true;
@@ -451,18 +451,54 @@ function findNewestUserEditForItem(it, edits) {
   if (candidates.length === 0) return null;
   if (candidates.length === 1) return candidates[0];
 
-  // Pick the strictly newest edit entry by lastUpdated timestamp
-  let best = candidates[0];
-  let bestTs = best.lastUpdated ? new Date(best.lastUpdated).getTime() : 0;
-  for (let i = 1; i < candidates.length; i++) {
-    const cand = candidates[i];
-    const candTs = cand.lastUpdated ? new Date(cand.lastUpdated).getTime() : 0;
-    if (candTs > bestTs) {
-      best = cand;
-      bestTs = candTs;
+  // Field-by-field merge sorted oldest -> newest so a later Qty/Expiry edit on one key
+  // NEVER drops an earlier custom Action Plan or Offer Price recorded on another key.
+  const sorted = candidates
+    .slice()
+    .sort((a, b) => {
+      const aTs = a && a.lastUpdated ? new Date(a.lastUpdated).getTime() : 0;
+      const bTs = b && b.lastUpdated ? new Date(b.lastUpdated).getTime() : 0;
+      return aTs - bTs;
+    });
+
+  const merged = {};
+  let bestPlan = undefined;
+  let bestPlanTs = -1;
+
+  for (let i = 0; i < sorted.length; i++) {
+    const cand = sorted[i];
+    if (!cand || typeof cand !== 'object') continue;
+
+    Object.keys(cand).forEach(k => {
+      if (k === 'actionPlan' || k === 'actionPlanUpdatedAt') return;
+      if (cand[k] !== undefined) merged[k] = cand[k];
+    });
+
+    if (cand.actionPlan !== undefined && cand.actionPlan !== null) {
+      const candPlanStr = String(cand.actionPlan).trim();
+      const candPlanTs = cand.actionPlanUpdatedAt
+        ? new Date(cand.actionPlanUpdatedAt).getTime()
+        : (cand.lastUpdated ? new Date(cand.lastUpdated).getTime() : 0);
+      const candIsCustom = !isDefaultOrEmptyActionPlan(candPlanStr);
+      const bestIsCustom = bestPlan !== undefined && !isDefaultOrEmptyActionPlan(bestPlan);
+
+      if (
+        bestPlan === undefined ||
+        candPlanTs > bestPlanTs ||
+        (candPlanTs === bestPlanTs && candIsCustom && !bestIsCustom) ||
+        (!bestIsCustom && candIsCustom && !cand.actionPlanUpdatedAt)
+      ) {
+        bestPlan = candPlanStr;
+        bestPlanTs = candPlanTs;
+        merged.actionPlan = candPlanStr;
+        if (cand.actionPlanUpdatedAt || cand.lastUpdated) {
+          merged.actionPlanUpdatedAt = cand.actionPlanUpdatedAt || cand.lastUpdated;
+        }
+      }
     }
   }
-  return best;
+
+  return merged;
 }
 
 function applyUserEdits(items) {
@@ -482,7 +518,19 @@ function applyUserEdits(items) {
     const editWinsTime = !itemTs || editTs >= itemTs;
 
     if (e.actionPlan !== undefined && e.actionPlan !== null) {
-      it.actionPlan = String(e.actionPlan).trim();
+      const editPlan = String(e.actionPlan).trim();
+      const curPlan = String(it.actionPlan || '').trim();
+      const editPlanTs = e.actionPlanUpdatedAt ? new Date(e.actionPlanUpdatedAt).getTime() : editTs;
+      const itemPlanTs = it.actionPlanUpdatedAt ? new Date(it.actionPlanUpdatedAt).getTime() : itemTs;
+      const editIsCustom = !isDefaultOrEmptyActionPlan(editPlan);
+      const curIsCustom = !isDefaultOrEmptyActionPlan(curPlan);
+      // Apply user's action plan whenever it is newer, or when current item has no custom plan
+      if (editPlanTs >= itemPlanTs || !curIsCustom || (editIsCustom && !itemPlanTs)) {
+        it.actionPlan = editPlan;
+        if (e.actionPlanUpdatedAt || e.lastUpdated) {
+          it.actionPlanUpdatedAt = e.actionPlanUpdatedAt || e.lastUpdated;
+        }
+      }
     }
     if (e.expiryDate !== undefined && String(e.expiryDate).trim() !== '') {
       it.expiryDate = e.expiryDate;
@@ -788,17 +836,52 @@ function mergeExpiryUserEditsMaps(localEdits, cloudEdits) {
     } else if (loc && cld) {
       const locTs = loc.lastUpdated ? new Date(loc.lastUpdated).getTime() : 0;
       const cldTs = cld.lastUpdated ? new Date(cld.lastUpdated).getTime() : 0;
+      let combined;
       if (cldTs > locTs) {
-        merged[k] = { ...loc, ...cld };
+        combined = { ...loc, ...cld };
         cloudHasNewer = true;
       } else if (locTs > cldTs) {
-        merged[k] = { ...cld, ...loc };
+        combined = { ...cld, ...loc };
         if (!/^ROW_(QA_|EXP_)/i.test(k)) {
           localHasNewer = true;
         }
       } else {
-        merged[k] = { ...cld, ...loc };
+        combined = { ...cld, ...loc };
       }
+
+      // Field-level Action Plan reconciliation: keep whichever side has the newer actionPlanUpdatedAt,
+      // and never overwrite a custom remark with an older empty/default value.
+      const locHasPlan = loc.actionPlan !== undefined && loc.actionPlan !== null;
+      const cldHasPlan = cld.actionPlan !== undefined && cld.actionPlan !== null;
+      if (locHasPlan && cldHasPlan) {
+        const locPlanTs = loc.actionPlanUpdatedAt ? new Date(loc.actionPlanUpdatedAt).getTime() : locTs;
+        const cldPlanTs = cld.actionPlanUpdatedAt ? new Date(cld.actionPlanUpdatedAt).getTime() : cldTs;
+        const locIsCustom = !isDefaultOrEmptyActionPlan(loc.actionPlan);
+        const cldIsCustom = !isDefaultOrEmptyActionPlan(cld.actionPlan);
+        if (locPlanTs > cldPlanTs || (locPlanTs === cldPlanTs && locIsCustom && !cldIsCustom)) {
+          combined.actionPlan = loc.actionPlan;
+          combined.actionPlanUpdatedAt = loc.actionPlanUpdatedAt || loc.lastUpdated;
+          if (!/^ROW_(QA_|EXP_)/i.test(k) && String(loc.actionPlan || '') !== String(cld.actionPlan || '')) {
+            localHasNewer = true;
+          }
+        } else if (cldPlanTs > locPlanTs || (cldPlanTs === locPlanTs && cldIsCustom && !locIsCustom)) {
+          combined.actionPlan = cld.actionPlan;
+          combined.actionPlanUpdatedAt = cld.actionPlanUpdatedAt || cld.lastUpdated;
+          if (String(cld.actionPlan || '') !== String(loc.actionPlan || '')) {
+            cloudHasNewer = true;
+          }
+        }
+      } else if (locHasPlan && !cldHasPlan) {
+        combined.actionPlan = loc.actionPlan;
+        if (loc.actionPlanUpdatedAt) combined.actionPlanUpdatedAt = loc.actionPlanUpdatedAt;
+        if (!/^ROW_(QA_|EXP_)/i.test(k)) localHasNewer = true;
+      } else if (cldHasPlan && !locHasPlan) {
+        combined.actionPlan = cld.actionPlan;
+        if (cld.actionPlanUpdatedAt) combined.actionPlanUpdatedAt = cld.actionPlanUpdatedAt;
+        cloudHasNewer = true;
+      }
+
+      merged[k] = combined;
     }
   });
 
@@ -1550,15 +1633,26 @@ function initExpiryModule() {
     }).finally(() => recoverUserEditsPromise.finally(finalizePostHydration));
   }
 
-  // Auto-sync when user returns to this tab (guarded against active OCR / frequent switches)
+  // Auto-sync when user returns to this tab & flush pending Cloud Vault edits when hiding/closing
   if (!initExpiryModule._visibilityListenerAdded) {
     initExpiryModule._visibilityListenerAdded = true;
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && !window._pmgExpiryOcrInProgress) {
+      if (document.hidden) {
+        if (_expiryCloudVaultPushTimer || _userEditsDirty) {
+          flushUserEdits();
+          schedulePushExpiryEditsVaultToCloud(true);
+        }
+      } else if (!window._pmgExpiryOcrInProgress) {
         const now = Date.now();
-        if (now - (window._lastExpirySheetsSyncTime || 0) > 120000) {
+        if (now - (window._lastExpirySheetsSyncTime || 0) > 30000) {
           syncExpiryFromSheets(false);
         }
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      if (_expiryCloudVaultPushTimer || _userEditsDirty) {
+        flushUserEdits();
+        schedulePushExpiryEditsVaultToCloud(true);
       }
     });
   }
@@ -2632,7 +2726,11 @@ function _mergeExpiryDatasetsCore(localList, remoteList) {
         winOfferedPrice = rem.offeredPrice !== undefined ? rem.offeredPrice : rem.clearancePrice;
         winClearancePrice = rem.clearancePrice !== undefined ? rem.clearancePrice : rem.offeredPrice;
         winNormalPrice = rem.normalPrice !== undefined ? rem.normalPrice : loc.normalPrice;
-        winActionPlan = (rem.actionPlan && String(rem.actionPlan).trim() !== '') ? rem.actionPlan : loc.actionPlan;
+        const remPlanClean = String(rem.actionPlan || '').trim();
+        const locPlanClean = String(loc.actionPlan || '').trim();
+        winActionPlan = (!isDefaultOrEmptyActionPlan(remPlanClean))
+          ? remPlanClean
+          : (locPlanClean || remPlanClean);
         winTheme = rem.tagTheme || loc.tagTheme;
         winSize = rem.tagSize || loc.tagSize;
         winBanner = rem.promoBanner || loc.promoBanner;
@@ -2642,8 +2740,19 @@ function _mergeExpiryDatasetsCore(localList, remoteList) {
         if (winOfferedPrice === undefined && rem.offeredPrice !== undefined) winOfferedPrice = rem.offeredPrice;
         if (winClearancePrice === undefined && rem.clearancePrice !== undefined) winClearancePrice = rem.clearancePrice;
         if (winNormalPrice === undefined && rem.normalPrice !== undefined) winNormalPrice = rem.normalPrice;
-        if (!winActionPlan && rem.actionPlan) winActionPlan = rem.actionPlan;
-        if (!winActionPlan && loc.actionPlan) winActionPlan = loc.actionPlan;
+        const locPlanClean = String(loc.actionPlan || '').trim();
+        const remPlanClean = String(rem.actionPlan || '').trim();
+        const locPlanTs = loc.actionPlanUpdatedAt ? new Date(loc.actionPlanUpdatedAt).getTime() : locTs;
+        const remPlanTs = rem.actionPlanUpdatedAt ? new Date(rem.actionPlanUpdatedAt).getTime() : remTs;
+        if (!isDefaultOrEmptyActionPlan(locPlanClean) && isDefaultOrEmptyActionPlan(remPlanClean)) {
+          winActionPlan = locPlanClean;
+        } else if (!isDefaultOrEmptyActionPlan(remPlanClean) && isDefaultOrEmptyActionPlan(locPlanClean)) {
+          winActionPlan = remPlanClean;
+        } else if (remPlanClean && (!locPlanClean || remPlanTs > locPlanTs)) {
+          winActionPlan = remPlanClean;
+        } else {
+          winActionPlan = locPlanClean || remPlanClean;
+        }
         if (!winTheme && rem.tagTheme) winTheme = rem.tagTheme;
         if (!winSize && rem.tagSize) winSize = rem.tagSize;
         if (!winBanner && rem.promoBanner) winBanner = rem.promoBanner;
@@ -3007,11 +3116,17 @@ async function syncExpiryFromSheets(showPrompt = true) {
 
   const runSync = (async () => {
     try {
-      // 1. Fetch live rows from Google Sheets AND Cross-PC Edits Cloud Vault (PMG_EXPIRY_EDITS_VAULT_KS01) in parallel
+      // Launch both requests in parallel:
+      // - Stage 1 (fast, ~300ms): Cross-PC Edits Cloud Vault (PMG_EXPIRY_EDITS_VAULT_KS01)
+      // - Stage 2 (background): Master_Expiry rows from Google Sheets (scoped to active branch when possible)
+      const activeBranchParam = (activeExpiryFilter && activeExpiryFilter.branch && activeExpiryFilter.branch !== 'all')
+        ? activeExpiryFilter.branch
+        : 'all';
+
       const sheetFetchPromise = (async () => {
-        const url = `${PMG_EXPIRY_API_URL}?action=getExpiry&branch=all`;
+        const url = `${PMG_EXPIRY_API_URL}?action=getExpiry&branch=${encodeURIComponent(activeBranchParam)}`;
         const controller = new AbortController();
-        // 30-second timeout to accommodate cold starts and 1MB payloads over branch networks
+        // 30-second timeout to accommodate cold starts and large payloads over mobile networks
         const timeout = setTimeout(() => controller.abort(), 30000);
         try {
           const res = await fetch(url, { method: 'GET', signal: controller.signal });
@@ -3031,26 +3146,34 @@ async function syncExpiryFromSheets(showPrompt = true) {
 
       const cloudVaultPromise = readExpiryEditsCloudVault().catch(() => null);
 
-      const [remoteItems, prefetchedVault] = await Promise.all([sheetFetchPromise, cloudVaultPromise]);
-
-      // 2. Reconcile Cross-PC Edits Cloud Vault FIRST so merged user edits & cleared tombstones apply during dataset merge
+      // STAGE 1: Reconcile Cloud Vault as soon as it arrives (never blocked by slow 1MB Sheet fetch!)
       let vaultResult = { cloudAvailable: false, pulledFromCloud: false, pushedToCloud: false };
+      let stage1Updated = false;
       try {
+        const prefetchedVault = await cloudVaultPromise;
         vaultResult = await reconcileExpiryEditsVaultWithCloud(prefetchedVault);
+        if (vaultResult.pulledFromCloud && Array.isArray(expiryItems) && expiryItems.length > 0) {
+          applyUserEdits(expiryItems);
+          invalidateExpiryCaches();
+          saveLocalExpiryData({ skipHeal: true });
+          window._lastExpirySheetsSyncTime = Date.now();
+          stage1Updated = true;
+          if (!document.getElementById('content-expiry')?.classList.contains('hidden')) {
+            renderExpiryUI();
+          }
+        }
       } catch (vaultErr) {
         console.warn('[PMG Expiry] Cloud vault reconcile notice:', vaultErr);
       }
 
-      // 3. Merge live Google Sheets items (automatically applies merged user edits & deduplicates Quick Entry copies)
-      let didUpdateDataset = false;
+      // STAGE 2: Merge live Google Sheets items once ready (preserves all merged user edits & custom Action Plans)
+      const remoteItems = await sheetFetchPromise;
+      let didUpdateDataset = stage1Updated;
       if (Array.isArray(remoteItems) && remoteItems.length > 0) {
         expiryItems = mergeExpiryDatasets(expiryItems, remoteItems);
         if (window.PMG_SEED_EXPIRY_DATA && window.PMG_SEED_EXPIRY_DATA !== expiryItems) {
           window.PMG_SEED_EXPIRY_DATA = null;
         }
-        didUpdateDataset = true;
-      } else if (vaultResult.pulledFromCloud && Array.isArray(expiryItems) && expiryItems.length > 0) {
-        applyUserEdits(expiryItems);
         didUpdateDataset = true;
       }
 
@@ -6039,17 +6162,43 @@ function getItemActionPlan(it) {
   return '';
 }
 
-function updateExpiryActionPlan(rowId, val) {
+const _actionPlanDebounceTimers = new Map();
+
+function handleExpiryActionPlanInput(rowId, val) {
+  const key = String(rowId || '').trim();
+  if (!key) return;
+  if (_actionPlanDebounceTimers.has(key)) {
+    clearTimeout(_actionPlanDebounceTimers.get(key));
+  }
+  _actionPlanDebounceTimers.set(key, setTimeout(() => {
+    _actionPlanDebounceTimers.delete(key);
+    updateExpiryActionPlan(key, val, { fromInput: true });
+  }, 500));
+}
+window.handleExpiryActionPlanInput = handleExpiryActionPlanInput;
+
+function updateExpiryActionPlan(rowId, val, options = {}) {
+  const key = String(rowId || '').trim();
+  if (key && _actionPlanDebounceTimers.has(key)) {
+    clearTimeout(_actionPlanDebounceTimers.get(key));
+    _actionPlanDebounceTimers.delete(key);
+  }
   const item = findExpiryItemById(rowId);
   if (!item) return;
+
+  const cleanVal = (val || '').trim();
+  // Avoid redundant writes when blur fires right after debounced input already committed the exact same value
+  if (options && options.fromBlur && String(item.actionPlan || '').trim() === cleanVal && item.actionPlanUpdatedAt) {
+    return;
+  }
 
   if (typeof window.pausePmgSyncPolling === 'function') {
     window.pausePmgSyncPolling(25000);
   }
 
-  const cleanVal = (val || '').trim();
   const nowIso = new Date().toISOString();
   item.actionPlan = cleanVal;
+  item.actionPlanUpdatedAt = nowIso;
   item.lastUpdated = nowIso;
 
   // Extract offeredPrice if present in the plan text (e.g. "Clearance Promo (Offer: RM 8.00)")
@@ -6083,19 +6232,30 @@ function updateExpiryActionPlan(rowId, val) {
 
   recordUserEdit(item, {
     actionPlan: item.actionPlan,
+    actionPlanUpdatedAt: nowIso,
     offeredPrice: clearedOfferPrice ? null : item.offeredPrice,
-    clearancePrice: clearedOfferPrice ? null : item.clearancePrice
+    clearancePrice: clearedOfferPrice ? null : item.clearancePrice,
+    lastUpdated: nowIso
   });
 
   saveLocalExpiryData({ skipHeal: true });
 
-  // In-place DOM update for zero-lag response (avoids expensive full-table re-rendering)
+  // Immediately push the Cross-PC Cloud Vault (for BOTH numeric & non-numeric rowIds!) so phones/other PCs receive it right away
+  schedulePushExpiryEditsVaultToCloud(true);
+
+  // In-place DOM update for zero-lag response (avoids expensive full-table re-rendering & never steals focus while typing)
   const safeRowId = String(rowId || '').trim();
   const rowEl = document.getElementById(`expiryRow_${safeRowId}`);
-  if (rowEl) {
+  if (rowEl && typeof rowEl.querySelector === 'function') {
     const actionPlanInput = rowEl.querySelector('input[list="actionPlanOptions"]');
-    if (actionPlanInput && actionPlanInput.value !== getItemActionPlan(item)) {
+    if (actionPlanInput && document.activeElement !== actionPlanInput && actionPlanInput.value !== getItemActionPlan(item)) {
       actionPlanInput.value = getItemActionPlan(item);
+    }
+    const savedBadge = rowEl.querySelector('.expiry-plan-saved-badge');
+    if (savedBadge) {
+      savedBadge.classList.remove('hidden');
+      clearTimeout(savedBadge._hideTimer);
+      savedBadge._hideTimer = setTimeout(() => savedBadge.classList.add('hidden'), 2200);
     }
   }
 
@@ -6103,21 +6263,24 @@ function updateExpiryActionPlan(rowId, val) {
     openSkuBatchExplorerModal(currentExplorerProductKey);
   }
 
-  // Push exclusively to Google Sheets (zero-lag asynchronous background push)
+  // Push to Google Sheets in parallel (zero-lag asynchronous background push)
   pushExpiryUpdateToSheets(item.rowId, item.quantity, item.status, item.expiryDate, {
     actionPlan: item.actionPlan,
     offeredPrice: item.offeredPrice,
     clearancePrice: item.clearancePrice
   }).catch(console.warn);
 
-  // If user selected Clearance Promo (and didn't manually type a price inside the text), open the price tag modal for THIS exact item!
-  if ((cleanVal.toLowerCase().includes('clearance') || cleanVal.toLowerCase().includes('promo')) && (!item.offeredPrice || !(m && m[1]))) {
-    openClearancePriceTagModal(item);
-  }
+  // Only trigger modals on explicit commit (not mid-typing debounced oninput)
+  if (!options || !options.fromInput) {
+    // If user selected Clearance Promo (and didn't manually type a price inside the text), open the price tag modal for THIS exact item!
+    if ((cleanVal.toLowerCase().includes('clearance') || cleanVal.toLowerCase().includes('promo')) && (!item.offeredPrice || !(m && m[1]))) {
+      openClearancePriceTagModal(item);
+    }
 
-  // If user selected Write-Off / Dispose, trigger prompt banner with 1-click option to open form!
-  if (isWriteOff) {
-    showWriteOffActionPrompt(item);
+    // If user selected Write-Off / Dispose, trigger prompt banner with 1-click option to open form!
+    if (isWriteOff) {
+      showWriteOffActionPrompt(item);
+    }
   }
 }
 
@@ -7668,6 +7831,20 @@ function renderExpiryTable() {
   const clearedSet = getClearedExpiryKeys();
   const { todayMs, todayDateStr } = getTodayContext();
 
+  // Preserve any inline Action Plan input currently being typed by the user so background sync never wipes it
+  let activePlanEditState = null;
+  try {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    if (activeEl && activeEl.getAttribute && activeEl.getAttribute('data-action-plan-row')) {
+      activePlanEditState = {
+        rowId: activeEl.getAttribute('data-action-plan-row'),
+        value: activeEl.value,
+        selStart: typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null,
+        selEnd: typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null
+      };
+    }
+  } catch (_) {}
+
   tbody.innerHTML = displayedItems.map((it, idx) => {
     const h = getItemHorizon(it, todayMs, todayDateStr);
     const isCleared = isItemMarkedDoneOrCleared(it, clearedSet);
@@ -7718,11 +7895,16 @@ function renderExpiryTable() {
             <div class="flex flex-col items-center gap-1">
               <input type="text"
                 list="actionPlanOptions"
+                data-action-plan-row="${safeRowId}"
                 value="${escHtml(getItemActionPlan(it))}"
                 placeholder="Action plan remark…"
+                oninput="handleExpiryActionPlanInput('${safeRowId}', this.value)"
                 onchange="updateExpiryActionPlan('${safeRowId}', this.value)"
+                onblur="updateExpiryActionPlan('${safeRowId}', this.value, { fromBlur: true })"
+                onkeydown="if(event.key==='Enter'){ event.preventDefault(); updateExpiryActionPlan('${safeRowId}', this.value); this.blur(); }"
                 class="w-36 text-xs border border-gray-300 rounded px-2 py-1 focus:ring-1 focus:ring-blue-400 focus:border-blue-400 bg-white font-medium text-gray-800"
-                title="Action Plan Remark (e.g. Returnable with Condition, Vendor Return Pending, Clearance Promo / PWP)">
+                title="Action Plan Remark (auto-saves as you type or press Enter)">
+              <span class="expiry-plan-saved-badge hidden text-[10px] font-bold text-emerald-700">✓ Saved</span>
               ${hasValidOffer ? `
                 <div class="flex items-center justify-center gap-1">
                   <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-gradient-to-r from-red-600 to-rose-600 text-white shadow-2xs cursor-pointer hover:opacity-90 transition"
@@ -7823,6 +8005,19 @@ function renderExpiryTable() {
       </tr>
     `;
   }).join('');
+
+  if (activePlanEditState && activePlanEditState.rowId) {
+    try {
+      const restored = tbody.querySelector(`input[data-action-plan-row="${activePlanEditState.rowId.replace(/"/g, '\\"')}"]`);
+      if (restored) {
+        restored.value = activePlanEditState.value;
+        restored.focus();
+        if (activePlanEditState.selStart !== null && typeof restored.setSelectionRange === 'function') {
+          restored.setSelectionRange(activePlanEditState.selStart, activePlanEditState.selEnd ?? activePlanEditState.selStart);
+        }
+      }
+    } catch (_) {}
+  }
 
   updateBatchDecisionBar(items);
 }

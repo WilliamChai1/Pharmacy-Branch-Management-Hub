@@ -5929,6 +5929,176 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(sb.ctx.getCustomerClassifiedLanguage({ id: 'V95_4', name: 'Abitt Nunong', phone: '60135598819' }), 'bm');
   });
 
+  await testAsync('Stock Expiry — Custom Action Plan Persistence (No Closely Monitor Snap-Back), Two-Stage Live Sync & Self-Contained expiry/ PWA (v96)', async () => {
+    const expirySrc = fs.readFileSync(path.join(ROOT, 'js', 'expiry.js'), 'utf8');
+    const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+
+    // 1. Verify switchTab('expiry') auto-triggers syncExpiryFromSheets(false) and header links to standalone mobile app
+    assert(indexHtml.includes("if (tab === 'expiry'") && indexHtml.includes('syncExpiryFromSheets(false)'), 'switchTab(expiry) must trigger syncExpiryFromSheets(false)');
+    assert(indexHtml.includes('https://pmg-stock-expiry.vercel.app/'), 'Stock Expiry header must include standalone Mobile Expiry App launcher link');
+
+    // 2. Verify custom Action Plan ("RETURN ON 02/2027") on numeric rowId persists immediately to Cloud Vault
+    //    and NEVER reverts to "Closely monitor" after a later Qty edit on another key OR a sheet sync returning actionPlan=""
+    let vaultPosts = [];
+    let storedVault = null;
+    const mockFetch = async (url, opts) => {
+      const u = String(url || '');
+      if (opts && opts.method === 'POST' && opts.body) {
+        const body = JSON.parse(opts.body);
+        if (body.branch === 'PMG_EXPIRY_EDITS_VAULT_KS01' && body.schedule) {
+          vaultPosts.push(body.schedule);
+          storedVault = body.schedule;
+          return { ok: true, json: async () => ({ success: true }) };
+        }
+        return { ok: true, json: async () => ({ success: true, rowId: body.rowId || 5432 }) };
+      }
+      if (u.includes('PMG_EXPIRY_EDITS_VAULT_KS01')) {
+        return { ok: true, json: async () => ({ success: true, schedule: storedVault }) };
+      }
+      if (u.includes('action=getExpiry')) {
+        // Simulate Google Sheet returning the same Sensodyne row with blank actionPlan
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            items: [{
+              rowId: 5432,
+              branch: 'Kota Sentosa',
+              itemCode: '102584 - TUBE',
+              itemDescription: 'SENSODYNE EXTRA FRESH REPAIR & PROTECT 100G',
+              batchNumber: '25041902',
+              expiryDate: '13/04/2027',
+              quantity: 4,
+              sourceFile: 'Manual Quick Entry',
+              status: 'Active',
+              actionPlan: ''
+            }]
+          })
+        };
+      }
+      return { ok: true, json: async () => ({ success: true }) };
+    };
+
+    const sbDesktop = createBrowserSandbox(mockFetch);
+    vm.runInContext(expirySrc, sbDesktop.ctx);
+    vm.runInContext(`
+      expiryItems = [{
+        rowId: 5432,
+        branch: 'Kota Sentosa',
+        itemCode: '102584 - TUBE',
+        itemDescription: 'SENSODYNE EXTRA FRESH REPAIR & PROTECT 100G',
+        batchNumber: '25041902',
+        expiryDate: '13/04/2027',
+        quantity: 4,
+        sourceFile: 'Manual Quick Entry',
+        status: 'Active',
+        actionPlan: ''
+      }];
+      updateExpiryActionPlan('5432', 'RETURN ON 02/2027');
+    `, sbDesktop.ctx);
+
+    await new Promise(r => setTimeout(r, 30));
+    assert(vaultPosts.length >= 1, 'Numeric rowId Action Plan edit must immediately push PMG_EXPIRY_EDITS_VAULT_KS01 without waiting on debounce');
+
+    // Simulate a later Quantity edit recorded ONLY on ROW_5432 without actionPlan (previously caused single-winner snap-back!)
+    vm.runInContext(`
+      const edits = getUserEdits();
+      edits['ROW_5432'] = {
+        branch: 'KOTA SENTOSA',
+        itemCode: '102584 - TUBE',
+        batchNumber: '25041902',
+        itemDescription: 'SENSODYNE EXTRA FRESH REPAIR & PROTECT 100G',
+        quantity: 3,
+        lastUpdated: new Date(Date.now() + 5000).toISOString()
+      };
+      localStorage.setItem('pmg_expiry_user_edits', JSON.stringify(edits));
+    `, sbDesktop.ctx);
+
+    // Sync from Google Sheets where remote actionPlan is '' -> custom plan must STILL hold!
+    await vm.runInContext(`syncExpiryFromSheets(false)`, sbDesktop.ctx);
+    const afterSyncPlan = vm.runInContext(`getItemActionPlan(expiryItems.find(it => String(it.itemCode).includes('102584')))`, sbDesktop.ctx);
+    const afterSyncQty = vm.runInContext(`expiryItems.find(it => String(it.itemCode).includes('102584')).quantity`, sbDesktop.ctx);
+    assert.strictEqual(afterSyncPlan, 'RETURN ON 02/2027', `Custom Action Plan must survive Qty edit + blank Sheet sync, got "${afterSyncPlan}"`);
+    assert.strictEqual(afterSyncQty, 3, `Field-level merge must preserve newer Qty=3 alongside custom Action Plan, got ${afterSyncQty}`);
+
+    // 3. Verify Stage-1 Cloud Vault applies immediately even if Google Sheets fetch fails on mobile network
+    const failingSheetFetch = async (url) => {
+      if (String(url).includes('PMG_EXPIRY_EDITS_VAULT_KS01')) {
+        return { ok: true, json: async () => ({ success: true, schedule: storedVault }) };
+      }
+      throw new Error('Simulated mobile Sheet timeout');
+    };
+    const sbStage1 = createBrowserSandbox(failingSheetFetch);
+    vm.runInContext(expirySrc, sbStage1.ctx);
+    vm.runInContext(`
+      expiryItems = [{
+        rowId: 5432,
+        branch: 'Kota Sentosa',
+        itemCode: '102584 - TUBE',
+        itemDescription: 'SENSODYNE EXTRA FRESH REPAIR & PROTECT 100G',
+        batchNumber: '25041902',
+        expiryDate: '13/04/2027',
+        quantity: 4,
+        sourceFile: 'Manual Quick Entry',
+        status: 'Active',
+        actionPlan: ''
+      }];
+    `, sbStage1.ctx);
+    await vm.runInContext(`syncExpiryFromSheets(false)`, sbStage1.ctx);
+    const stage1Plan = vm.runInContext(`getItemActionPlan(expiryItems[0])`, sbStage1.ctx);
+    assert.strictEqual(stage1Plan, 'RETURN ON 02/2027', 'Stage-1 Cloud Vault sync must apply custom Action Plan even when full Sheet fetch fails');
+
+    // 4. Verify self-contained expiry/ standalone PWA files, zero ../ paths, mirror parity & 2-way mobile->desktop sync
+    const reqFiles = [
+      'expiry/index.html', 'expiry/expiry-mobile.js', 'expiry/manifest.json', 'expiry/sw.js',
+      'expiry/vercel.json', 'expiry/icon-192.png', 'expiry/icon-512.png', 'expiry/data.js', 'expiry/hq_return_policy.js'
+    ];
+    reqFiles.forEach(f => assert(fs.existsSync(path.join(ROOT, f)), `Missing standalone expiry PWA file: ${f}`));
+
+    const expHtml = fs.readFileSync(path.join(ROOT, 'expiry', 'index.html'), 'utf8');
+    const expSw = fs.readFileSync(path.join(ROOT, 'expiry', 'sw.js'), 'utf8');
+    const expManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'expiry', 'manifest.json'), 'utf8'));
+    const expMobJs = fs.readFileSync(path.join(ROOT, 'expiry', 'expiry-mobile.js'), 'utf8');
+    const expVercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'expiry', 'vercel.json'), 'utf8'));
+
+    assert(!expHtml.includes('../'), 'expiry/index.html must be 100% self-contained with zero ../ parent paths for Vercel Root Directory: expiry');
+    assert(!expSw.includes('../'), 'expiry/sw.js must be 100% self-contained with zero ../ parent paths');
+    assert(expSw.includes('script.google.com') && expSw.includes('googleapis.com'), 'expiry/sw.js must bypass Google Apps Script endpoints');
+    assert.strictEqual(expManifest.short_name, 'Stock Expiry');
+    assert.strictEqual(expManifest.start_url, './');
+    assert(Array.isArray(expVercel.headers) && expVercel.headers.length >= 2, 'expiry/vercel.json must configure no-cache headers for sw.js & manifest.json');
+
+    // Byte-for-byte mirror parity with main Hub data.js & hq_return_policy.js
+    assert.strictEqual(
+      fs.readFileSync(path.join(ROOT, 'expiry', 'data.js'), 'utf8'),
+      fs.readFileSync(path.join(ROOT, 'js', 'data.js'), 'utf8'),
+      'expiry/data.js must stay byte-for-byte identical to js/data.js'
+    );
+    assert.strictEqual(
+      fs.readFileSync(path.join(ROOT, 'expiry', 'hq_return_policy.js'), 'utf8'),
+      fs.readFileSync(path.join(ROOT, 'js', 'hq_return_policy.js'), 'utf8'),
+      'expiry/hq_return_policy.js must stay byte-for-byte identical to js/hq_return_policy.js'
+    );
+
+    // 2-way Cloud Vault compatibility: Mobile edits -> Desktop reads seamlessly + future barcode search hook
+    const sbMob = createBrowserSandbox(mockFetch);
+    vm.runInContext(expMobJs, sbMob.ctx);
+    assert(sbMob.win.pmgExpiryMobile, 'window.pmgExpiryMobile must be exported');
+    assert.strictEqual(
+      sbMob.win.pmgExpiryMobile.matchesSearchQuery({ itemCode: '102584', itemDescription: 'SENSODYNE', barcode: '9556001234567' }, '9556001234567'),
+      true,
+      'Mobile search matcher must support future barcode lookup hook'
+    );
+    const mobKeys = sbMob.win.pmgExpiryMobile.buildExpiryEditKeys({
+      branch: 'Kota Sentosa', itemCode: '102584 - TUBE', batchNumber: '25041902', itemDescription: 'SENSODYNE EXTRA FRESH REPAIR & PROTECT 100G', rowId: 5432
+    });
+    const deskKeys = vm.runInContext(`buildExpiryEditKeys({
+      branch: 'Kota Sentosa', itemCode: '102584 - TUBE', batchNumber: '25041902', itemDescription: 'SENSODYNE EXTRA FRESH REPAIR & PROTECT 100G', rowId: 5432
+    })`, sbDesktop.ctx);
+    assert.strictEqual(mobKeys.itemKey, deskKeys.itemKey, 'Mobile and Desktop must generate identical itemKey');
+    assert.strictEqual(mobKeys.baseCodeKey, deskKeys.baseCodeKey, 'Mobile and Desktop must generate identical baseCodeKey');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();
