@@ -1454,7 +1454,7 @@ function prewarmUpcomingOptOutShortUrls(limit = 6) {
   const pending = promoActiveCampaign.customers.filter(c => {
     const st = getCustomerSentStatus(campaignId, c.id);
     const val = validatePhoneNumber(c.phone);
-    return (!st || !st.sent) && val.valid && !isPhoneOptedOut(c.phone);
+    return (!st || !st.sent) && val.valid && !isCustomerOptedOut(c);
   }).slice(0, limit);
 
   const urls = pending.map(c => buildCustomerOptOutUrl(c)).filter(Boolean);
@@ -1974,18 +1974,23 @@ function renderPromoKpis() {
   const campaignId = promoActiveCampaign.id;
 
   let sentCount = 0;
+  let optOutUnsentCount = 0;
   let validPhoneCount = 0;
   let totalHistoricalQty = 0;
 
   customers.forEach(c => {
     const st = getCustomerSentStatus(campaignId, c.id);
-    if (st && st.sent) sentCount++;
+    if (st && st.sent) {
+      sentCount++;
+    } else if (isCustomerOptedOut(c)) {
+      optOutUnsentCount++;
+    }
     const val = validatePhoneNumber(c.phone);
     if (val.valid) validPhoneCount++;
     totalHistoricalQty += (Number(c.totalQty) || 1);
   });
 
-  const pendingCount = Math.max(0, totalCount - sentCount);
+  const pendingCount = Math.max(0, totalCount - sentCount - optOutUnsentCount);
   const pct = totalCount > 0 ? Math.round((sentCount / totalCount) * 100) : 0;
 
   const setEl = (id, val) => {
@@ -2041,7 +2046,7 @@ function updateSendNextButton(customers, campaignId) {
   const nextUnsent = pool.find(c => {
     const st = getCustomerSentStatus(campaignId, c.id);
     const val = validatePhoneNumber(c.phone);
-    return (!st || !st.sent) && val.valid && !isPhoneOptedOut(c.phone);
+    return (!st || !st.sent) && val.valid && !isCustomerOptedOut(c);
   });
 
   if (nextUnsent) {
@@ -2476,7 +2481,7 @@ function filterPromoCustomers() {
     // 2. Status filter (including Opted-Out filter)
     const st = getCustomerSentStatus(campaignId, c.id);
     const isSent = Boolean(st && st.sent);
-    const isOptOut = isPhoneOptedOut(c.phone);
+    const isOptOut = isCustomerOptedOut(c);
     if (status === 'sent' && !isSent) return false;
     if (status === 'pending' && (isSent || isOptOut)) return false;
     if (status === 'optout' && !isOptOut) return false;
@@ -2556,7 +2561,7 @@ function renderPromoCustomerTable() {
   const rowsHtml = displayed.map((c, idx) => {
     const st = getCustomerSentStatus(campaignId, c.id);
     const isSent = Boolean(st && st.sent);
-    const optOutRec = getPhoneOptOutRecord(c.phone);
+    const optOutRec = getCustomerOptOutRecord(c);
     const isOptOut = Boolean(optOutRec);
     const val = validatePhoneNumber(c.phone);
     const totalQty = Number(c.totalQty) || 1;
@@ -2731,10 +2736,10 @@ function sendCustomerPromoWhatsApp(customerId) {
   if (!cust) return;
 
   // Hard Opt-Out Block: Never message customers who opted out via self-link or manual STOP
-  if (isPhoneOptedOut(cust.phone)) {
-    const rec = getPhoneOptOutRecord(cust.phone);
+  if (isCustomerOptedOut(cust)) {
+    const rec = getCustomerOptOutRecord(cust);
     const src = rec && rec.source === 'customer_self_link' ? 'their 1-tap Opt-Out link' : 'staff Opt-Out list';
-    alert(`🔕 Blocked by Opt-Out Protection:\n\n"${formatTitleCase(cust.name)}" (${cust.phone}) unsubscribed via ${src}.\n\nTo protect your WhatsApp account from spam reports, sending is disabled. You can re-enable them in the Opt-Out List if they ask to opt back in.`);
+    alert(`🔕 Blocked by Opt-Out Protection:\n\n"${formatTitleCase(cust.name)}" (${cust.phone || 'No phone'}) unsubscribed via ${src}.\n\nTo protect your WhatsApp account from spam reports, sending is disabled. You can re-enable them in the Opt-Out List if they ask to opt back in.`);
     return;
   }
 
@@ -4234,28 +4239,106 @@ function savePromoOptOuts(pushCloud = true) {
   }
 }
 
+function normalizeOptOutNameKey(rawName) {
+  const cleaned = String(rawName || '').trim().replace(/\s+/g, ' ').toUpperCase();
+  return cleaned ? `NAME:${cleaned}` : '';
+}
+
+function normalizeOptOutKey(rawKey) {
+  const s = String(rawKey || '').trim();
+  if (!s) return '';
+  if (/^NAME:/i.test(s)) {
+    return normalizeOptOutNameKey(s.slice(5));
+  }
+  if (/^ID:/i.test(s)) {
+    const idPart = s.slice(3).trim();
+    return idPart ? `ID:${idPart}` : '';
+  }
+  return normalizeOptOutPhone(s);
+}
+
+function getCustomerOptOutKey(cust) {
+  if (!cust || typeof cust !== 'object') return normalizeOptOutKey(cust);
+  const cleanPhone = normalizeOptOutPhone(cust.phone);
+  if (cleanPhone && cleanPhone.length >= 6) return cleanPhone;
+  const nameKey = normalizeOptOutNameKey(cust.name);
+  if (nameKey) return nameKey;
+  const idStr = String(cust.id || '').trim();
+  return idStr ? `ID:${idStr}` : '';
+}
+
 function isPhoneOptedOut(rawPhone) {
-  const clean = normalizeOptOutPhone(rawPhone);
+  const clean = normalizeOptOutKey(rawPhone);
   return Boolean(clean && promoOptOutMap && promoOptOutMap[clean]);
 }
 
 function getPhoneOptOutRecord(rawPhone) {
-  const clean = normalizeOptOutPhone(rawPhone);
+  const clean = normalizeOptOutKey(rawPhone);
   return (clean && promoOptOutMap && promoOptOutMap[clean]) ? promoOptOutMap[clean] : null;
 }
 
+function getCustomerOptOutRecord(cust) {
+  if (!cust || !promoOptOutMap) return null;
+  if (typeof cust !== 'object') return getPhoneOptOutRecord(cust);
+  const cleanPhone = normalizeOptOutPhone(cust.phone);
+  if (cleanPhone && promoOptOutMap[cleanPhone]) return promoOptOutMap[cleanPhone];
+  const nameKey = normalizeOptOutNameKey(cust.name);
+  if (nameKey && promoOptOutMap[nameKey]) return promoOptOutMap[nameKey];
+  const idStr = String(cust.id || '').trim();
+  if (idStr && promoOptOutMap[`ID:${idStr}`]) return promoOptOutMap[`ID:${idStr}`];
+  return null;
+}
+
+function isCustomerOptedOut(cust) {
+  return Boolean(getCustomerOptOutRecord(cust));
+}
+
 function setPhoneOptOut(rawPhone, shouldOptOut, meta = {}) {
-  const clean = normalizeOptOutPhone(rawPhone);
-  if (!clean) return false;
+  const key = normalizeOptOutKey(rawPhone);
+  if (!key) return false;
+  const isNameOrIdKey = /^NAME:|^ID:/i.test(key);
   if (shouldOptOut) {
-    promoOptOutMap[clean] = {
-      phone: clean,
-      name: meta.name || '',
+    promoOptOutMap[key] = {
+      key,
+      phone: isNameOrIdKey ? '' : key,
+      name: meta.name || (key.startsWith('NAME:') ? key.slice(5) : ''),
       optedOutAt: meta.optedOutAt || new Date().toISOString(),
       source: meta.source || 'staff_manual'
     };
   } else {
-    delete promoOptOutMap[clean];
+    delete promoOptOutMap[key];
+  }
+  savePromoOptOuts(meta.pushCloud !== false);
+  return true;
+}
+
+function setCustomerOptOut(cust, shouldOptOut, meta = {}) {
+  if (!cust) return false;
+  if (typeof cust !== 'object') return setPhoneOptOut(cust, shouldOptOut, meta);
+
+  const cleanPhone = normalizeOptOutPhone(cust.phone);
+  const nameKey = normalizeOptOutNameKey(cust.name);
+  const idKey = cust.id ? `ID:${String(cust.id).trim()}` : '';
+
+  if (shouldOptOut) {
+    const key = getCustomerOptOutKey(cust);
+    if (!key) return false;
+    promoOptOutMap[key] = {
+      key,
+      phone: (cleanPhone && cleanPhone.length >= 6) ? cleanPhone : '',
+      name: meta.name || cust.name || '',
+      optedOutAt: meta.optedOutAt || new Date().toISOString(),
+      source: meta.source || 'staff_manual'
+    };
+  } else {
+    let removed = false;
+    [cleanPhone, nameKey, idKey].forEach(k => {
+      if (k && Object.prototype.hasOwnProperty.call(promoOptOutMap, k)) {
+        delete promoOptOutMap[k];
+        removed = true;
+      }
+    });
+    if (!removed) return false;
   }
   savePromoOptOuts(meta.pushCloud !== false);
   return true;
@@ -4272,9 +4355,9 @@ async function pullPromoOptOutsFromGoogleCloud(silent = true) {
     if (cloudPhones && typeof cloudPhones === 'object') {
       let added = 0;
       Object.keys(cloudPhones).forEach(k => {
-        const clean = normalizeOptOutPhone(k);
+        const clean = normalizeOptOutKey(k);
         if (clean && cloudPhones[k] && !promoOptOutMap[clean]) {
-          promoOptOutMap[clean] = cloudPhones[k];
+          promoOptOutMap[clean] = Object.assign({ key: clean }, cloudPhones[k]);
           added++;
         }
       });
@@ -4472,27 +4555,39 @@ function toggleCustomerOptOutFromRow(customerId) {
   if (!promoActiveCampaign) return;
   const cust = (promoActiveCampaign.customers || []).find(c => c.id === customerId);
   if (!cust) return;
-  const currentlyOut = isPhoneOptedOut(cust.phone);
+  const currentlyOut = isCustomerOptedOut(cust);
+  const displayName = formatTitleCase(cust.name || cust.phone || 'Customer');
   if (currentlyOut) {
-    if (typeof confirm === 'function' && !confirm(`Re-enable promo messages for "${formatTitleCase(cust.name)}" (${cust.phone})?`)) {
+    const label = cust.phone ? `${displayName} (${cust.phone})` : `${displayName} (No phone)`;
+    if (typeof confirm === 'function' && !confirm(`Re-enable promo messages for "${label}"?`)) {
       return;
     }
-    setPhoneOptOut(cust.phone, false);
-    showPromoToast(`🔔 Re-enabled promos for ${formatTitleCase(cust.name)}`);
+    setCustomerOptOut(cust, false);
+    showPromoToast(`🔔 Re-enabled promos for ${displayName}`);
   } else {
-    setPhoneOptOut(cust.phone, true, { name: cust.name, source: 'staff_manual' });
-    const effLang = getCustomerEffectiveLanguage(cust);
-    const politeReply = effLang === 'zh'
-      ? `好的 ${formatTitleCase(cust.name)}，我们已经帮您取消促销通知了，之后不会再打扰您。平时有任何健康或用药问题随时欢迎联系我们，祝您健康顺心！`
-      : `Baik ${formatTitleCase(cust.name)}, kami telah mengeluarkan nombor anda daripada senarai info promosi kami. Jika perlukan nasihat farmasis bila-bila masa, boleh hubungi kami ya. Terima kasih!`;
-    if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(politeReply).catch(() => {});
+    const ok = setCustomerOptOut(cust, true, { name: cust.name, source: 'staff_manual' });
+    if (!ok) {
+      showPromoToast(`⚠️ Unable to opt out ${displayName} — missing name and phone.`);
+      return;
     }
-    showPromoToast(`🔕 ${formatTitleCase(cust.name)} opted out across ALL campaigns & PCs! Polite confirmation reply copied to clipboard.`);
+    const cleanPhone = normalizeOptOutPhone(cust.phone);
+    if (cleanPhone && cleanPhone.length >= 6) {
+      const effLang = getCustomerEffectiveLanguage(cust);
+      const politeReply = effLang === 'zh'
+        ? `好的 ${displayName}，我们已经帮您取消促销通知了，之后不会再打扰您。平时有任何健康或用药问题随时欢迎联系我们，祝您健康顺心！`
+        : `Baik ${displayName}, kami telah mengeluarkan nombor anda daripada senarai info promosi kami. Jika perlukan nasihat farmasis bila-bila masa, boleh hubungi kami ya. Terima kasih!`;
+      if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(politeReply).catch(() => {});
+      }
+      showPromoToast(`🔕 ${displayName} opted out across ALL campaigns & PCs! Polite confirmation reply copied to clipboard.`);
+    } else {
+      showPromoToast(`🔕 ${displayName} added to Opt-Out list (No phone / Name block — synced across ALL campaigns & PCs).`);
+    }
   }
   renderPromoCustomerTable();
   renderPromoKpis();
   renderPromoAntiBanShieldUI();
+  renderPromoOptOutManagerList();
 }
 window.toggleCustomerOptOutFromRow = toggleCustomerOptOutFromRow;
 
@@ -4574,28 +4669,38 @@ window.closePromoOptOutManagerModal = closePromoOptOutManagerModal;
 function renderPromoOptOutManagerList() {
   const listEl = document.getElementById('promoOptOutManagerList');
   if (!listEl) return;
-  const entries = Object.values(promoOptOutMap || {}).sort((a, b) => String(b.optedOutAt || '').localeCompare(String(a.optedOutAt || '')));
+  const entries = Object.entries(promoOptOutMap || {})
+    .filter(([, rec]) => rec && typeof rec === 'object')
+    .sort(([, a], [, b]) => String(b.optedOutAt || '').localeCompare(String(a.optedOutAt || '')));
   if (entries.length === 0) {
-    listEl.innerHTML = '<p class="text-xs text-gray-400 italic py-4 text-center">No opted-out numbers yet. When any customer taps their 1-click Opt-Out link, they appear here automatically.</p>';
+    listEl.innerHTML = '<p class="text-xs text-gray-400 italic py-4 text-center">No opted-out numbers yet. When any customer taps their 1-click Opt-Out link or staff marks a row Opt-Out, they appear here automatically.</p>';
     return;
   }
-  listEl.innerHTML = entries.map(rec => {
-    const safePhone = escHtml(rec.phone);
+  listEl.innerHTML = entries.map(([mapKey, rec]) => {
+    const keyToRemove = rec.key || mapKey || rec.phone || '';
+    const encodedKey = encodeURIComponent(keyToRemove);
+    const hasPhone = Boolean(rec.phone && String(rec.phone).trim());
+    const safePhone = escHtml(rec.phone || '');
+    const displayName = rec.name ? escHtml(formatTitleCase(rec.name)) : (mapKey.startsWith('NAME:') ? escHtml(formatTitleCase(mapKey.slice(5))) : '');
     const srcBadge = rec.source === 'customer_self_link'
       ? '<span class="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">Auto Self-Link</span>'
-      : '<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">Manual STOP</span>';
+      : (!hasPhone
+        ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">No Phone / Name Block</span>'
+        : '<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">Manual STOP</span>');
     const dt = rec.optedOutAt ? new Date(rec.optedOutAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
     return `
       <div class="flex items-center justify-between gap-2 p-2.5 bg-rose-50/50 border border-rose-200 rounded-xl text-xs">
         <div class="min-w-0">
-          <div class="font-bold text-gray-900 font-mono flex items-center gap-1.5 flex-wrap">
-            <span>${safePhone}</span>
-            ${rec.name ? `<span class="font-sans text-gray-600 font-semibold">(${escHtml(formatTitleCase(rec.name))})</span>` : ''}
+          <div class="font-bold text-gray-900 ${hasPhone ? 'font-mono' : 'font-sans'} flex items-center gap-1.5 flex-wrap">
+            ${hasPhone
+              ? `<span>${safePhone}</span>${displayName ? `<span class="font-sans text-gray-600 font-semibold">(${displayName})</span>` : ''}`
+              : `<span>${displayName || escHtml(mapKey)}</span>`
+            }
             ${srcBadge}
           </div>
           <div class="text-[10px] text-gray-400">Opted out: ${dt || 'Recorded'}</div>
         </div>
-        <button type="button" onclick="removePhoneFromOptOutModal('${safePhone}')"
+        <button type="button" onclick="removePhoneFromOptOutModal(decodeURIComponent('${encodedKey}'))"
           class="px-2.5 py-1 rounded-lg bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 text-[11px] font-bold cursor-pointer shrink-0">
           Re-enable
         </button>
@@ -4624,13 +4729,15 @@ function addManualPhoneToOptOutModal() {
 }
 window.addManualPhoneToOptOutModal = addManualPhoneToOptOutModal;
 
-function removePhoneFromOptOutModal(phone) {
-  setPhoneOptOut(phone, false);
+function removePhoneFromOptOutModal(phoneOrKey) {
+  const rec = getPhoneOptOutRecord(phoneOrKey);
+  setPhoneOptOut(phoneOrKey, false);
   renderPromoOptOutManagerList();
   renderPromoCustomerTable();
   renderPromoKpis();
   renderPromoAntiBanShieldUI();
-  showPromoToast(`🔔 Re-enabled ${phone} for future promos.`);
+  const label = (rec && (rec.phone || (rec.name && formatTitleCase(rec.name)))) || phoneOrKey;
+  showPromoToast(`🔔 Re-enabled ${label} for future promos.`);
 }
 window.removePhoneFromOptOutModal = removePhoneFromOptOutModal;
 
@@ -4824,6 +4931,10 @@ if (typeof window !== 'undefined') {
   window.getCustomerOptOutShortUrl = getCustomerOptOutShortUrl;
   window.isPhoneOptedOut = isPhoneOptedOut;
   window.setPhoneOptOut = setPhoneOptOut;
+  window.getCustomerOptOutKey = getCustomerOptOutKey;
+  window.getCustomerOptOutRecord = getCustomerOptOutRecord;
+  window.isCustomerOptedOut = isCustomerOptedOut;
+  window.setCustomerOptOut = setCustomerOptOut;
   window.pullPromoOptOutsFromGoogleCloud = pullPromoOptOutsFromGoogleCloud;
   window.pushPromoOptOutsToGoogleCloud = pushPromoOptOutsToGoogleCloud;
   window.getTodayPromoSendStats = getTodayPromoSendStats;

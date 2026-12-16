@@ -6307,6 +6307,78 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(odCalledLoad, false, 'OneDriveSyncEngine must NOT read OneDrive stock_expiry.json once Sheet Master Mode is active');
   });
 
+  await testAsync('v99 Promo Broadcast — Opt-Out Works for No-Phone / Trade Rows, Updates Opt-Out List & Pending KPI, Syncs Across Cloud, and Re-Enables Safely', async () => {
+    const promoSrc = fs.readFileSync(path.join(ROOT, 'js', 'promo-broadcast.js'), 'utf8');
+    const promoMirror = fs.readFileSync(path.join(ROOT, 'promo', 'promo.js'), 'utf8');
+    assert.strictEqual(promoMirror, promoSrc, 'promo/promo.js must remain byte-for-byte identical to js/promo-broadcast.js');
+
+    let cloudOptOutPayload = null;
+    const mockFetch = async (url, opts = {}) => {
+      const u = String(url || '');
+      if (opts.method === 'POST' && opts.body) {
+        const body = JSON.parse(opts.body);
+        if (body.branch && body.branch.includes('OPTOUT')) {
+          cloudOptOutPayload = body.schedule;
+        }
+        return { ok: true, json: async () => ({ success: true }) };
+      }
+      if (u.includes('OPTOUT')) {
+        return { ok: true, json: async () => ({ success: true, schedule: cloudOptOutPayload }) };
+      }
+      return { ok: true, json: async () => ({ success: true }) };
+    };
+
+    const sb = createBrowserSandbox(mockFetch);
+    sb.ctx.confirm = sb.win.confirm = () => true;
+    vm.runInContext(promoSrc, sb.ctx);
+
+    // Seed campaign containing both a No-Phone Trade account (from screenshot) and a normal mobile customer
+    sb.win.promoActiveCampaign = {
+      id: 'CAMP-AIRDOC-V99',
+      title: 'AirDoc Retinal Screening',
+      customers: [
+        { id: 'c_trade', name: 'Pmg Pharmacy Sdn Bhd (aiman Cc) - Trade', phone: '', totalQty: 1, totalSpent: 0, lastDate: '2026-10-31' },
+        { id: 'c_mobile', name: "O'Connor David", phone: '012-8889999', totalQty: 2, totalSpent: 150, lastDate: '2026-10-31' }
+      ]
+    };
+
+    // 1. Tap Opt-Out on the No-Phone Trade row -> must enter promoOptOutMap, Opt-Out filter, Opt-Out Modal & badge
+    sb.win.toggleCustomerOptOutFromRow('c_trade');
+    assert.strictEqual(sb.win.isCustomerOptedOut(sb.win.promoActiveCampaign.customers[0]), true, 'No-phone Trade row must be marked opted out immediately');
+    const tradeKey = sb.win.getCustomerOptOutKey(sb.win.promoActiveCampaign.customers[0]);
+    assert.strictEqual(tradeKey, 'NAME:PMG PHARMACY SDN BHD (AIMAN CC) - TRADE', 'No-phone row must use canonical NAME: opt-out key');
+    assert(sb.win.promoOptOutMap[tradeKey], 'promoOptOutMap must contain the NAME: key for the no-phone Trade row');
+
+    // Verify Pending vs Opt-Out status filters and Pending KPI
+    vm.runInContext(`promoFilter.status = 'optout';`, sb.ctx);
+    const optOutFiltered = vm.runInContext(`filterPromoCustomers()`, sb.ctx);
+    assert.strictEqual(optOutFiltered.length, 1, 'Opt-Out filter must show the opted-out no-phone Trade row');
+    assert.strictEqual(optOutFiltered[0].id, 'c_trade');
+
+    vm.runInContext(`promoFilter.status = 'pending';`, sb.ctx);
+    const pendingFiltered = vm.runInContext(`filterPromoCustomers()`, sb.ctx);
+    assert.strictEqual(pendingFiltered.length, 1, 'Pending filter must exclude the opted-out no-phone Trade row');
+    assert.strictEqual(pendingFiltered[0].id, 'c_mobile');
+    assert.strictEqual(String(sb.doc.getElementById('promoKpiPending').textContent), '1', 'Pending KPI must exclude opted-out unsent row');
+    assert.strictEqual(sb.doc.getElementById('promoOptOutCountBadge').textContent, '1', 'Opt-Out count badge must increment to 1');
+
+    // Verify Opt-Out Manager Modal renders the no-phone Trade row cleanly with safe encoded Re-enable key
+    const modalHtml = sb.doc.getElementById('promoOptOutManagerList').innerHTML;
+    assert(modalHtml.includes('No Phone / Name Block'), 'Opt-Out Manager Modal must label no-phone entry clearly');
+    assert(modalHtml.includes('Pmg Pharmacy Sdn Bhd'), 'Opt-Out Manager Modal must display the opted-out Trade account name');
+
+    // 2. Verify Google Cloud pull on a second PC preserves NAME: opt-out keys cleanly
+    const sbPc2 = createBrowserSandbox(mockFetch);
+    vm.runInContext(promoSrc, sbPc2.ctx);
+    await sbPc2.win.pullPromoOptOutsFromGoogleCloud(true);
+    assert(sbPc2.win.promoOptOutMap[tradeKey], 'Second PC must pull NAME: opt-out entry from Google Cloud intact');
+
+    // 3. Re-enable via removePhoneFromOptOutModal -> clears entry cleanly
+    sb.win.removePhoneFromOptOutModal(tradeKey);
+    assert.strictEqual(sb.win.isCustomerOptedOut(sb.win.promoActiveCampaign.customers[0]), false, 'Re-enable from Opt-Out Manager Modal must remove NAME: opt-out cleanly');
+    assert.strictEqual(sb.doc.getElementById('promoOptOutCountBadge').textContent, '0', 'Opt-Out badge must return to 0 after re-enable');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();
