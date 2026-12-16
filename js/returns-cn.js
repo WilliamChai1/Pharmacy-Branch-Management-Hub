@@ -1212,36 +1212,218 @@
     return fNorm === bNorm;
   }
 
+  const RETURNS_VAULT_INLINE_LIMIT = 38000;
+  let _lastReturnsCloudSyncTime = 0;
+
+  function encodeReturnsVaultUtf8ToBase64(str) {
+    if (typeof TextEncoder !== 'undefined' && typeof btoa === 'function') {
+      const bytes = new TextEncoder().encode(str);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      }
+      return btoa(bin);
+    }
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(str, 'utf8').toString('base64');
+    }
+    return btoa(unescape(encodeURIComponent(str)));
+  }
+
+  function decodeReturnsVaultBase64ToUtf8(b64) {
+    const cleanB64 = String(b64 || '').replace(/^data:[^;]+;base64,/, '');
+    if (typeof TextDecoder !== 'undefined' && typeof atob === 'function') {
+      const bin = atob(cleanB64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder('utf-8').decode(bytes);
+    }
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(cleanB64, 'base64').toString('utf8');
+    }
+    return decodeURIComponent(escape(atob(cleanB64)));
+  }
+
+  function sanitizeReturnsVaultForCloud(vaultSched) {
+    if (!vaultSched || typeof vaultSched !== 'object') return vaultSched;
+    const stripProofBlobs = (proof) => {
+      if (!proof || typeof proof !== 'object') return proof;
+      const clean = { ...proof };
+      delete clean.dataUrl;
+      delete clean.base64;
+      if (Array.isArray(clean.additionalDocs)) {
+        clean.additionalDocs = clean.additionalDocs.map(d => {
+          if (!d || typeof d !== 'object') return d;
+          const cd = { ...d };
+          delete cd.dataUrl;
+          delete cd.base64;
+          return cd;
+        });
+      }
+      return clean;
+    };
+    const cleanReturns = Array.isArray(vaultSched.branchReturns)
+      ? vaultSched.branchReturns.map(r => {
+          if (!r || typeof r !== 'object') return r;
+          const copy = { ...r };
+          if (copy.signedProof) copy.signedProof = stripProofBlobs(copy.signedProof);
+          return copy;
+        })
+      : [];
+    return {
+      ...vaultSched,
+      branchReturns: cleanReturns
+    };
+  }
+
+  async function readReturnsVaultFromCloud(vaultKey) {
+    if (!PMG_SCHEDULE_API_URL || !vaultKey || typeof fetch !== 'function') return null;
+    try {
+      const vRes = await fetch(`${PMG_SCHEDULE_API_URL}?branch=${encodeURIComponent(vaultKey)}`);
+      if (!vRes || !vRes.ok) return null;
+      const vData = await vRes.json().catch(() => null);
+      if (!vData || !(vData.success || vData.status === 'success') || !vData.schedule || typeof vData.schedule !== 'object') {
+        return null;
+      }
+      const raw = vData.schedule;
+      if (raw.chunkedDocId) {
+        const docRes = await fetch(`${PMG_SCHEDULE_API_URL}?action=getApplicantDoc&docId=${encodeURIComponent(raw.chunkedDocId)}`);
+        if (!docRes || !docRes.ok) return null;
+        const docData = await docRes.json().catch(() => null);
+        const rawB64 = docData && (docData.data || docData.base64Data);
+        if (!rawB64) return null;
+        const decodedStr = decodeReturnsVaultBase64ToUtf8(rawB64);
+        const parsed = JSON.parse(decodedStr);
+        if (parsed && typeof parsed === 'object' && Array.isArray(parsed.branchReturns)) {
+          return { schedule: parsed, wasChunked: true, rawLength: decodedStr.length, chunkedDocId: raw.chunkedDocId };
+        }
+        return null;
+      }
+      if (Array.isArray(raw.branchReturns)) {
+        return { schedule: raw, wasChunked: false, rawLength: JSON.stringify(raw).length, chunkedDocId: '' };
+      }
+      return null;
+    } catch (err) {
+      console.warn(`[PMG Returns] Vault read notice (${vaultKey}):`, err && err.message ? err.message : err);
+      return null;
+    }
+  }
+
+  async function writeReturnsVaultToCloud(vaultKey, vaultSched, updatedBy) {
+    if (!PMG_SCHEDULE_API_URL || !vaultKey || !vaultSched || typeof fetch !== 'function') {
+      return { success: false, error: 'Cloud API unavailable' };
+    }
+    const cleanSched = sanitizeReturnsVaultForCloud(vaultSched);
+    const jsonStr = JSON.stringify(cleanSched);
+    const actor = updatedBy || getCurrentUserDisplayName() || 'Pharmacist';
+
+    const uploadChunked = async () => {
+      const b64Payload = encodeReturnsVaultUtf8ToBase64(jsonStr);
+      const uploadRes = await fetch(PMG_SCHEDULE_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'uploadApplicantDoc',
+          appId: vaultKey,
+          doc: {
+            field: 'returnsVault',
+            name: `${vaultKey}.json`,
+            type: 'application/json',
+            size: jsonStr.length,
+            data: `data:application/json;base64,${b64Payload}`
+          }
+        }),
+        redirect: 'follow'
+      });
+      if (!uploadRes || !uploadRes.ok) {
+        return { success: false, error: `Chunk upload HTTP ${uploadRes ? uploadRes.status : 'error'}` };
+      }
+      const uploadJson = await uploadRes.json().catch(() => null);
+      if (!uploadJson || !uploadJson.success || !uploadJson.docId) {
+        return { success: false, error: (uploadJson && uploadJson.error) || 'Chunked vault upload rejected' };
+      }
+
+      const pointer = {
+        chunkedDocId: uploadJson.docId,
+        branchCode: cleanSched.branchCode || '',
+        version: 2,
+        returnsCount: Array.isArray(cleanSched.branchReturns) ? cleanSched.branchReturns.length : 0,
+        lastUpdated: cleanSched.lastUpdated || new Date().toISOString()
+      };
+      const ptrRes = await fetch(PMG_SCHEDULE_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          branch: vaultKey,
+          schedule: pointer,
+          updatedBy: actor
+        }),
+        redirect: 'follow'
+      });
+      if (!ptrRes || !ptrRes.ok) {
+        return { success: false, error: `Vault pointer HTTP ${ptrRes ? ptrRes.status : 'error'}` };
+      }
+      const ptrJson = await ptrRes.json().catch(() => null);
+      if (ptrJson && ptrJson.success === false) {
+        return { success: false, error: ptrJson.error || 'Vault pointer save rejected' };
+      }
+      return { success: true, chunked: true, docId: uploadJson.docId };
+    };
+
+    try {
+      if (jsonStr.length > RETURNS_VAULT_INLINE_LIMIT) {
+        return await uploadChunked();
+      }
+
+      const res = await fetch(PMG_SCHEDULE_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          branch: vaultKey,
+          schedule: cleanSched,
+          updatedBy: actor
+        }),
+        redirect: 'follow'
+      });
+      if (!res || !res.ok) {
+        return { success: false, error: `Cloud save HTTP ${res ? res.status : 'error'}` };
+      }
+      const resJson = await res.json().catch(() => null);
+      if (resJson && resJson.success === false) {
+        const errMsg = String(resJson.error || '');
+        if (/50000|maximum|character/i.test(errMsg)) {
+          return await uploadChunked();
+        }
+        return { success: false, error: errMsg || 'Google Cloud rejected returns vault save' };
+      }
+      return { success: true, chunked: false };
+    } catch (err) {
+      return { success: false, error: (err && err.message) ? err.message : String(err) };
+    }
+  }
+
   async function syncReturnsWithGoogleSheets(targetBranch, forcePush = false) {
     if (!PMG_SCHEDULE_API_URL) return;
     const rawBranch = targetBranch || getActiveBranchName() || 'Kota Sentosa';
     const branchName = normalizeBranchForSheets(rawBranch);
     const returnsVaultKey = `PMG_RETURNS_VAULT_${branchName}`;
     try {
-      // 1. Read from dedicated returns vault row first, falling back to legacy branch schedule row if vault is empty
-      let data = null;
-      try {
-        const vRes = await fetch(`${PMG_SCHEDULE_API_URL}?branch=${encodeURIComponent(returnsVaultKey)}`);
-        if (vRes.ok) {
-          const vData = await vRes.json();
-          if (vData && (vData.success || vData.status === 'success') && vData.schedule && Array.isArray(vData.schedule.branchReturns)) {
-            data = vData;
-          }
-        }
-      } catch (_) {}
+      // 1. Read from dedicated returns vault row (inline or chunkedDocId), falling back to legacy branch row if empty
+      let vaultResult = await readReturnsVaultFromCloud(returnsVaultKey);
+      let cloudSchedule = vaultResult ? vaultResult.schedule : null;
 
-      if (!data) {
-        const res = await fetch(`${PMG_SCHEDULE_API_URL}?branch=${encodeURIComponent(branchName)}`);
-        if (res.ok) data = await res.json();
+      if (!cloudSchedule) {
+        const legacyResult = await readReturnsVaultFromCloud(branchName);
+        if (legacyResult) {
+          cloudSchedule = legacyResult.schedule;
+        }
       }
 
-      const dataOk = Boolean(data && (data.success || data.status === 'success'));
-
       // Merge cloud-saved supplier WhatsApp contacts if present
-      if (dataOk && data.schedule && data.schedule.supplierWaContacts && typeof data.schedule.supplierWaContacts === 'object') {
+      if (cloudSchedule && cloudSchedule.supplierWaContacts && typeof cloudSchedule.supplierWaContacts === 'object') {
         try {
           const localContacts = loadSupplierWaContacts();
-          const mergedContacts = { ...data.schedule.supplierWaContacts, ...localContacts };
+          const mergedContacts = { ...cloudSchedule.supplierWaContacts, ...localContacts };
           localStorage.setItem(SUPPLIER_WA_CONTACTS_KEY, JSON.stringify(mergedContacts));
         } catch (_) {}
       }
@@ -1249,8 +1431,8 @@
       const deletedIds = JSON.parse(localStorage.getItem('pmg_deleted_returns') || '["ret-ks-2609-002", "ret-lnd-2609-001"]');
       let changed = false;
 
-      if (dataOk && data.schedule && Array.isArray(data.schedule.branchReturns)) {
-        const cloudReturns = data.schedule.branchReturns.filter(r => r && r.id && !deletedIds.includes(r.id));
+      if (cloudSchedule && Array.isArray(cloudSchedule.branchReturns)) {
+        const cloudReturns = cloudSchedule.branchReturns.filter(r => r && r.id && !deletedIds.includes(r.id));
         const map = new Map();
         returnsData.filter(r => !deletedIds.includes(r.id)).forEach(r => map.set(r.id, r));
 
@@ -1283,9 +1465,12 @@
         }
       }
 
-      // 2. Push returns exclusively to dedicated PMG_RETURNS_VAULT_<branch> row (never bloat PharmacistSchedule cell)
+      // 2. Push returns exclusively to dedicated PMG_RETURNS_VAULT_<branch> row (auto-chunks >38KB via Applicant_Documents!)
+      const needsChunkMigration = Boolean(
+        vaultResult && !vaultResult.wasChunked && vaultResult.rawLength > RETURNS_VAULT_INLINE_LIMIT
+      );
       if (returnsData.length > 0 || forcePush) {
-        const existingCloudReturns = (data && data.schedule && Array.isArray(data.schedule.branchReturns)) ? data.schedule.branchReturns : [];
+        const existingCloudReturns = (cloudSchedule && Array.isArray(cloudSchedule.branchReturns)) ? cloudSchedule.branchReturns : [];
         const cloudById = new Map(existingCloudReturns.filter(r => r && r.id).map(r => [r.id, r]));
         const hasLocalNewOrNewer = returnsData.some(loc => {
           const cld = cloudById.get(loc.id);
@@ -1301,26 +1486,26 @@
           return false;
         });
 
-        if (forcePush || hasLocalNewOrNewer || changed) {
+        if (forcePush || hasLocalNewOrNewer || changed || needsChunkMigration) {
           const vaultSched = {
             branchCode: branchName,
             branchReturns: returnsData,
             supplierWaContacts: loadSupplierWaContacts(),
             lastUpdated: new Date().toISOString()
           };
-          await fetch(PMG_SCHEDULE_API_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain' },
-            body: JSON.stringify({
-              branch: returnsVaultKey,
-              schedule: vaultSched,
-              updatedBy: getCurrentUserDisplayName() || 'Pharmacist'
-            }),
-            redirect: 'follow'
-          });
-          console.log(`[PMG Returns] Synced ${returnsData.length} returns with dedicated Google Cloud vault (${returnsVaultKey})`);
+          const writeRes = await writeReturnsVaultToCloud(
+            returnsVaultKey,
+            vaultSched,
+            getCurrentUserDisplayName() || 'Pharmacist'
+          );
+          if (writeRes && writeRes.success) {
+            console.log(`[PMG Returns] Synced ${returnsData.length} returns with Google Cloud vault (${returnsVaultKey}${writeRes.chunked ? ', chunked' : ''})`);
+          } else {
+            console.warn('[PMG Returns] Google Cloud vault push warning:', writeRes && writeRes.error ? writeRes.error : 'Unknown error');
+          }
         }
       }
+      _lastReturnsCloudSyncTime = Date.now();
     } catch (err) {
       console.warn('[PMG Returns] Google Sheets cloud sync note:', err.message);
     }
@@ -1419,6 +1604,19 @@
     setTimeout(() => {
       syncReturnsWithOneDrive(getActiveBranchName());
     }, 1500);
+
+    // 3. Auto-sync live Google Cloud vault when user switches back to this browser tab (e.g. from WhatsApp)
+    if (!initReturnsModule._visibilityListenerAdded && typeof document !== 'undefined') {
+      initReturnsModule._visibilityListenerAdded = true;
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) return;
+        const returnsTab = document.getElementById('content-returns');
+        if (returnsTab && returnsTab.classList.contains('hidden')) return;
+        if (Date.now() - _lastReturnsCloudSyncTime > 20000) {
+          syncReturnsWithGoogleSheets(getActiveBranchName(), false).catch(() => {});
+        }
+      });
+    }
   }
 
   function populateReturnsBranchFilter() {
@@ -5176,11 +5374,9 @@
       const vaultKeys = [`PMG_RETURNS_VAULT_${br}`, br];
       for (const vk of vaultKeys) {
         try {
-          const res = await fetch(`${PMG_SCHEDULE_API_URL}?branch=${encodeURIComponent(vk)}`);
-          if (!res.ok) continue;
-          const data = await res.json();
-          const list = data && data.schedule && Array.isArray(data.schedule.branchReturns)
-            ? data.schedule.branchReturns : [];
+          const vaultResult = await readReturnsVaultFromCloud(vk);
+          const list = vaultResult && vaultResult.schedule && Array.isArray(vaultResult.schedule.branchReturns)
+            ? vaultResult.schedule.branchReturns : [];
           const found = list.find(r => r && (r.id === cleanId || r.doNumber === cleanId));
           if (found) {
             cloudRecord = found;
@@ -5715,20 +5911,15 @@
     const nowIso = new Date().toISOString();
 
     try {
-      // 1. Read latest cloud vault for this branch
+      // 1. Read latest cloud vault for this branch (supports both inline & chunkedDocId vaults)
       let vaultSched = null;
       let list = [];
       if (PMG_SCHEDULE_API_URL) {
-        try {
-          const res = await fetch(`${PMG_SCHEDULE_API_URL}?branch=${encodeURIComponent(vaultKey)}`);
-          if (res && res.ok) {
-            const data = await res.json();
-            if (data && data.schedule && Array.isArray(data.schedule.branchReturns)) {
-              vaultSched = data.schedule;
-              list = data.schedule.branchReturns.slice();
-            }
-          }
-        } catch (_) {}
+        const vaultResult = await readReturnsVaultFromCloud(vaultKey);
+        if (vaultResult && vaultResult.schedule && Array.isArray(vaultResult.schedule.branchReturns)) {
+          vaultSched = vaultResult.schedule;
+          list = vaultResult.schedule.branchReturns.slice();
+        }
       }
 
       // 2. Locate target transfer record (cloud vault -> localStorage -> in-memory)
@@ -5757,7 +5948,7 @@
         list.unshift(targetRec);
       }
 
-      // 4. Persist immediately to PMG_RETURNS_VAULT_<branch> so sending branch syncs Received status automatically
+      // 4. Persist immediately to PMG_RETURNS_VAULT_<branch> (auto-chunks >38KB via Applicant_Documents & verifies GAS success!)
       if (PMG_SCHEDULE_API_URL) {
         const updatedVault = {
           ...(vaultSched && typeof vaultSched === 'object' ? vaultSched : {}),
@@ -5765,18 +5956,13 @@
           branchReturns: list,
           lastUpdated: nowIso
         };
-        const postRes = await fetch(PMG_SCHEDULE_API_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain' },
-          body: JSON.stringify({
-            branch: vaultKey,
-            schedule: updatedVault,
-            updatedBy: `${receiverName} (Transfer Receipt Portal)`
-          }),
-          redirect: 'follow'
-        });
-        if (!postRes || !postRes.ok) {
-          throw new Error('Could not save confirmation to PMG cloud vault.');
+        const writeRes = await writeReturnsVaultToCloud(
+          vaultKey,
+          updatedVault,
+          `${receiverName} (Transfer Receipt Portal)`
+        );
+        if (!writeRes || !writeRes.success) {
+          throw new Error((writeRes && writeRes.error) || 'Could not save confirmation to PMG cloud vault.');
         }
       }
 
@@ -6026,6 +6212,9 @@
     sendCnReminderWhatsApp: sendCnReminderWhatsApp,
     copyCnReminderMessage: copyCnReminderMessage,
     previewPublicDoProofInNewTab: previewPublicDoProofInNewTab,
+    fetchReturnRecordForProofPortal: fetchReturnRecordForProofPortal,
+    readReturnsVaultFromCloud: readReturnsVaultFromCloud,
+    writeReturnsVaultToCloud: writeReturnsVaultToCloud,
     renderPublicDoProofPortal: renderPublicDoProofPortal,
     confirmPublicStockTransferReceived: confirmPublicStockTransferReceived,
     markStockTransferReceived: markStockTransferReceived,

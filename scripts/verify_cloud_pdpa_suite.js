@@ -6379,6 +6379,144 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(sb.doc.getElementById('promoOptOutCountBadge').textContent, '0', 'Opt-Out badge must return to 0 after re-enable');
   });
 
+  await testAsync('v100 Stock Transfer Receipt Confirmation — Bypasses 50,000-Char Google Sheets Cell Limit via Chunked Vault, Syncs DO-KS-2612-577 Live & Rejects Silent HTTP-200 Failures', async () => {
+    const returnsSrc = fs.readFileSync(path.join(ROOT, 'js', 'returns-cn.js'), 'utf8');
+    const mainHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    assert(
+      mainHtml.includes("if (tab === 'returns' && window.pmgReturns)") &&
+      mainHtml.includes('window.pmgReturns.syncWithGoogleSheets(false)'),
+      'switchTab("returns") must auto-sync Google Sheets to pull external transfer confirmations live'
+    );
+
+    // Build a realistic 49,950-char inline PMG_RETURNS_VAULT_Kota Sentosa (just 50 chars shy of Google Sheets 50,000-char cap!)
+    const bigReturns = [
+      {
+        id: 'ret-1796204075780-181',
+        doNumber: 'DO-KS-2612-577',
+        branch: 'Kota Sentosa',
+        date: '2026-12-02',
+        supplier: 'PMG PHARMACY (ASTANA) SDN BHD',
+        destAttn: 'MR. JEREMY NG',
+        recordType: 'stock_transfer',
+        status: 'awaiting_cn',
+        updatedAt: '2026-12-08T04:14:00.566Z',
+        items: [
+          { itemCode: 'HICARE-L', itemDescription: "HICARE PANT EXTRA ABSORB UNISEX SIZE L 10'S", quantity: 5, reason: 'Stock In-Transit' },
+          { itemCode: 'HICARE-XL', itemDescription: "HICARE PANT EXTRA ABSORB UNISEX SIZE XL 10'S", quantity: 5, reason: 'Stock In-Transit' }
+        ]
+      }
+    ];
+    for (let i = 0; i < 31; i++) {
+      bigReturns.push({
+        id: `ret-pad-${i}`,
+        doNumber: `DO-KS-2612-${100 + i}`,
+        branch: 'Kota Sentosa',
+        date: '2026-12-01',
+        supplier: `SUPPLIER ${i}`,
+        status: 'completed',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+        notes: 'X'.repeat(1300),
+        items: [{ itemCode: `SKU-${i}`, itemDescription: `ITEM DESCRIPTION ${i}`, quantity: 2 }]
+      });
+    }
+
+    const scheduleCells = {
+      'PMG_RETURNS_VAULT_Kota Sentosa': JSON.stringify({
+        branchCode: 'Kota Sentosa',
+        branchReturns: bigReturns,
+        lastUpdated: '2026-12-16T01:28:27.154Z'
+      })
+    };
+    const initialLen = scheduleCells['PMG_RETURNS_VAULT_Kota Sentosa'].length;
+    assert(initialLen > 45000 && initialLen < 50000, `Expected realistic near-50k vault length, got ${initialLen}`);
+
+    const uploadedDocs = {};
+    let docSeq = 1;
+    let forceRejectNextWrite = false;
+
+    const mockCloudFetch = async (url, opts = {}) => {
+      const u = String(url || '');
+      if (opts.method === 'POST' && opts.body) {
+        const body = JSON.parse(opts.body);
+        if (forceRejectNextWrite) {
+          return { ok: true, json: async () => ({ success: false, error: 'Simulated GAS write rejection' }) };
+        }
+        if (body.action === 'uploadApplicantDoc') {
+          const docId = `DOC_RET_${docSeq++}`;
+          uploadedDocs[docId] = body.doc.data;
+          return { ok: true, json: async () => ({ success: true, docId }) };
+        }
+        if (body.branch && body.schedule) {
+          const cellJson = JSON.stringify(body.schedule);
+          // Enforce Google Sheets' REAL 50,000-character cell limit (returns HTTP 200 with success:false!)
+          if (cellJson.length > 50000) {
+            return { ok: true, json: async () => ({ success: false, error: 'Your input contains more than the maximum of 50000 characters in a single cell.' }) };
+          }
+          scheduleCells[body.branch] = cellJson;
+          return { ok: true, json: async () => ({ success: true, branch: body.branch }) };
+        }
+      }
+      if (u.includes('action=getApplicantDoc')) {
+        const m = u.match(/docId=([^&]+)/);
+        const docId = m ? decodeURIComponent(m[1]) : '';
+        if (uploadedDocs[docId]) {
+          return { ok: true, json: async () => ({ success: true, data: uploadedDocs[docId] }) };
+        }
+        return { ok: true, json: async () => ({ success: false, error: 'Not found' }) };
+      }
+      const bm = u.match(/branch=([^&]+)/);
+      const br = bm ? decodeURIComponent(bm[1]) : '';
+      if (scheduleCells[br]) {
+        return { ok: true, json: async () => ({ success: true, schedule: JSON.parse(scheduleCells[br]) }) };
+      }
+      return { ok: true, json: async () => ({ success: false, error: 'No row' }) };
+    };
+
+    // 1. Mr. Jeremy opens ?transferConfirm=ret-1796204075780-181 on his phone & clicks Confirm Stock Received
+    const sbJeremy = createBrowserSandbox(mockCloudFetch);
+    sbJeremy.ctx.alert = sbJeremy.win.alert = () => {};
+    vm.runInContext(returnsSrc, sbJeremy.ctx);
+
+    const confirmedOk = await sbJeremy.win.pmgReturns.confirmPublicStockTransferReceived(
+      'ret-1796204075780-181',
+      'Kota Sentosa',
+      null,
+      { receiverName: 'MR. JEREMY NG', remarks: 'Received 1 carton in good condition' }
+    );
+    assert.strictEqual(confirmedOk, true, 'Mr. Jeremy confirmation must succeed via automatic chunked upload above 38KB');
+
+    const storedPtr = JSON.parse(scheduleCells['PMG_RETURNS_VAULT_Kota Sentosa']);
+    assert(storedPtr.chunkedDocId && uploadedDocs[storedPtr.chunkedDocId], 'Oversized Returns Vault must migrate to compact chunkedDocId pointer under 50,000 chars');
+    assert(scheduleCells['PMG_RETURNS_VAULT_Kota Sentosa'].length < 500, 'PharmacistSchedule pointer cell must stay compact (<500 chars)');
+
+    // 2. Outlet PC 1 syncs Returns & CN -> pulls chunked vault & sees DO-KS-2612-577 as Completed / Transfer Received!
+    const sbPc1 = createBrowserSandbox(mockCloudFetch);
+    sbPc1.ctx.alert = sbPc1.win.alert = () => {};
+    vm.runInContext(returnsSrc, sbPc1.ctx);
+    await sbPc1.win.pmgReturns.setReturnsData([{ ...bigReturns[0] }]);
+    await sbPc1.win.pmgReturns.syncWithGoogleSheets(false);
+
+    const pc1Rec = sbPc1.win.pmgReturns.getReturnsData().find(r => r.id === 'ret-1796204075780-181');
+    assert(pc1Rec, 'Outlet PC 1 must have DO-KS-2612-577 after sync');
+    assert.strictEqual(pc1Rec.status, 'completed', 'Outlet PC 1 must update DO-KS-2612-577 to completed (Transfer Received)');
+    assert.strictEqual(pc1Rec.transferReceivedBy, 'MR. JEREMY NG', 'Outlet PC 1 must show MR. JEREMY NG as receiver');
+    assert(pc1Rec.transferReceivedAt, 'Outlet PC 1 must record transferReceivedAt timestamp');
+
+    // 3. Re-opening the public link reads from chunkedDocId and displays Confirmed status
+    const portalRec = await sbJeremy.win.pmgReturns.fetchReturnRecordForProofPortal('ret-1796204075780-181', 'Kota Sentosa');
+    assert.strictEqual(portalRec.status, 'completed', 'Public portal must read chunked vault and reflect Confirmed Received');
+
+    // 4. Verify non-silent error handling when GAS returns HTTP 200 with { success: false }
+    forceRejectNextWrite = true;
+    const rejectedOk = await sbJeremy.win.pmgReturns.confirmPublicStockTransferReceived(
+      'ret-1796204075780-181',
+      'Kota Sentosa',
+      null,
+      { receiverName: 'MR. JEREMY NG' }
+    );
+    assert.strictEqual(rejectedOk, false, 'confirmPublicStockTransferReceived must return false (never fake success) when GAS returns HTTP 200 with success:false');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

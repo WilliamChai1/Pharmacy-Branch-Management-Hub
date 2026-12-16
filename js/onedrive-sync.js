@@ -2506,6 +2506,8 @@
           const resolveReturnConflict = (loc, cld) => {
             if (!loc) return cld;
             if (!cld) return loc;
+            if (loc.transferReceivedAt && !cld.transferReceivedAt) return withMergedProof(loc, cld);
+            if (cld.transferReceivedAt && !loc.transferReceivedAt) return withMergedProof(cld, loc);
             const locTime = loc.updatedAt || loc.createdAt || '';
             const cldTime = cld.updatedAt || cld.createdAt || '';
             if (cldTime && locTime) {
