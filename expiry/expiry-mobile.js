@@ -573,6 +573,27 @@
     try { localStorage.setItem(LS_WRITEOFF_IDS_KEY, JSON.stringify(Array.from(writeOffIds))); } catch (_) {}
   }
 
+  const LS_FILTER_KEY = 'pmg_expiry_mobile_filter_v101';
+  function persistFilterState() {
+    try {
+      localStorage.setItem(LS_FILTER_KEY, JSON.stringify({
+        horizon: filterState.horizon, actionPlan: filterState.actionPlan,
+        sortOrder: filterState.sortOrder, search: filterState.search, pageSize: filterState.pageSize
+      }));
+    } catch (_) {}
+  }
+  function loadFilterState() {
+    try {
+      const f = JSON.parse(localStorage.getItem(LS_FILTER_KEY) || 'null');
+      if (f && typeof f === 'object') {
+        ['horizon', 'actionPlan', 'sortOrder', 'search'].forEach((k) => {
+          if (typeof f[k] === 'string') filterState[k] = f[k];
+        });
+        if (Number(f.pageSize) > 0) filterState.pageSize = Number(f.pageSize);
+      }
+    } catch (_) {}
+  }
+
   function persistCachedItems() {
     idbSet(IDB_ITEMS_KEY, expiryItems).catch(() => {});
   }
@@ -1727,6 +1748,7 @@
   }
 
   function renderApp() {
+    persistFilterState();
     updateKpisOnly();
 
     const listEl = document.getElementById('mobExpiryCardList');
@@ -2018,6 +2040,7 @@
     if (staffEl && currentSession) staffEl.textContent = currentSession.displayName;
 
     loadLocalEdits();
+    loadFilterState();
     initDefaultClearedTombstones();
 
     const isMasterMode = Boolean(getMasterPublishedAt());
@@ -2025,7 +2048,8 @@
     const cleanCached = Array.isArray(cached) ? sanitizeAndConsolidateItems(cached) : [];
     if (isMasterMode) {
       expiryItems = cleanCached;
-    } else if (cleanCached.length >= 500) {
+    } else if (cleanCached.length > 0 || lastSyncMs > 0) {
+      // Cache exists (or a sync already happened): never re-merge static seed, otherwise counts snap back after refresh
       expiryItems = cleanCached;
     } else if (Array.isArray(global.PMG_SEED_EXPIRY_DATA) && global.PMG_SEED_EXPIRY_DATA.length > 0) {
       // Merge master Kota Sentosa baseline seed with any valid cached rows (purging all TEST-xxx rows)
@@ -2061,6 +2085,8 @@
         }
       });
       window.addEventListener('pagehide', () => {
+        persistFilterState();
+        persistCachedItems();
         if (vaultPushTimer) scheduleVaultPush(true);
       });
     }

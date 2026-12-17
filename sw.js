@@ -1,7 +1,7 @@
 // sw.js — Service Worker for PMG Branch Operations & Management Hub
 'use strict';
 
-const CACHE_NAME = 'pmg-hub-cache-v100';
+const CACHE_NAME = 'pmg-hub-cache-v101';
 const STATIC_ASSETS = [
   './',
   './index.html',
