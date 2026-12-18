@@ -412,7 +412,11 @@
 
       const editTs = e.lastUpdated ? new Date(e.lastUpdated).getTime() : 0;
       const itemTs = it.lastUpdated ? new Date(it.lastUpdated).getTime() : 0;
-      const editWins = !itemTs || editTs >= itemTs;
+      let editWins = !itemTs || editTs >= itemTs;
+      // v102: in Sheet Master mode the Google Sheet row is the truth. A sheet row already DONE/Cleared
+      // (no local timestamp) must not be revived by an older ACTIVE edit left in the vault.
+      const stRow = String(it.status || '').trim().toUpperCase();
+      const sheetLockedCleared = !itemTs && (stRow === 'DONE' || stRow === 'CLEARED' || stRow === 'COMPLETED' || stRow === 'WRITTEN-OFF') && Boolean(getMasterPublishedAt());
 
       if (e.actionPlan !== undefined && e.actionPlan !== null) {
         const editPlan = String(e.actionPlan).trim();
@@ -433,12 +437,12 @@
         it.quantity = 0;
         it.remainingQty = 0;
         it.clearedAt = e.clearedAt || e.lastUpdated || it.clearedAt;
-      } else if (stU === 'ACTIVE' && Number(e.quantity) > 0 && editWins) {
+      } else if (stU === 'ACTIVE' && Number(e.quantity) > 0 && editWins && !sheetLockedCleared) {
         it.status = 'Active';
         it.quantity = Number(e.quantity);
         it.remainingQty = Number(e.quantity);
         delete it.clearedAt;
-      } else if (e.quantity !== undefined && e.quantity !== null && !isNaN(e.quantity) && editWins && !isItemCleared(it)) {
+      } else if (e.quantity !== undefined && e.quantity !== null && !isNaN(e.quantity) && editWins && !sheetLockedCleared && !isItemCleared(it)) {
         it.quantity = Number(e.quantity);
         it.remainingQty = Number(e.quantity);
       }

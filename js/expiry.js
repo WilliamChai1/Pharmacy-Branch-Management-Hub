@@ -585,6 +585,9 @@ function applyUserEdits(items) {
     const editTs = e.lastUpdated ? new Date(e.lastUpdated).getTime() : 0;
     const itemTs = it.lastUpdated ? new Date(it.lastUpdated).getTime() : 0;
     const editWinsTime = !itemTs || editTs >= itemTs;
+    // v102: Sheet Master mode - a DONE/Cleared sheet row (no local timestamp) must not be revived by an older ACTIVE vault edit.
+    const rowStatusUpper = String(it.status || '').trim().toUpperCase();
+    const sheetLockedCleared = !itemTs && (rowStatusUpper === 'DONE' || rowStatusUpper === 'CLEARED' || rowStatusUpper === 'COMPLETED' || rowStatusUpper === 'WRITTEN-OFF') && Boolean(getExpiryMasterPublishedAt());
 
     if (e.actionPlan !== undefined && e.actionPlan !== null) {
       const editPlan = String(e.actionPlan).trim();
@@ -611,13 +614,13 @@ function applyUserEdits(items) {
       it.quantity = 0;
       it.remainingQty = 0;
       it.clearedAt = e.clearedAt || e.lastUpdated || it.clearedAt;
-    } else if (editStatusUpper === 'ACTIVE' && Number(e.quantity) > 0 && editWinsTime) {
+    } else if (editStatusUpper === 'ACTIVE' && Number(e.quantity) > 0 && editWinsTime && !sheetLockedCleared) {
       it.status = 'Active';
       it.quantity = Number(e.quantity);
       it.remainingQty = Number(e.quantity);
       delete it.clearedAt;
     } else if (typeof isItemMarkedDoneOrCleared !== 'function' || !isItemMarkedDoneOrCleared(it, clearedSet)) {
-      if (e.quantity !== undefined && e.quantity !== null && !isNaN(e.quantity) && editWinsTime) {
+      if (e.quantity !== undefined && e.quantity !== null && !isNaN(e.quantity) && editWinsTime && !sheetLockedCleared) {
         it.quantity = Number(e.quantity);
         it.remainingQty = Number(e.quantity);
       }
