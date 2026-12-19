@@ -6524,6 +6524,7 @@ function createBrowserSandbox(fetchImpl) {
     assert(getDocBlock.includes('getRange(2, 1, lastDocRow - 1, 4)'), 'getApplicantDoc must scan only ID columns first');
     assert(gas.includes('function pruneSupersededVaultDocs_') && gas.includes('pruneSupersededVaultDocs_(docSheet, appId'), 'uploadApplicantDoc must prune superseded PMG vault docs');
     const rec = fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8');
+    assert(rec.includes('raw.partCount && raw.rev') && rec.includes('__P${i}'), 'receiving vault must use row parts independent of Applicant_Documents');
     assert(rec.includes('ptrJson.success === true') && rec.includes('resJson.success === true'), 'receiving vault write must verify success:true');
   });
 

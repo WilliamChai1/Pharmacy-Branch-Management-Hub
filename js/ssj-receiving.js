@@ -919,6 +919,22 @@
       const raw = (data && data.schedule && typeof data.schedule === 'object') ? data.schedule : null;
       if (!raw) return null;
 
+      if (raw.partCount && raw.rev) {
+        // v104: parts stored as plain rows in PharmacistSchedule (works even when Applicant_Documents is bloated)
+        const total = Number(raw.partCount) || 0;
+        const fetchPart = async (i) => {
+          const r = await fetch(`${RECEIVING_CLOUD_API_URL}?branch=${encodeURIComponent(`${RECEIVING_CLOUD_VAULT_KEY}__P${i}`)}&_t=${Date.now()}`);
+          if (!r || !r.ok) return null;
+          const j = await r.json().catch(() => null);
+          const sch = j && j.success && j.schedule;
+          return (sch && sch.rev === raw.rev && sch.i === i && typeof sch.d === 'string') ? sch.d : null;
+        };
+        const pieces = await Promise.all(Array.from({ length: total }, (_, i) => fetchPart(i)));
+        if (pieces.some(x => x === null)) return null;
+        const parsedParts = JSON.parse(decodeBase64Utf8(pieces.join('')));
+        return (parsedParts && typeof parsedParts === 'object' && parsedParts.batches) ? migrateAndNormalizeVault(parsedParts) : null;
+      }
+
       if (raw.chunkedDocId) {
         const docRes = await fetch(
           `${RECEIVING_CLOUD_API_URL}?action=getApplicantDoc&docId=${encodeURIComponent(raw.chunkedDocId)}&_t=${Date.now()}`
@@ -946,6 +962,54 @@
       const jsonStr = JSON.stringify(vaultObj);
 
       if (jsonStr.length > 38000) {
+        const b64 = encodeUtf8Base64(jsonStr);
+        // v104: store as small rows in PharmacistSchedule (no dependency on Applicant_Documents)
+        const rev = `${Date.now()}`;
+        const PART = 36000;
+        const partCount = Math.max(1, Math.ceil(b64.length / PART));
+        let allOk = true;
+        for (let start = 0; start < partCount && allOk; start += 4) {
+          const batch = [];
+          for (let i = start; i < Math.min(partCount, start + 4); i++) {
+            batch.push((async () => {
+              const r = await fetch(RECEIVING_CLOUD_API_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({
+                  branch: `${RECEIVING_CLOUD_VAULT_KEY}__P${i}`,
+                  schedule: { rev, i, d: b64.slice(i * PART, (i + 1) * PART) },
+                  updatedBy
+                }),
+                redirect: 'follow'
+              });
+              const j = r && r.ok ? await r.json().catch(() => null) : null;
+              return Boolean(j && j.success === true);
+            })());
+          }
+          const results = await Promise.all(batch);
+          if (results.some(ok => !ok)) allOk = false;
+        }
+        if (allOk) {
+          const ptr = {
+            partCount,
+            rev,
+            version: vaultObj.version || 1,
+            activeBatchId: vaultObj.activeBatchId || '',
+            updatedAt: vaultObj.updatedAt || new Date().toISOString()
+          };
+          const pRes = await fetch(RECEIVING_CLOUD_API_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ branch: RECEIVING_CLOUD_VAULT_KEY, schedule: ptr, updatedBy }),
+            redirect: 'follow'
+          });
+          const pJson = pRes && pRes.ok ? await pRes.json().catch(() => null) : null;
+          return Boolean(pJson && pJson.success === true);
+        }
+        return false;
+      }
+
+      if (jsonStr.length > 38000000) {
         const b64 = encodeUtf8Base64(jsonStr);
         const upRes = await fetch(RECEIVING_CLOUD_API_URL, {
           method: 'POST',
