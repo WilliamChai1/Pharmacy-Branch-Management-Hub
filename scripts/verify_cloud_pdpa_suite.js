@@ -5572,12 +5572,12 @@ function createBrowserSandbox(fetchImpl) {
     await sbPat.win.initCustomerBooking('Kota Sentosa');
     assert.strictEqual(airDocRadio.checked, true, '?book=1&service=airdoc must auto-select airdoc_screening radio option');
     assert.strictEqual(els.custAirDocInfoCard.classList.contains('hidden'), false, '?book=1&service=airdoc must reveal #custAirDocInfoCard member fee card');
-    assert.strictEqual(els.custBookSubmitText.textContent, 'Confirm & Book AirDoc Screening');
+    assert(['Confirm & Book AirDoc Screening', 'Branch Closed on Selected Date'].includes(els.custBookSubmitText.textContent), 'AirDoc submit label must be the booking label (or the closed-day label when the default date falls on a closed day)');
 
     // Verify trilingual switching translates AirDoc card cleanly into Chinese & BM
     sbPat.ctx.setBookingLanguage('zh');
     assert(els.custAirDocFeeLabel.textContent.includes('PMG 会员筛查费'), 'Chinese mode must translate AirDoc member fee label');
-    assert(els.custBookSubmitText.textContent.includes('AirDoc 眼底筛查'), 'Chinese mode must translate AirDoc submit button');
+    assert(els.custBookSubmitText.textContent.includes('AirDoc 眼底筛查') || els.custBookSubmitText.textContent.includes('所选日期分店休息'), 'Chinese mode must translate AirDoc submit button (or closed-day label)');
     sbPat.ctx.setBookingLanguage('ms');
     assert(els.custAirDocFeeLabel.textContent.includes('Yuran Saringan Ahli PMG'), 'BM mode must translate AirDoc member fee label');
 
@@ -6515,6 +6515,16 @@ function createBrowserSandbox(fetchImpl) {
       { receiverName: 'MR. JEREMY NG' }
     );
     assert.strictEqual(rejectedOk, false, 'confirmPublicStockTransferReceived must return false (never fake success) when GAS returns HTTP 200 with success:false');
+  });
+
+  test('v103 Apps Script vault reader avoids max-size crash + auto-prunes superseded PMG vault chunks', () => {
+    const gas = fs.readFileSync(path.join(ROOT, 'google_apps_script_schedule_appointments_pricing.js'), 'utf8');
+    const getDocBlock = gas.slice(gas.indexOf("action === 'getApplicantDoc'"), gas.indexOf('// ── 4. ACTION: GET STAFF PREFERENCES'));
+    assert(!getDocBlock.includes('getDataRange().getValues()'), 'getApplicantDoc must not read the whole Applicant_Documents sheet');
+    assert(getDocBlock.includes('getRange(2, 1, lastDocRow - 1, 4)'), 'getApplicantDoc must scan only ID columns first');
+    assert(gas.includes('function pruneSupersededVaultDocs_') && gas.includes('pruneSupersededVaultDocs_(docSheet, appId'), 'uploadApplicantDoc must prune superseded PMG vault docs');
+    const rec = fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8');
+    assert(rec.includes('ptrJson.success === true') && rec.includes('resJson.success === true'), 'receiving vault write must verify success:true');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

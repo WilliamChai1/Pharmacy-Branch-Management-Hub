@@ -293,27 +293,38 @@ function doGet(e) {
 
       const docSheet = ss.getSheetByName('Applicant_Documents');
       if (!docSheet) return buildResponse({ success: false, error: 'Applicant_Documents sheet not found' });
-      const rows = docSheet.getDataRange().getValues();
-      if (rows.length <= 1) return buildResponse({ success: false, error: 'No documents stored in vault' });
-
-      const matched = [];
-      for (let i = 1; i < rows.length; i++) {
-        const r = rows[i];
+      // v103: NEVER bulk-read the whole Applicant_Documents sheet - with years of 35KB chunks it exceeds
+      // Apps Script's max read size ("Requested data exceeds the maximum allowed size") and every chunked vault
+      // (SSJ Receiving, Stock Expiry edits, Returns, Performance) becomes unreadable. Scan the light ID columns
+      // first, then read only the matching chunk rows.
+      const lastDocRow = docSheet.getLastRow();
+      if (lastDocRow <= 1) return buildResponse({ success: false, error: 'No documents stored in vault' });
+      const idCols = docSheet.getRange(2, 1, lastDocRow - 1, 4).getValues();
+      const hitRows = [];
+      for (let i = 0; i < idCols.length; i++) {
+        const r = idCols[i];
         const rDocId = String(r[0] || '').trim();
         const rAppId = String(r[1] || '').trim();
         const rField = String(r[2] || '').trim().toLowerCase();
         const rName = String(r[3] || '').trim().toLowerCase();
-
-        if (docId && rDocId === docId) {
-          matched.push(r);
-        } else if (appId && rAppId === appId) {
-          if (!field && !name) {
-            matched.push(r);
-          } else if (field && rField === field) {
-            matched.push(r);
-          } else if (name && rName === name) {
-            matched.push(r);
-          }
+        let hit = false;
+        if (docId && rDocId === docId) hit = true;
+        else if (!docId && appId && rAppId === appId) {
+          if (!field && !name) hit = true;
+          else if (field && rField === field) hit = true;
+          else if (name && rName === name) hit = true;
+        }
+        if (hit) hitRows.push(i + 2);
+      }
+      const matched = [];
+      let runStart = 0;
+      for (let h = 0; h < hitRows.length; h++) {
+        const isRunEnd = (h === hitRows.length - 1) || hitRows[h + 1] !== hitRows[h] + 1;
+        if (isRunEnd) {
+          const first = hitRows[runStart];
+          const cnt = hitRows[h] - first + 1;
+          docSheet.getRange(first, 1, cnt, 10).getValues().forEach(function (row) { matched.push(row); });
+          runStart = h + 1;
         }
       }
 
@@ -848,8 +859,14 @@ function doPost(e) {
         }
       }
 
+      // v103: auto-prune superseded versions of system vaults (PMG_*) so Applicant_Documents never bloats again.
+      let prunedRows = 0;
+      try {
+        if (/^PMG_/.test(appId)) prunedRows = pruneSupersededVaultDocs_(docSheet, appId, doc.field || 'doc', docId, 2);
+      } catch (pruneErr) { console.warn('Vault prune skipped: ' + pruneErr); }
+
       SpreadsheetApp.flush();
-      return buildResponse({ success: true, docId: docId, fileUrl: fileUrl, message: 'Document saved to vault successfully' });
+      return buildResponse({ success: true, docId: docId, fileUrl: fileUrl, message: 'Document saved to vault successfully', prunedRows: prunedRows });
     }
 
     // ── 5. ACTION: SAVE STAFF PREFERENCES ──
@@ -1446,3 +1463,46 @@ function installDailyCloudBackupTrigger() {
   return dailyAutomatedCloudBackup();
 }
 
+
+
+/**
+ * Deletes older chunk rows of the same system vault (appId + field), keeping the newest `keep` docIds
+ * (always including `currentDocId`). Works bottom-up in contiguous blocks and is capped per call.
+ */
+function pruneSupersededVaultDocs_(docSheet, appId, field, currentDocId, keep) {
+  const last = docSheet.getLastRow();
+  if (last <= 1) return 0;
+  const cols = docSheet.getRange(2, 1, last - 1, 3).getValues();
+  const fieldNorm = String(field || '').trim().toLowerCase();
+  const docIds = {};
+  for (let i = 0; i < cols.length; i++) {
+    if (String(cols[i][1] || '').trim() === appId && String(cols[i][2] || '').trim().toLowerCase() === fieldNorm) {
+      docIds[String(cols[i][0] || '').trim()] = true;
+    }
+  }
+  const ordered = Object.keys(docIds).sort(function (a, b) {
+    const na = Number(String(a).split('_').pop()) || 0;
+    const nb = Number(String(b).split('_').pop()) || 0;
+    return nb - na;
+  });
+  const keepSet = {};
+  keepSet[currentDocId] = true;
+  ordered.slice(0, Math.max(1, keep)).forEach(function (d) { keepSet[d] = true; });
+
+  const blocks = [];
+  let start = -1;
+  for (let i = 0; i <= cols.length; i++) {
+    const del = i < cols.length
+      && String(cols[i][1] || '').trim() === appId
+      && String(cols[i][2] || '').trim().toLowerCase() === fieldNorm
+      && !keepSet[String(cols[i][0] || '').trim()];
+    if (del && start === -1) start = i;
+    if (!del && start !== -1) { blocks.push([start + 2, i - start]); start = -1; }
+  }
+  let removed = 0;
+  for (let b = blocks.length - 1, n = 0; b >= 0 && n < 60; b--, n++) {
+    docSheet.deleteRows(blocks[b][0], blocks[b][1]);
+    removed += blocks[b][1];
+  }
+  return removed;
+}

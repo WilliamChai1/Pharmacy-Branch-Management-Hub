@@ -982,7 +982,9 @@
           }),
           redirect: 'follow'
         });
-        return Boolean(ptrRes && ptrRes.ok);
+        if (!ptrRes || !ptrRes.ok) return false;
+        const ptrJson = await ptrRes.json().catch(() => null);
+        return Boolean(ptrJson && ptrJson.success === true);
       }
 
       const res = await fetch(RECEIVING_CLOUD_API_URL, {
@@ -995,7 +997,9 @@
         }),
         redirect: 'follow'
       });
-      return Boolean(res && res.ok);
+      if (!res || !res.ok) return false;
+      const resJson = await res.json().catch(() => null);
+      return Boolean(resJson && resJson.success === true);
     } catch (err) {
       console.warn('[PMG SSJ Receiving] Cloud vault write failed:', err?.message || err);
       return false;
