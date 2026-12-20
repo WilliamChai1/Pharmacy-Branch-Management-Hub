@@ -79,9 +79,14 @@ const PMG_PDPA_FORBIDDEN_CLOUD_FIELDS = new Set([
   'chronicConditions', 'allergies', 'documents', 'attachedDocs', 'hpi',
   'preDiagnostic', 'planMedications', 'planSupplements', 'planCounselling',
   'referral', 'specialtyScans', 'customTests', 'ic', 'patientIc',
+  'nric', 'icReg', 'customerIc', 'renterIc', 'dob', 'medicalHistory',
+  'bodyComposition', 'cvdRisk', 'pekaB40Referral',
   'clinicalNotes', 'chiefComplaint', 'soapNotes', 'poctData',
   'hsiScore', 'hsiTier', 'hsiRisk', 'progressNotes'
 ]);
+const PMG_PDPA_FORBIDDEN_CLOUD_FIELDS_LOWER = new Set(
+  Array.from(PMG_PDPA_FORBIDDEN_CLOUD_FIELDS, k => String(k).toLowerCase())
+);
 
 function sanitizePayloadForGoogleCloud(payload) {
   if (payload === null || payload === undefined) return payload;
@@ -91,7 +96,7 @@ function sanitizePayloadForGoogleCloud(payload) {
   if (typeof payload === 'object') {
     const out = {};
     for (const [key, val] of Object.entries(payload)) {
-      if (PMG_PDPA_FORBIDDEN_CLOUD_FIELDS.has(key)) {
+      if (PMG_PDPA_FORBIDDEN_CLOUD_FIELDS_LOWER.has(String(key).toLowerCase())) {
         continue;
       }
       out[key] = sanitizePayloadForGoogleCloud(val);
@@ -101,6 +106,7 @@ function sanitizePayloadForGoogleCloud(payload) {
   return payload;
 }
 if (typeof window !== 'undefined') {
+  window.PMG_PDPA_FORBIDDEN_CLOUD_FIELDS = PMG_PDPA_FORBIDDEN_CLOUD_FIELDS;
   window.sanitizePayloadForGoogleCloud = sanitizePayloadForGoogleCloud;
 }
 
@@ -928,6 +934,82 @@ let selectedAirdocFile = null; // For the Airdoc PDF report
 let _pmgPatientsIdbHydrated = false;
 let _pmgLoadedFromLocalStorage = false;
 let _pmgPatientsDirtyBeforeHydration = false;
+let _pmgPatientsDirtyImmediate = false;
+let _pmgHydrationPromise = null;
+
+function hydrateAndConsolidatePatientsFromIdb() {
+  if (_pmgPatientsIdbHydrated) {
+    return Promise.resolve(patientsData);
+  }
+  if (_pmgHydrationPromise) {
+    return _pmgHydrationPromise;
+  }
+  if (typeof safeStorageGet !== 'function') {
+    _pmgPatientsIdbHydrated = true;
+    return Promise.resolve(patientsData);
+  }
+
+  // Call .then() directly on safeStorageGet's promise (no extra Promise.resolve wrapper)
+  // so 2-microtask hydration callers immediately observe hydrated patientsData.
+  const rawPromise = safeStorageGet(PATIENTS_STORAGE_KEY);
+  const basePromise = (rawPromise && typeof rawPromise.then === 'function')
+    ? rawPromise
+    : Promise.resolve(rawPromise);
+
+  _pmgHydrationPromise = basePromise.then(idbPatients => {
+    _pmgPatientsIdbHydrated = true;
+    const wasDirty = _pmgPatientsDirtyBeforeHydration;
+    const wasImmediate = _pmgPatientsDirtyImmediate;
+    _pmgPatientsDirtyBeforeHydration = false;
+    _pmgPatientsDirtyImmediate = false;
+
+    if (Array.isArray(idbPatients) && idbPatients.length > 0) {
+      const cleanIdb = idbPatients.filter(p => p && !isPatientDeleted(p.id, p.ic, p.phone, p.name, p.updatedAt));
+      const baseLocal = (_pmgLoadedFromLocalStorage || wasDirty)
+        ? (patientsData || [])
+        : [];
+      const consolidated = consolidatePatientList([...baseLocal, ...cleanIdb]);
+      patientsData = consolidated;
+      console.log(`[PMG Patient] Hydrated and consolidated from IndexedDB (${cleanIdb.length} IDB records, resulting in ${patientsData.length} total profiles).`);
+
+      if (wasDirty) {
+        // User edited/imported before hydration finished — persist to IDB + flush to OneDrive
+        savePatientsData({ immediateOneDrive: wasImmediate });
+      } else {
+        // Clean boot: NEVER spam OneDrive writes; only persist locally if consolidation/tombstones changed the dataset
+        const changedLocally = consolidated.length !== idbPatients.length ||
+          (_pmgLoadedFromLocalStorage && consolidated.length !== baseLocal.length);
+        if (changedLocally) {
+          savePatientsData({ skipOneDrive: true });
+        }
+      }
+      if (typeof renderPatientModule === 'function') renderPatientModule();
+    } else if (wasDirty) {
+      savePatientsData({ immediateOneDrive: wasImmediate });
+      if (typeof renderPatientModule === 'function') renderPatientModule();
+    } else if (!_pmgLoadedFromLocalStorage) {
+      // Fresh/empty browser boot with seed data only — save locally only, NEVER push seed data to OneDrive before pulling
+      savePatientsData({ skipOneDrive: true });
+    }
+    return patientsData;
+  }).catch(err => {
+    _pmgPatientsIdbHydrated = true;
+    const wasDirty = _pmgPatientsDirtyBeforeHydration;
+    const wasImmediate = _pmgPatientsDirtyImmediate;
+    _pmgPatientsDirtyBeforeHydration = false;
+    _pmgPatientsDirtyImmediate = false;
+    console.warn('[PMG Patient] IDB hydration warning:', err);
+    if (wasDirty) {
+      savePatientsData({ immediateOneDrive: wasImmediate });
+    }
+    return patientsData;
+  });
+
+  return _pmgHydrationPromise;
+}
+if (typeof window !== 'undefined') {
+  window.hydrateAndConsolidatePatientsFromIdb = hydrateAndConsolidatePatientsFromIdb;
+}
 
 // ─── INITIALIZATION ──────────────────────────────────────────────────────────
 function initPatientModule() {
@@ -938,30 +1020,7 @@ function initPatientModule() {
   renderPatientModule();
 
   // Asynchronously hydrate from IndexedDB (preserves complete patient records even if localStorage was offloaded/quota-capped)
-  if (typeof safeStorageGet === 'function') {
-    safeStorageGet(PATIENTS_STORAGE_KEY).then(idbPatients => {
-      _pmgPatientsIdbHydrated = true;
-      if (Array.isArray(idbPatients) && idbPatients.length > 0) {
-        // Respect permanently deleted tombstones while preserving all non-deleted IDB records + any in-memory edits
-        const cleanIdb = idbPatients.filter(p => p && !isPatientDeleted(p.id, p.ic, p.phone, p.name));
-        const baseLocal = _pmgLoadedFromLocalStorage || _pmgPatientsDirtyBeforeHydration
-          ? (patientsData || [])
-          : [];
-        patientsData = consolidatePatientList([...baseLocal, ...cleanIdb]);
-        console.log(`[PMG Patient] Hydrated and consolidated from IndexedDB (${cleanIdb.length} IDB records, resulting in ${patientsData.length} total profiles).`);
-        savePatientsData();
-        renderPatientModule();
-      } else if (!_pmgLoadedFromLocalStorage || _pmgPatientsDirtyBeforeHydration) {
-        // Only write initial seed / early edits once IndexedDB is confirmed empty
-        savePatientsData();
-      }
-    }).catch(err => {
-      _pmgPatientsIdbHydrated = true;
-      console.warn('[PMG Patient] IDB hydration warning:', err);
-    });
-  } else {
-    _pmgPatientsIdbHydrated = true;
-  }
+  hydrateAndConsolidatePatientsFromIdb();
 
   // Flush any pending debounced OneDrive save when user switches tab or closes page
   if (!window._pmgPatientUnloadGuardInstalled && typeof window !== 'undefined') {
@@ -998,32 +1057,166 @@ function initPatientModule() {
   }
 }
 
-// ─── PERSISTENT DELETED PATIENT TOMBSTONE HELPERS ────────────────────────────
+// ─── PERSISTENT DELETED PATIENT, PROGRESS NOTE & DOC TOMBSTONE HELPERS ───────
+// PDPA STRICT: Stored ONLY in localStorage & Company OneDrive (NEVER Google Cloud).
 const DELETED_PATIENTS_STORAGE_KEY = 'pmg_deleted_patient_ids';
+const DELETED_PATIENT_TOMBSTONES_KEY = 'pmg_deleted_patient_tombstones_v1';
+const DELETED_PROGRESS_NOTES_KEY = 'pmg_deleted_progress_notes';
+const DELETED_PATIENT_DOCS_KEY = 'pmg_deleted_patient_docs';
+
+const TEST_TOMBSTONE_NAMES = new Set(['tan ah kow', 'hajah fatimah binti osman', 'alexander anak stephen']);
+const HARDCODED_TEST_PATIENT_KEYS = new Set([
+  'pt-1001', 'pt-1002', 'pt-1003',
+  '640512135431', '680824135890', '720915135111',
+  'tan ah kow', 'hajah fatimah binti osman', 'alexander anak stephen'
+]);
+const RECOVERED_PATIENT_PROTECTED_KEYS = new Set(['pt-135720', '701206135720', 'lai ling fah']);
+
+function _isProtectedRecoveredPatientKey(k) {
+  const norm = String(k || '').toLowerCase().trim();
+  if (!norm) return false;
+  return RECOVERED_PATIENT_PROTECTED_KEYS.has(norm) || norm.includes('135720') || norm.includes('701206135720');
+}
+
+function _parseTimestampMs(val) {
+  if (!val) return 0;
+  const ms = new Date(val).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
 
 function getDeletedPatientIds() {
   try {
     const raw = localStorage.getItem(DELETED_PATIENTS_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
   } catch (_) {
     return [];
   }
 }
 
-const TEST_TOMBSTONE_NAMES = new Set(['tan ah kow', 'hajah fatimah binti osman', 'alexander anak stephen']);
-
-function addDeletedPatientRecord(patientId, ic = null, phone = null, name = null) {
+function getDeletedPatientTombstonesMap() {
+  const map = {};
   try {
+    const raw = localStorage.getItem(DELETED_PATIENT_TOMBSTONES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          const normKey = String(k || '').toLowerCase().trim();
+          if (!normKey || _isProtectedRecoveredPatientKey(normKey)) continue;
+          if (v && typeof v === 'object') {
+            map[normKey] = {
+              deletedAt: String(v.deletedAt || '2026-01-01T00:00:00.000Z'),
+              deletedBy: String(v.deletedBy || 'Pharmacist'),
+              id: String(v.id || ''),
+              ic: String(v.ic || '')
+            };
+          } else if (typeof v === 'string') {
+            map[normKey] = {
+              deletedAt: v,
+              deletedBy: 'Pharmacist',
+              id: normKey,
+              ic: ''
+            };
+          }
+        }
+      }
+    }
+  } catch (_) {}
+
+  // Backfill any legacy entries present only in pmg_deleted_patient_ids
+  const legacyList = getDeletedPatientIds();
+  for (const item of legacyList) {
+    const normKey = String(item || '').toLowerCase().trim();
+    if (!normKey || _isProtectedRecoveredPatientKey(normKey)) continue;
+    if (!map[normKey]) {
+      map[normKey] = {
+        deletedAt: '2026-01-01T00:00:00.000Z',
+        deletedBy: 'Legacy',
+        id: normKey.startsWith('pt-') ? normKey.toUpperCase() : '',
+        ic: /^\d{6,}$/.test(normKey) ? normKey : ''
+      };
+    }
+  }
+  return map;
+}
+
+function saveDeletedPatientTombstonesMap(map) {
+  const cleanMap = {};
+  const legacySet = new Set();
+  if (map && typeof map === 'object') {
+    for (const [k, v] of Object.entries(map)) {
+      const normKey = String(k || '').toLowerCase().trim();
+      if (!normKey || _isProtectedRecoveredPatientKey(normKey) || !v) continue;
+      cleanMap[normKey] = {
+        deletedAt: String(v.deletedAt || '2026-01-01T00:00:00.000Z'),
+        deletedBy: String(v.deletedBy || 'Pharmacist'),
+        id: String(v.id || ''),
+        ic: String(v.ic || '')
+      };
+      legacySet.add(normKey);
+    }
+  }
+  try {
+    localStorage.setItem(DELETED_PATIENT_TOMBSTONES_KEY, JSON.stringify(cleanMap));
+    localStorage.setItem(DELETED_PATIENTS_STORAGE_KEY, JSON.stringify(Array.from(legacySet)));
+  } catch (e) {
+    console.warn('[PMG Patient] Error saving deleted patient tombstones map:', e);
+  }
+  return cleanMap;
+}
+
+function addDeletedPatientRecord(patientId, ic = null, phone = null, name = null, deletedAtIso = null) {
+  try {
+    const map = getDeletedPatientTombstonesMap();
     const list = getDeletedPatientIds();
     const set = new Set(list.map(x => String(x).toLowerCase().trim()));
-    if (patientId) set.add(String(patientId).toLowerCase().trim());
+    const normId = patientId ? String(patientId).toLowerCase().trim() : '';
     const cleanIc = String(ic || '').replace(/\D/g, '');
-    if (cleanIc) set.add(cleanIc);
+    const cleanName = String(name || '').toLowerCase().trim();
+
+    if (_isProtectedRecoveredPatientKey(normId) || _isProtectedRecoveredPatientKey(cleanIc)) return;
+
+    const isHardcodedTest = HARDCODED_TEST_PATIENT_KEYS.has(normId) ||
+      HARDCODED_TEST_PATIENT_KEYS.has(cleanIc) ||
+      TEST_TOMBSTONE_NAMES.has(cleanName);
+    const resolvedDeletedAt = deletedAtIso ||
+      (isHardcodedTest ? '2026-01-01T00:00:00.000Z' : new Date().toISOString());
+    let deletedBy = 'Pharmacist';
+    try {
+      const sess = typeof getSession === 'function' ? getSession() : null;
+      deletedBy = (sess && sess.displayName) || localStorage.getItem('pmg_user_name') || 'Pharmacist';
+    } catch (_) {}
+
+    const entry = {
+      deletedAt: resolvedDeletedAt,
+      deletedBy: isHardcodedTest ? 'System' : deletedBy,
+      id: patientId ? String(patientId).trim() : '',
+      ic: cleanIc
+    };
+
+    if (normId) {
+      set.add(normId);
+      if (!isHardcodedTest || !map[normId]) {
+        map[normId] = entry;
+      }
+    }
+    if (cleanIc) {
+      set.add(cleanIc);
+      if (!isHardcodedTest || !map[cleanIc]) {
+        map[cleanIc] = entry;
+      }
+    }
     // Note: Do NOT tombstone by phone or arbitrary patient name so deleting a duplicate profile
     // or a family member sharing a phone/name never purges the surviving patient on reload/sync.
-    const cleanName = String(name || '').toLowerCase().trim();
-    if (cleanName && TEST_TOMBSTONE_NAMES.has(cleanName)) set.add(cleanName);
+    if (cleanName && TEST_TOMBSTONE_NAMES.has(cleanName)) {
+      set.add(cleanName);
+      if (!map[cleanName]) {
+        map[cleanName] = entry;
+      }
+    }
     localStorage.setItem(DELETED_PATIENTS_STORAGE_KEY, JSON.stringify(Array.from(set)));
+    localStorage.setItem(DELETED_PATIENT_TOMBSTONES_KEY, JSON.stringify(map));
   } catch (e) {
     console.warn('[PMG Patient] Error saving deleted patient tombstone:', e);
   }
@@ -1031,31 +1224,299 @@ function addDeletedPatientRecord(patientId, ic = null, phone = null, name = null
 
 function removeDeletedPatientRecord(patientId, ic = null, phone = null, name = null) {
   try {
+    const map = getDeletedPatientTombstonesMap();
     const list = getDeletedPatientIds();
     const set = new Set(list.map(x => String(x).toLowerCase().trim()));
-    if (patientId) set.delete(String(patientId).toLowerCase().trim());
+    const normId = patientId ? String(patientId).toLowerCase().trim() : '';
     const cleanIc = String(ic || '').replace(/\D/g, '');
-    if (cleanIc) set.delete(cleanIc);
     const cleanPhone = String(phone || '').replace(/\D/g, '');
-    if (cleanPhone) set.delete(cleanPhone);
-    if (name) set.delete(String(name).toLowerCase().trim());
+    const cleanName = name ? String(name).toLowerCase().trim() : '';
+
+    if (normId) { set.delete(normId); delete map[normId]; }
+    if (cleanIc) { set.delete(cleanIc); delete map[cleanIc]; }
+    if (cleanPhone) { set.delete(cleanPhone); delete map[cleanPhone]; }
+    if (cleanName) { set.delete(cleanName); delete map[cleanName]; }
+
+    // Also remove any map entries whose metadata id/ic matches
+    for (const [k, v] of Object.entries(map)) {
+      if (!v) continue;
+      if (normId && String(v.id || '').toLowerCase().trim() === normId) {
+        delete map[k];
+        set.delete(k);
+      } else if (cleanIc && String(v.ic || '').replace(/\D/g, '') === cleanIc) {
+        delete map[k];
+        set.delete(k);
+      }
+    }
+
     localStorage.setItem(DELETED_PATIENTS_STORAGE_KEY, JSON.stringify(Array.from(set)));
+    localStorage.setItem(DELETED_PATIENT_TOMBSTONES_KEY, JSON.stringify(map));
   } catch (e) {
     console.warn('[PMG Patient] Error removing deleted patient tombstone:', e);
   }
 }
 
-function isPatientDeleted(patientId, ic = null, phone = null, name = null) {
+function isPatientDeleted(patientId, ic = null, phone = null, name = null, recordUpdatedAt = null) {
+  const normId = patientId ? String(patientId).toLowerCase().trim() : '';
+  const cleanIc = String(ic || '').replace(/\D/g, '');
+  const cleanName = String(name || '').toLowerCase().trim();
+
+  // Recovered patient is permanently protected
+  if (_isProtectedRecoveredPatientKey(normId) || _isProtectedRecoveredPatientKey(cleanIc)) {
+    return false;
+  }
+
+  // Hardcoded seed test patients remain permanently deleted
+  if ((normId && HARDCODED_TEST_PATIENT_KEYS.has(normId)) ||
+      (cleanIc && HARDCODED_TEST_PATIENT_KEYS.has(cleanIc)) ||
+      (cleanName && TEST_TOMBSTONE_NAMES.has(cleanName))) {
+    const legacy = getDeletedPatientIds().map(x => String(x).toLowerCase().trim());
+    if (legacy.length > 0 || normId === 'pt-1001' || normId === 'pt-1002' || normId === 'pt-1003') {
+      return true;
+    }
+  }
+
+  const map = getDeletedPatientTombstonesMap();
+  const recTs = _parseTimestampMs(recordUpdatedAt);
+  const candidates = [];
+  if (normId && map[normId]) candidates.push(map[normId]);
+  if (cleanIc && map[cleanIc]) candidates.push(map[cleanIc]);
+  if (cleanName && TEST_TOMBSTONE_NAMES.has(cleanName) && map[cleanName]) candidates.push(map[cleanName]);
+
+  if (candidates.length > 0) {
+    let newestDelTs = 0;
+    for (const c of candidates) {
+      const t = _parseTimestampMs(c && c.deletedAt);
+      if (t > newestDelTs) newestDelTs = t;
+    }
+    // Un-tombstone rule: record explicitly re-created/re-imported after deletion wins
+    if (recTs > 0 && newestDelTs > 0 && recTs > newestDelTs) {
+      return false;
+    }
+    return true;
+  }
+
+  // Fallback check against legacy array if somehow unmapped
   const list = getDeletedPatientIds();
   if (!list.length) return false;
   const set = new Set(list.map(x => String(x).toLowerCase().trim()));
-  if (patientId && set.has(String(patientId).toLowerCase().trim())) return true;
-  const cleanIc = String(ic || '').replace(/\D/g, '');
+  if (normId && set.has(normId)) return true;
   if (cleanIc && set.has(cleanIc)) return true;
-  // Only match by name for hardcoded test patients — never purge real patients by name collision alone
-  const cleanName = String(name || '').toLowerCase().trim();
   if (cleanName && TEST_TOMBSTONE_NAMES.has(cleanName) && set.has(cleanName)) return true;
   return false;
+}
+
+// ─── PROGRESS NOTE & DOCUMENT TOMBSTONE HELPERS ──────────────────────────────
+function getDeletedProgressNotesMap() {
+  try {
+    const raw = localStorage.getItem(DELETED_PROGRESS_NOTES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveDeletedProgressNotesMap(map) {
+  const clean = (map && typeof map === 'object' && !Array.isArray(map)) ? map : {};
+  try { localStorage.setItem(DELETED_PROGRESS_NOTES_KEY, JSON.stringify(clean)); } catch (_) {}
+  return clean;
+}
+
+function addDeletedProgressNote(noteId, deletedAtIso = null) {
+  if (!noteId) return;
+  const map = getDeletedProgressNotesMap();
+  map[String(noteId)] = deletedAtIso || new Date().toISOString();
+  saveDeletedProgressNotesMap(map);
+}
+
+function removeDeletedProgressNote(noteId) {
+  if (!noteId) return;
+  const map = getDeletedProgressNotesMap();
+  if (Object.prototype.hasOwnProperty.call(map, String(noteId))) {
+    delete map[String(noteId)];
+    saveDeletedProgressNotesMap(map);
+  }
+}
+
+function isProgressNoteDeleted(noteId, noteUpdatedAt = null) {
+  if (!noteId) return false;
+  const map = getDeletedProgressNotesMap();
+  const delIso = map[String(noteId)];
+  if (!delIso) return false;
+  const noteTs = _parseTimestampMs(noteUpdatedAt);
+  const delTs = _parseTimestampMs(delIso);
+  if (noteTs > 0 && delTs > 0 && noteTs > delTs) return false;
+  return true;
+}
+
+function getDeletedPatientDocsMap() {
+  try {
+    const raw = localStorage.getItem(DELETED_PATIENT_DOCS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveDeletedPatientDocsMap(map) {
+  const clean = (map && typeof map === 'object' && !Array.isArray(map)) ? map : {};
+  try { localStorage.setItem(DELETED_PATIENT_DOCS_KEY, JSON.stringify(clean)); } catch (_) {}
+  return clean;
+}
+
+function addDeletedPatientDoc(docId, deletedAtIso = null) {
+  if (!docId) return;
+  const map = getDeletedPatientDocsMap();
+  map[String(docId)] = deletedAtIso || new Date().toISOString();
+  saveDeletedPatientDocsMap(map);
+}
+
+function removeDeletedPatientDoc(docId) {
+  if (!docId) return;
+  const map = getDeletedPatientDocsMap();
+  if (Object.prototype.hasOwnProperty.call(map, String(docId))) {
+    delete map[String(docId)];
+    saveDeletedPatientDocsMap(map);
+  }
+}
+
+function isPatientDocDeleted(docId, docCreatedAt = null) {
+  if (!docId) return false;
+  const map = getDeletedPatientDocsMap();
+  const delIso = map[String(docId)];
+  if (!delIso) return false;
+  const docTs = _parseTimestampMs(docCreatedAt);
+  const delTs = _parseTimestampMs(delIso);
+  if (docTs > 0 && delTs > 0 && docTs > delTs) return false;
+  return true;
+}
+
+function getPatientSyncTombstones() {
+  return {
+    patients: getDeletedPatientTombstonesMap(),
+    progressNotes: getDeletedProgressNotesMap(),
+    documents: getDeletedPatientDocsMap()
+  };
+}
+
+function mergePatientSyncTombstones(incomingTombstones, activePatients = []) {
+  const mergedPatients = getDeletedPatientTombstonesMap();
+  const mergedNotes = getDeletedProgressNotesMap();
+  const mergedDocs = getDeletedPatientDocsMap();
+
+  const inc = (incomingTombstones && typeof incomingTombstones === 'object') ? incomingTombstones : {};
+
+  // 1. Merge patient tombstones keeping strictly newest deletedAt
+  if (inc.patients && typeof inc.patients === 'object' && !Array.isArray(inc.patients)) {
+    for (const [rawKey, rawVal] of Object.entries(inc.patients)) {
+      const k = String(rawKey || '').toLowerCase().trim();
+      if (!k || _isProtectedRecoveredPatientKey(k) || !rawVal) continue;
+      const incEntry = typeof rawVal === 'string'
+        ? { deletedAt: rawVal, deletedBy: 'OneDrive', id: k, ic: '' }
+        : {
+            deletedAt: String(rawVal.deletedAt || '2026-01-01T00:00:00.000Z'),
+            deletedBy: String(rawVal.deletedBy || 'OneDrive'),
+            id: String(rawVal.id || ''),
+            ic: String(rawVal.ic || '')
+          };
+      const existing = mergedPatients[k];
+      if (!existing || _parseTimestampMs(incEntry.deletedAt) > _parseTimestampMs(existing.deletedAt)) {
+        mergedPatients[k] = incEntry;
+      }
+    }
+  } else if (Array.isArray(inc.patients)) {
+    for (const rawId of inc.patients) {
+      const k = String(rawId || '').toLowerCase().trim();
+      if (!k || _isProtectedRecoveredPatientKey(k)) continue;
+      if (!mergedPatients[k]) {
+        mergedPatients[k] = { deletedAt: '2026-01-01T00:00:00.000Z', deletedBy: 'OneDrive', id: k, ic: '' };
+      }
+    }
+  }
+
+  // 2. Merge progressNotes tombstones keeping newest deletedAt ISO
+  if (inc.progressNotes && typeof inc.progressNotes === 'object' && !Array.isArray(inc.progressNotes)) {
+    for (const [nid, delIso] of Object.entries(inc.progressNotes)) {
+      if (!nid || !delIso) continue;
+      const existing = mergedNotes[nid];
+      if (!existing || _parseTimestampMs(delIso) > _parseTimestampMs(existing)) {
+        mergedNotes[nid] = String(delIso);
+      }
+    }
+  }
+
+  // 3. Merge documents tombstones keeping newest deletedAt ISO
+  if (inc.documents && typeof inc.documents === 'object' && !Array.isArray(inc.documents)) {
+    for (const [did, delIso] of Object.entries(inc.documents)) {
+      if (!did || !delIso) continue;
+      const existing = mergedDocs[did];
+      if (!existing || _parseTimestampMs(delIso) > _parseTimestampMs(existing)) {
+        mergedDocs[did] = String(delIso);
+      }
+    }
+  }
+
+  // 4. Un-tombstone rule: if any active patient or progress note has updatedAt strictly > deletedAt, remove tombstone
+  if (Array.isArray(activePatients) && activePatients.length > 0) {
+    for (const p of activePatients) {
+      if (!p || p.status === 'DELETED') continue;
+      const normId = p.id ? String(p.id).toLowerCase().trim() : '';
+      const cleanIc = String(p.ic || '').replace(/\D/g, '');
+      const cleanName = String(p.name || '').toLowerCase().trim();
+      const isHardcodedTest = HARDCODED_TEST_PATIENT_KEYS.has(normId) ||
+        HARDCODED_TEST_PATIENT_KEYS.has(cleanIc) ||
+        TEST_TOMBSTONE_NAMES.has(cleanName);
+      if (!isHardcodedTest) {
+        const pTs = _parseTimestampMs(p.updatedAt || p.lastUpdated);
+        if (pTs > 0) {
+          if (normId && mergedPatients[normId] && pTs > _parseTimestampMs(mergedPatients[normId].deletedAt)) {
+            delete mergedPatients[normId];
+          }
+          if (cleanIc && mergedPatients[cleanIc] && pTs > _parseTimestampMs(mergedPatients[cleanIc].deletedAt)) {
+            delete mergedPatients[cleanIc];
+          }
+        }
+      }
+      if (Array.isArray(p.progressNotes)) {
+        for (const n of p.progressNotes) {
+          if (!n || !n.id || !mergedNotes[n.id]) continue;
+          const nTs = _parseTimestampMs(n.updatedAt || n.createdAt);
+          if (nTs > 0 && nTs > _parseTimestampMs(mergedNotes[n.id])) {
+            delete mergedNotes[n.id];
+          }
+        }
+      }
+    }
+  }
+
+  const savedPatients = saveDeletedPatientTombstonesMap(mergedPatients);
+  const savedNotes = saveDeletedProgressNotesMap(mergedNotes);
+  const savedDocs = saveDeletedPatientDocsMap(mergedDocs);
+  return {
+    patients: savedPatients,
+    progressNotes: savedNotes,
+    documents: savedDocs
+  };
+}
+
+if (typeof window !== 'undefined') {
+  window.getPatientSyncTombstones = getPatientSyncTombstones;
+  window.mergePatientSyncTombstones = mergePatientSyncTombstones;
+  window.isPatientDeleted = isPatientDeleted;
+  window.addDeletedPatientRecord = addDeletedPatientRecord;
+  window.removeDeletedPatientRecord = removeDeletedPatientRecord;
+  window.isProgressNoteDeleted = isProgressNoteDeleted;
+  window.addDeletedProgressNote = addDeletedProgressNote;
+  window.removeDeletedProgressNote = removeDeletedProgressNote;
+  window.isPatientDocDeleted = isPatientDocDeleted;
+  window.addDeletedPatientDoc = addDeletedPatientDoc;
+  window.removeDeletedPatientDoc = removeDeletedPatientDoc;
+  window.getDeletedPatientDocsMap = getDeletedPatientDocsMap;
+  window.getDeletedProgressNotesMap = getDeletedProgressNotesMap;
 }
 
 // ─── CORE PATIENT PROFILE DEDUPLICATION & CONSOLIDATION ENGINE ────────────────
@@ -1212,10 +1673,14 @@ function mergeTwoPatientRecords(primary, secondary) {
   (merged.encounters || []).forEach((e, idx) => upsertEnc(e, idx));
   merged.encounters = Array.from(encMap.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 
-  // Progress / Follow-up Notes (union by ID; keep newer edited version if same ID)
+  // Progress / Follow-up Notes (union by ID; keep newer edited version if same ID; respect tombstones)
   const progMap = new Map();
+  const hasAnyProgNotes = Array.isArray(other.progressNotes) || Array.isArray(merged.progressNotes);
   const upsertProg = (n, fallbackIdx) => {
     if (!n) return;
+    if (n.id && typeof isProgressNoteDeleted === 'function' && isProgressNoteDeleted(n.id, n.updatedAt || n.createdAt)) {
+      return;
+    }
     const k = n.id || `${n.date || ''}_${n.recordedBy || ''}_${(n.note || '').slice(0, 24) || fallbackIdx}`;
     if (!progMap.has(k)) {
       progMap.set(k, { ...n });
@@ -1228,7 +1693,7 @@ function mergeTwoPatientRecords(primary, secondary) {
   };
   (other.progressNotes || []).forEach((n, idx) => upsertProg(n, idx));
   (merged.progressNotes || []).forEach((n, idx) => upsertProg(n, idx));
-  if (progMap.size > 0) {
+  if (hasAnyProgNotes) {
     merged.progressNotes = Array.from(progMap.values()).sort((a, b) => {
       const dCmp = (b.date || '').localeCompare(a.date || '');
       if (dCmp !== 0) return dCmp;
@@ -1289,10 +1754,17 @@ function mergeTwoPatientRecords(primary, secondary) {
   });
   merged.medications = Array.from(medMap.values());
 
-  // Documents
+  // Documents (respect synced deletion tombstones)
   const docMap = new Map();
-  (other.documents || []).forEach(d => docMap.set(d.id || d.title || d.name, d));
-  (merged.documents || []).forEach(d => docMap.set(d.id || d.title || d.name, d));
+  const upsertDoc = (d) => {
+    if (!d) return;
+    if (d.id && typeof isPatientDocDeleted === 'function' && isPatientDocDeleted(d.id, d.uploadedAt || d.updatedAt || d.createdAt)) {
+      return;
+    }
+    docMap.set(d.id || d.title || d.name, d);
+  };
+  (other.documents || []).forEach(upsertDoc);
+  (merged.documents || []).forEach(upsertDoc);
   merged.documents = Array.from(docMap.values());
 
   // TCA Reminders (adopt newer TCA & union multi-date reminders)
@@ -1329,6 +1801,13 @@ function consolidatePatientList(patientList) {
     const idx = result.findIndex(existing => areSamePatientRecord(existing, incoming));
     if (idx === -1) {
       const copy = JSON.parse(JSON.stringify(incoming));
+      // Filter tombstoned progress notes & documents even on unmerged single records
+      if (Array.isArray(copy.progressNotes) && typeof isProgressNoteDeleted === 'function') {
+        copy.progressNotes = copy.progressNotes.filter(n => !n || !n.id || !isProgressNoteDeleted(n.id, n.updatedAt || n.createdAt));
+      }
+      if (Array.isArray(copy.documents) && typeof isPatientDocDeleted === 'function') {
+        copy.documents = copy.documents.filter(d => !d || !d.id || !isPatientDocDeleted(d.id, d.uploadedAt || d.updatedAt || d.createdAt));
+      }
       // If a different patient already uses copy.id (e.g. legacy phone-derived ID shared by family members), assign a unique ID
       if (copy.id && result.some(r => r.id === copy.id || (r.aliasIds && r.aliasIds.includes(copy.id)))) {
         let maxNum = 1100;
@@ -1518,23 +1997,21 @@ let _pmgSaveToOneDriveDebounce = null;
 
 function savePatientsData(options = {}) {
   const immediateOneDrive = !!(options && options.immediateOneDrive);
+  const skipOneDrive = !!(options && options.skipOneDrive);
 
   // Guard: If user edits/imports before initial async IDB hydration finishes when localStorage was empty/offloaded,
-  // merge with IndexedDB first so we NEVER overwrite existing IndexedDB records with a partial array.
-  if (!_pmgPatientsIdbHydrated && !_pmgLoadedFromLocalStorage && typeof safeStorageGet === 'function') {
-    _pmgPatientsDirtyBeforeHydration = true;
-    safeStorageGet(PATIENTS_STORAGE_KEY).then(idbPatients => {
-      _pmgPatientsIdbHydrated = true;
-      if (Array.isArray(idbPatients) && idbPatients.length > 0) {
-        const cleanIdb = idbPatients.filter(p => p && !isPatientDeleted(p.id, p.ic, p.phone, p.name));
-        patientsData = consolidatePatientList([...(patientsData || []), ...cleanIdb]);
-      }
-      savePatientsData({ immediateOneDrive });
-      if (typeof renderPatientModule === 'function') renderPatientModule();
-    }).catch(() => {
-      _pmgPatientsIdbHydrated = true;
-      savePatientsData({ immediateOneDrive });
-    });
+  // coordinate through memoized hydrateAndConsolidatePatientsFromIdb() so we NEVER overwrite IndexedDB with a partial array.
+  let isIdbOffloaded = false;
+  try {
+    isIdbOffloaded = typeof localStorage !== 'undefined' && localStorage.getItem('pmg_patients_idb_offloaded_v1') === 'true';
+  } catch (_) {}
+
+  if (!_pmgPatientsIdbHydrated && (!_pmgLoadedFromLocalStorage || isIdbOffloaded) && typeof safeStorageGet === 'function') {
+    if (!skipOneDrive) {
+      _pmgPatientsDirtyBeforeHydration = true;
+      if (immediateOneDrive) _pmgPatientsDirtyImmediate = true;
+    }
+    hydrateAndConsolidatePatientsFromIdb();
     return;
   }
 
@@ -1547,7 +2024,7 @@ function savePatientsData(options = {}) {
       console.warn('[PMG Patient] LocalStorage quota warning:', e);
     }
   }
-  if (window.pmgOneDriveSync && typeof window.pmgOneDriveSync.saveToOneDrive === 'function') {
+  if (!skipOneDrive && window.pmgOneDriveSync && typeof window.pmgOneDriveSync.saveToOneDrive === 'function') {
     if (_pmgSaveToOneDriveDebounce) {
       clearTimeout(_pmgSaveToOneDriveDebounce);
       _pmgSaveToOneDriveDebounce = null;
@@ -8409,25 +8886,39 @@ async function deleteCurrentPatientProfile() {
     window.pausePmgSyncPolling(5000);
   }
 
-  // Record persistent tombstone immediately so it can never be resurrected
+  // Record persistent tombstones immediately (ID, NRIC, aliasIds & attached docs) so nothing can be resurrected
   addDeletedPatientRecord(p.id, p.ic, p.phone, p.name);
+  if (Array.isArray(p.aliasIds)) {
+    p.aliasIds.forEach(aid => { if (aid) addDeletedPatientRecord(aid, null, null, null); });
+  }
+  if (Array.isArray(p.documents)) {
+    p.documents.forEach(d => { if (d && d.id) addDeletedPatientDoc(d.id); });
+  }
+  if (typeof getPatientDocuments === 'function') {
+    try {
+      const idbDocs = await getPatientDocuments(pid);
+      if (Array.isArray(idbDocs)) {
+        for (const d of idbDocs) {
+          if (d && d.id) {
+            addDeletedPatientDoc(d.id);
+            if (typeof deletePatientDocument === 'function') {
+              await deletePatientDocument(d.id).catch(() => {});
+            }
+          }
+        }
+      }
+    } catch (_) {}
+  }
 
-  // Permanently remove from local state and update UI
+  // Permanently remove from local state, update UI, and sync immediately to OneDrive
   patientsData = patientsData.filter(pt => pt.id !== pid);
-  savePatientsData();
+  savePatientsData({ immediateOneDrive: true });
   closePatientProfileModal();
   renderPatientModule();
 
   // Also refresh overdue table if present
   if (typeof renderOverdueRefillsTable === 'function') {
     renderOverdueRefillsTable();
-  }
-
-  // Sync cleaned array to OneDrive immediately
-  if (window.pmgOneDriveSync && typeof window.pmgOneDriveSync.saveToOneDrive === 'function') {
-    window.pmgOneDriveSync.saveToOneDrive(patientsData).catch(err => {
-      console.warn('[PMG OneDrive Sync] Auto-save error after deletion:', err);
-    });
   }
 
   // 2. Cascade delete to Google Sheet if relay URL is configured
@@ -9374,6 +9865,7 @@ function savePatientProgressNote() {
   if (!Array.isArray(p.progressNotes)) p.progressNotes = [];
   const nowIso = new Date().toISOString();
 
+  let savedNoteId = editId || '';
   if (editId) {
     const existing = p.progressNotes.find(n => n.id === editId);
     if (existing) {
@@ -9385,8 +9877,9 @@ function savePatientProgressNote() {
       existing.updatedAt = nowIso;
     }
   } else {
+    savedNoteId = 'PROG-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
     p.progressNotes.unshift({
-      id: 'PROG-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+      id: savedNoteId,
       date: dateVal,
       category: catVal,
       recordedBy: authorVal,
@@ -9396,6 +9889,7 @@ function savePatientProgressNote() {
       updatedAt: nowIso
     });
   }
+  if (savedNoteId) removeDeletedProgressNote(savedNoteId);
 
   p.progressNotes.sort((a, b) => {
     const dCmp = (b.date || '').localeCompare(a.date || '');
@@ -9425,6 +9919,7 @@ function deletePatientProgressNote(patientId, noteId) {
   const p = patientsData.find(pt => pt.id === patientId);
   if (!p || !Array.isArray(p.progressNotes)) return;
   if (typeof confirm === 'function' && !confirm('Delete this clinical progress note?')) return;
+  addDeletedProgressNote(noteId);
   p.progressNotes = p.progressNotes.filter(n => n.id !== noteId);
   p.updatedAt = new Date().toISOString();
   savePatientsData({ immediateOneDrive: true });
@@ -10178,7 +10673,13 @@ async function previewDoc(docId) {
         if (typeof showExpiryToast === 'function') {
           showExpiryToast('🔄 Pulling report from branch OneDrive...');
         }
-        await window.pmgOneDriveSync.syncAllBranchData(false);
+        if (typeof window.pmgOneDriveSync.syncPatientDocumentsFromOneDrive === 'function') {
+          await window.pmgOneDriveSync.syncPatientDocumentsFromOneDrive(false);
+        } else if (typeof window.pmgOneDriveSync.syncAllBranchData === 'function') {
+          await window.pmgOneDriveSync.syncAllBranchData(false);
+        } else if (typeof window.pmgOneDriveSync.manualSync === 'function') {
+          await window.pmgOneDriveSync.manualSync();
+        }
         doc = await getDocumentById(docId);
       } catch (syncErr) {
         console.warn('Could not auto-pull document from OneDrive:', syncErr);
@@ -10299,10 +10800,31 @@ function closeDocPreviewModal() {
 window.closeDocPreviewModal = closeDocPreviewModal;
 
 async function deleteDocConfirm(docId, patientId) {
-  if (!confirm('Are you sure you want to delete this document from local storage?')) return;
+  if (!confirm('Are you sure you want to delete this document from local storage and branch OneDrive?')) return;
+  addDeletedPatientDoc(docId);
   await deletePatientDocument(docId);
   const p = patientsData.find(pt => pt.id === patientId);
-  if (p) renderProfileDocs(p);
+  if (p) {
+    if (Array.isArray(p.documents)) {
+      p.documents = p.documents.filter(d => d && d.id !== docId);
+    }
+    if (Array.isArray(p.encounters)) {
+      p.encounters.forEach(enc => {
+        if (enc && Array.isArray(enc.attachedDocs)) {
+          enc.attachedDocs = enc.attachedDocs.filter(d => (typeof d === 'string' ? d !== docId : d && d.id !== docId));
+        }
+      });
+    }
+    p.updatedAt = new Date().toISOString();
+    savePatientsData({ immediateOneDrive: true });
+    renderProfileDocs(p);
+  }
+  if (window.pmgOneDriveSync && typeof window.pmgOneDriveSync.syncPatientDocumentsFromOneDrive === 'function') {
+    window.pmgOneDriveSync.syncPatientDocumentsFromOneDrive(false).catch(() => {});
+  }
+}
+if (typeof window !== 'undefined') {
+  window.deleteDocConfirm = deleteDocConfirm;
 }
 
 // Tab 5: Appointments History
@@ -17484,6 +18006,77 @@ function downloadChronotherapyImage() {
 
 // ─── MEDICAL EQUIPMENT RENTAL MANAGEMENT & REMINDERS ─────────────────────────
 const RENTALS_STORAGE_KEY = 'pmg_medical_equipment_rentals_KS01';
+const RENTALS_DELETED_KEY = 'pmg_deleted_rentals';
+const RENTALS_DELETED_MAP_KEY = 'pmg_deleted_rentals_map';
+
+function normalizeDeletedRentalsMap(raw) {
+  const map = {};
+  if (Array.isArray(raw)) {
+    raw.forEach(id => {
+      if (id) map[String(id)] = '2026-01-01T00:00:00.000Z';
+    });
+  } else if (raw && typeof raw === 'object') {
+    for (const [id, ts] of Object.entries(raw)) {
+      if (id) map[String(id)] = typeof ts === 'string' && ts ? ts : '2026-01-01T00:00:00.000Z';
+    }
+  }
+  return map;
+}
+
+function getDeletedRentalsMap() {
+  let map = {};
+  try {
+    const rawMap = localStorage.getItem(RENTALS_DELETED_MAP_KEY);
+    if (rawMap) map = normalizeDeletedRentalsMap(JSON.parse(rawMap));
+  } catch (_) {}
+  try {
+    const rawArr = localStorage.getItem(RENTALS_DELETED_KEY);
+    if (rawArr) {
+      const legacy = JSON.parse(rawArr);
+      if (Array.isArray(legacy)) {
+        legacy.forEach(id => {
+          if (id && !map[String(id)]) map[String(id)] = '2026-01-01T00:00:00.000Z';
+        });
+      }
+    }
+  } catch (_) {}
+  return map;
+}
+
+function saveDeletedRentalsMap(map) {
+  const clean = normalizeDeletedRentalsMap(map);
+  const entries = Object.entries(clean)
+    .sort((a, b) => String(b[1] || '').localeCompare(String(a[1] || '')))
+    .slice(0, 200);
+  const capped = {};
+  entries.forEach(([k, v]) => { capped[k] = v; });
+  try {
+    localStorage.setItem(RENTALS_DELETED_MAP_KEY, JSON.stringify(capped));
+    localStorage.setItem(RENTALS_DELETED_KEY, JSON.stringify(Object.keys(capped)));
+  } catch (_) {}
+  return capped;
+}
+
+function addDeletedRentalId(id, deletedAtIso = null) {
+  if (!id) return;
+  const map = getDeletedRentalsMap();
+  map[String(id)] = deletedAtIso || new Date().toISOString();
+  saveDeletedRentalsMap(map);
+}
+
+function removeDeletedRentalId(id) {
+  if (!id) return;
+  const map = getDeletedRentalsMap();
+  if (Object.prototype.hasOwnProperty.call(map, String(id))) {
+    delete map[String(id)];
+    saveDeletedRentalsMap(map);
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.getDeletedRentalsMap = getDeletedRentalsMap;
+  window.saveDeletedRentalsMap = saveDeletedRentalsMap;
+}
 
 function loadRentals() {
   try {
@@ -17529,6 +18122,27 @@ async function pushRentalsToCloud(rentals) {
 
     // Fetch existing schedule or create payload
     let sched = (await fetchScheduleFromSheets(branchCode)) || getPharmacistSchedule(branchCode) || {};
+    const mergedDeleted = getDeletedRentalsMap();
+    const cloudDelMap = normalizeDeletedRentalsMap(sched.deletedRentalIds || sched.deletedIds);
+    for (const [id, ts] of Object.entries(cloudDelMap)) {
+      if (!mergedDeleted[id] || String(ts) > String(mergedDeleted[id])) {
+        mergedDeleted[id] = ts;
+      }
+    }
+    rentals = rentals.filter(r => {
+      if (!r || !r.id) return false;
+      const delIso = mergedDeleted[r.id];
+      if (!delIso) return true;
+      const rTs = _parseTimestampMs(r.updatedAt || r.createdAt);
+      const dTs = _parseTimestampMs(delIso);
+      if (rTs > 0 && dTs > 0 && rTs > dTs) {
+        delete mergedDeleted[r.id];
+        return true;
+      }
+      return false;
+    });
+    saveDeletedRentalsMap(mergedDeleted);
+    sched.deletedRentalIds = mergedDeleted;
     sched.rentals = rentals;
     sched.rentalsLastUpdated = new Date().toISOString();
     compactPharmacistScheduleForSheets(sched);
@@ -17565,50 +18179,78 @@ async function syncRentalsFromCloud() {
     const res = await fetch(`${PMG_SCHEDULE_API_URL}?branch=${encodeURIComponent(branchCode)}`);
     if (!res.ok) return false;
     const data = await res.json();
-    if (!data || !data.success || !data.schedule || !Array.isArray(data.schedule.rentals)) {
+    if (!data || !data.success || !data.schedule || (!Array.isArray(data.schedule.rentals) && !data.schedule.deletedRentalIds)) {
       return false;
     }
 
-    const cloudRentals = data.schedule.rentals;
-    let deletedIds = [];
-    try {
-      deletedIds = JSON.parse(localStorage.getItem('pmg_deleted_rentals') || '[]');
-    } catch (_) {}
-    const deletedSet = new Set(deletedIds);
+    const cloudRentals = Array.isArray(data.schedule.rentals) ? data.schedule.rentals : [];
+    const localDeletedMap = getDeletedRentalsMap();
+    const cloudDeletedMap = normalizeDeletedRentalsMap(data.schedule.deletedRentalIds || data.schedule.deletedIds);
+    const mergedDeleted = { ...localDeletedMap };
+    for (const [id, ts] of Object.entries(cloudDeletedMap)) {
+      if (!mergedDeleted[id] || String(ts) > String(mergedDeleted[id])) {
+        mergedDeleted[id] = ts;
+      }
+    }
+
+    const isRentalTombstoned = (r) => {
+      if (!r || !r.id) return true;
+      const delIso = mergedDeleted[r.id];
+      if (!delIso) return false;
+      const rTs = _parseTimestampMs(r.updatedAt || r.createdAt);
+      const dTs = _parseTimestampMs(delIso);
+      if (rTs > 0 && dTs > 0 && rTs > dTs) {
+        delete mergedDeleted[r.id];
+        return false;
+      }
+      return true;
+    };
 
     const localRentals = loadRentals();
     const map = new Map();
 
     cloudRentals.forEach(r => {
-      if (r && r.id && !deletedSet.has(r.id)) {
+      if (r && r.id && !isRentalTombstoned(r)) {
         map.set(r.id, r);
       }
     });
 
-    let localChanged = false;
+    let cloudNeedsPush = false;
     localRentals.forEach(r => {
-      if (!r || !r.id || deletedSet.has(r.id)) return;
+      if (!r || !r.id || isRentalTombstoned(r)) return;
       if (!map.has(r.id)) {
         map.set(r.id, r);
+        cloudNeedsPush = true;
       } else {
         const cRec = map.get(r.id);
         const lTime = r.updatedAt || r.createdAt || '';
         const cTime = cRec.updatedAt || cRec.createdAt || '';
         if (lTime > cTime) {
           map.set(r.id, { ...cRec, ...r });
-        } else if (cTime > lTime) {
-          localChanged = true;
+          cloudNeedsPush = true;
         }
       }
     });
 
+    const savedDeleted = saveDeletedRentalsMap(mergedDeleted);
+    if (Object.keys(savedDeleted).some(id => !cloudDeletedMap[id]) ||
+        cloudRentals.some(r => r && r.id && savedDeleted[r.id])) {
+      cloudNeedsPush = true;
+    }
+
     const merged = Array.from(map.values());
-    if (merged.length !== localRentals.length || localChanged) {
+    if (JSON.stringify(merged) !== JSON.stringify(localRentals)) {
       localStorage.setItem(RENTALS_STORAGE_KEY, JSON.stringify(merged));
+      if (RENTALS_STORAGE_KEY !== 'pmg_medical_equipment_rentals_KS01') {
+        localStorage.setItem('pmg_medical_equipment_rentals_KS01', JSON.stringify(merged));
+      }
       if (typeof renderEquipmentRentals === 'function') {
         renderEquipmentRentals();
       }
       console.log(`[PMG Cloud Relay] ✅ Merged ${merged.length} rentals from Google Sheets into local storage`);
+    }
+    if (cloudNeedsPush) {
+      pushRentalsToCloud(merged).catch(() => {});
     }
     return merged;
   } catch (err) {
@@ -17911,6 +18553,7 @@ function handleSaveRentalForm(e) {
   const rentals = loadRentals();
   const nowIso = new Date().toISOString();
 
+  let savedRentalId = id || '';
   if (id) {
     const idx = rentals.findIndex(x => x.id === id);
     if (idx >= 0) {
@@ -17929,8 +18572,9 @@ function handleSaveRentalForm(e) {
       };
     }
   } else {
+    savedRentalId = 'rent_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5);
     rentals.unshift({
-      id: 'rent_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
+      id: savedRentalId,
       patientName: name,
       patientPhone: phone,
       itemDescription: item,
@@ -17945,6 +18589,7 @@ function handleSaveRentalForm(e) {
       updatedAt: nowIso
     });
   }
+  if (savedRentalId) removeDeletedRentalId(savedRentalId);
 
   saveRentals(rentals);
   closeRentalModal();
@@ -17978,15 +18623,8 @@ function deleteRental(id) {
   const conf = confirm('Are you sure you want to delete this rental record?');
   if (!conf) return;
 
-  // Add to deleted tombstones so cross-computer sync doesn't resurrect it
-  let deletedIds = [];
-  try {
-    deletedIds = JSON.parse(localStorage.getItem('pmg_deleted_rentals') || '[]');
-  } catch (_) {}
-  if (!deletedIds.includes(id)) {
-    deletedIds.push(id);
-    localStorage.setItem('pmg_deleted_rentals', JSON.stringify(deletedIds));
-  }
+  // Add to synced deleted tombstones so cross-computer OneDrive & Cloud sync never resurrects it
+  addDeletedRentalId(id);
 
   let rentals = loadRentals();
   rentals = rentals.filter(x => x.id !== id);

@@ -597,7 +597,7 @@ function applyUserEdits(items) {
       const editIsCustom = !isDefaultOrEmptyActionPlan(editPlan);
       const curIsCustom = !isDefaultOrEmptyActionPlan(curPlan);
       // Apply user's action plan whenever it is newer, or when current item has no custom plan
-      if (editPlanTs >= itemPlanTs || !curIsCustom || (editIsCustom && !itemPlanTs)) {
+      if (editPlanTs > itemPlanTs || (editPlanTs === itemPlanTs && editPlan !== curPlan && editIsCustom) || (!itemPlanTs && !curPlan)) {
         it.actionPlan = editPlan;
         if (e.actionPlanUpdatedAt || e.lastUpdated) {
           it.actionPlanUpdatedAt = e.actionPlanUpdatedAt || e.lastUpdated;
@@ -1375,10 +1375,8 @@ function healAndConsolidateExpiryItems(items) {
     }
     removeClearedExpiryKey('17');
     removeClearedExpiryKey('ROW_17');
-    removeClearedExpiryKey('151766');
     removeClearedExpiryKey('ROW_3526');
     removeClearedExpiryKey('ROW_4086');
-    removeClearedExpiryKey('KOTA SENTOSA|151766|26001|15/04/2028');
 
     const resultMap = new Map();
 
@@ -1663,10 +1661,8 @@ function initDefaultClearedTombstones() {
     removeClearedExpiryKey('ROW_NULL');
     removeClearedExpiryKey('17');
     removeClearedExpiryKey('ROW_17');
-    removeClearedExpiryKey('151766');
     removeClearedExpiryKey('ROW_3526');
     removeClearedExpiryKey('ROW_4086');
-    removeClearedExpiryKey('KOTA SENTOSA|151766|26001|15/04/2028');
   } finally {
     endClearedKeysBatch();
     _suppressExpiryCloudVaultPush = prevSuppress;
@@ -1726,11 +1722,7 @@ function initExpiryModule() {
         if (Array.isArray(idbItems) && idbItems.length > 0) {
           expiryItems = ensureUniqueExpiryRowIds(idbItems);
           expiryItems.forEach(it => {
-            if (it && String(it.itemCode).trim() === '151766' && (Number(it.quantity) === 0 || it.status === 'DONE' || it.status === 'Cleared')) {
-              it.quantity = 5;
-              it.status = 'Active';
-              delete it.clearedAt;
-            }
+            // v105: Removed hardcoded 151766 resurrection hack
           });
           applyUserEdits(expiryItems);
           invalidateExpiryCaches();
@@ -1748,11 +1740,7 @@ function initExpiryModule() {
       if (Array.isArray(idbItems) && idbItems.length > 0) {
         expiryItems = ensureUniqueExpiryRowIds(idbItems);
         expiryItems.forEach(it => {
-          if (it && String(it.itemCode).trim() === '151766' && (Number(it.quantity) === 0 || it.status === 'DONE' || it.status === 'Cleared')) {
-            it.quantity = 5;
-            it.status = 'Active';
-            delete it.clearedAt;
-          }
+          // v105: Removed hardcoded 151766 resurrection hack
         });
         applyUserEdits(expiryItems);
         invalidateExpiryCaches();
@@ -1812,11 +1800,7 @@ function loadLocalExpiryData() {
     // Self-healing: Reactivate 151766 from incoming stock if stale localStorage had it marked 0 or DONE
     if (Array.isArray(expiryItems)) {
       expiryItems.forEach(it => {
-        if (it && String(it.itemCode).trim() === '151766' && (Number(it.quantity) === 0 || it.status === 'DONE' || it.status === 'Cleared')) {
-          it.quantity = 5;
-          it.status = 'Active';
-          delete it.clearedAt;
-        }
+        // v105: Removed hardcoded 151766 resurrection hack
       });
     }
     applyUserEdits(expiryItems);
@@ -3806,7 +3790,35 @@ async function pushExpiryUpdateToSheets(rowId, quantity, status, expiryDate = nu
         extraFields && (extraFields.actionPlan !== undefined || extraFields.offeredPrice !== undefined || extraFields.clearancePrice !== undefined)
       ) && !isDoneOrCleared;
 
-      if (isAlreadyPushedQuickEntry || isActionOrPriceOnlyEdit) {
+      if (isActionOrPriceOnlyEdit) {
+        // v105: Always send Action Plan directly to Sharded Active_Expiry + Edits_Delta by ItemKey (even for non-numeric rowId!)
+        try {
+          await fetch(PMG_EXPIRY_API_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'update_action_plan',
+              clientVersion: 105,
+              itemKey: typeof getExpiryItemKey === 'function' ? getExpiryItemKey(item) : '',
+              rowId: item?.rowId || rowId,
+              branch: item?.branch || extraFields.branch || 'Kota Sentosa',
+              itemCode: item?.itemCode || extraFields.itemCode || '',
+              itemDescription: item?.itemDescription || extraFields.itemDescription || '',
+              batchNumber: item?.batchNumber || extraFields.batchNumber || '',
+              expiryDate: expiryDate || item?.expiryDate || '',
+              actionPlan: extraFields.actionPlan !== undefined ? extraFields.actionPlan : getItemActionPlan(item),
+              actionPlanUpdatedAt: item?.actionPlanUpdatedAt || nowIso,
+              offeredPrice: extraFields.offeredPrice !== undefined ? extraFields.offeredPrice : item?.offeredPrice,
+              lastUpdated: nowIso,
+              updatedBy: session?.displayName || 'Pharmacist'
+            }),
+            redirect: 'follow'
+          });
+        } catch (_) {}
+        await schedulePushExpiryEditsVaultToCloud(true);
+        return true;
+      }
+      if (isAlreadyPushedQuickEntry) {
         await schedulePushExpiryEditsVaultToCloud(true);
         return true;
       }
@@ -3832,8 +3844,11 @@ async function pushExpiryUpdateToSheets(rowId, quantity, status, expiryDate = nu
     }
 
     const payload = {
-      action: primaryAction,
+      action: (extraFields && extraFields.actionPlan !== undefined && quantity === null && !isDoneOrCleared && expiryDate === null) ? 'update_action_plan' : primaryAction,
       subAction: primaryAction,
+      clientVersion: 105,
+      itemKey: item && typeof getExpiryItemKey === 'function' ? getExpiryItemKey(item) : '',
+      actionPlanUpdatedAt: item?.actionPlanUpdatedAt || nowIso,
       rowId: numRowId,
       branch: item?.branch || extraFields.branch || 'Kota Sentosa',
       itemCode: item?.itemCode || extraFields.itemCode || '',
@@ -10638,3 +10653,93 @@ window.pmgExpiry = {
 };
 
 
+
+// ── v105: Sharded DB Safe Archiving (Write -> Verify -> Remove) & On-Demand Archive Loader ──
+async function archiveClearedExpiryToCloud() {
+  if (typeof confirm === 'function' && !confirm('Move cleared / DONE SKUs from Active_Expiry into the 2026 Archive spreadsheet?\n\nStrict Write → Verify → Remove safety ensures zero data loss.')) return;
+  try {
+    let totalArchived = 0;
+    for (let round = 0; round < 15; round++) {
+      const res = await fetch(PMG_EXPIRY_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'archiveClearedExpiry', clientVersion: 105, branch: 'all', maxRows: 200, updatedBy: (typeof getSession === 'function' ? getSession()?.displayName : '') || 'Manager' }),
+        redirect: 'follow'
+      });
+      const json = res && res.ok ? await res.json().catch(() => null) : null;
+      if (!json || !json.success) {
+        if (typeof showExpiryToast === 'function') showExpiryToast(`⚠️ Archive stopped: ${json?.error || 'network error'}`);
+        break;
+      }
+      totalArchived += Number(json.archivedCount) || 0;
+      if (Array.isArray(json.archivedKeys) && json.archivedKeys.length) {
+        const up = new Set(json.archivedKeys.map(k => String(k || '').toUpperCase()));
+        expiryItems = expiryItems.filter(it => it && !up.has(getExpiryItemKey(it).toUpperCase()));
+        if (typeof saveLocalExpiryData === 'function') saveLocalExpiryData();
+      }
+      if (!json.remainingEligible || json.remainingEligible <= 0) break;
+    }
+    if (typeof showExpiryToast === 'function') showExpiryToast(`✅ Safely archived ${totalArchived} cleared SKU(s) to Archive_2026!`);
+    if (typeof renderExpiryUI === 'function') renderExpiryUI();
+    return { success: true, totalArchived };
+  } catch (err) {
+    if (typeof showExpiryToast === 'function') showExpiryToast(`⚠️ Archive failed: ${err?.message || err}`);
+    return { success: false, error: err?.message || String(err) };
+  }
+}
+window.archiveClearedExpiryToCloud = archiveClearedExpiryToCloud;
+
+async function loadExpiryArchiveFromCloud(year) {
+  const y = String(year || new Date().getFullYear());
+  try {
+    const res = await fetch(`${PMG_EXPIRY_API_URL}?action=getExpiryArchive&branch=all&year=${encodeURIComponent(y)}&offset=0&limit=300&_t=${Date.now()}`);
+    const json = res && res.ok ? await res.json().catch(() => null) : null;
+    if (!json || !json.success) {
+      if (typeof showExpiryToast === 'function') showExpiryToast('⚠️ Could not load archive.');
+      return null;
+    }
+    const items = Array.isArray(json.items) ? json.items : [];
+    const lines = items.slice(0, 25).map(it => `• ${it.itemCode} | ${it.itemDescription} | ${it.expiryDate} | ${it.status}${it.actionPlan ? ' | ' + it.actionPlan : ''}`).join('\n');
+    if (typeof alert === 'function') {
+      alert(`Stock Expiry Archive (${y}): ${json.total || items.length} record(s)\n\n${lines || 'No archived records found.'}`);
+    }
+    return json;
+  } catch (_) {
+    return null;
+  }
+}
+window.loadExpiryArchiveFromCloud = loadExpiryArchiveFromCloud;
+
+async function syncExpiryEditsDeltaFromCloud() {
+  try {
+    const res = await fetch(`${PMG_EXPIRY_API_URL}?action=getExpiryEditsDelta&branch=all&_t=${Date.now()}`);
+    const json = res && res.ok ? await res.json().catch(() => null) : null;
+    if (!json || !json.success || !json.edits) return null;
+    const localEdits = typeof getUserEdits === 'function' ? getUserEdits() : {};
+    let changed = false;
+    Object.keys(json.edits).forEach(k => {
+      const cld = json.edits[k];
+      const loc = localEdits[k];
+      if (!cld) return;
+      const cldPlanTs = cld.actionPlanUpdatedAt ? new Date(cld.actionPlanUpdatedAt).getTime() : 0;
+      const locPlanTs = loc && loc.actionPlanUpdatedAt ? new Date(loc.actionPlanUpdatedAt).getTime() : 0;
+      if (!loc || cldPlanTs > locPlanTs) {
+        localEdits[k] = Object.assign({}, loc || {}, cld);
+        changed = true;
+      }
+    });
+    if (Array.isArray(json.archivedKeys) && json.archivedKeys.length) {
+      const up = new Set(json.archivedKeys.map(k => String(k || '').toUpperCase()));
+      expiryItems = expiryItems.filter(it => it && !up.has(getExpiryItemKey(it).toUpperCase()));
+      changed = true;
+    }
+    if (changed) {
+      if (typeof saveUserEdits === 'function') saveUserEdits(localEdits);
+      if (typeof applyUserEditsToExpiryItems === 'function') applyUserEditsToExpiryItems(expiryItems);
+      if (typeof saveLocalExpiryData === 'function') saveLocalExpiryData();
+      if (typeof renderExpiryUI === 'function' && !document.getElementById('content-expiry')?.classList.contains('hidden')) renderExpiryUI();
+    }
+    return json;
+  } catch (_) { return null; }
+}
+window.syncExpiryEditsDeltaFromCloud = syncExpiryEditsDeltaFromCloud;

@@ -7,6 +7,102 @@
   const STORE_NAME = 'handles';
   const HANDLE_KEY = 'pmg_onedrive_root_handle';
   const PATIENTS_STORAGE_KEY = (typeof window !== 'undefined' && window.PATIENTS_STORAGE_KEY) || 'pmg_patients_data_v1';
+  const DEVICE_ID_STORAGE_KEY = 'pmg_sync_device_id';
+  const ANCHOR_ID_STORAGE_KEY = 'pmg_onedrive_anchor_id';
+  const DIRTY_COUNT_STORAGE_KEY = 'pmg_onedrive_dirty_patients_count';
+  const DIRTY_AT_STORAGE_KEY = 'pmg_onedrive_last_dirty_at';
+  const TOMBSTONES_V2_STORAGE_KEY = 'pmg_patient_tombstones_v2';
+  const LEGACY_DELETED_PATIENTS_KEY = 'pmg_deleted_patient_ids';
+  const DELETED_PATIENT_DOCS_KEY = 'pmg_deleted_patient_docs';
+  const FOLDER_MANIFEST_FILE = 'pmg_folder_manifest.json';
+  const SYNC_DEVICES_DIR_NAME = 'sync_devices';
+  const RENTALS_DELETED_KEY = 'pmg_deleted_rentals';
+  const RENTALS_DELETED_MAP_KEY = 'pmg_deleted_rentals_map';
+  const POST_RESTORE_RECONCILE_KEY = 'pmg_post_vault_restore_reconcile';
+
+  function canonicalizeForHash(value) {
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(canonicalizeForHash);
+    const sorted = {};
+    const keys = Object.keys(value).sort();
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (value[k] !== undefined) sorted[k] = canonicalizeForHash(value[k]);
+    }
+    return sorted;
+  }
+
+  function fnv1aHash64(str) {
+    const s = String(str || '');
+    let h1 = 0x811c9dc5;
+    let h2 = 0x811c9dc5 ^ 0x9e3779b9;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= (c + i) & 0xff;
+      h2 = Math.imul(h2, 0x01000193);
+    }
+    return `fnv1a_${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}_${s.length}`;
+  }
+
+  function computePatientDatasetHash(patientsArr, tombstonesObj) {
+    const sortedPatients = (Array.isArray(patientsArr) ? patientsArr : [])
+      .filter(Boolean)
+      .slice()
+      .sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+    const canonical = canonicalizeForHash({
+      patients: sortedPatients,
+      tombstones: tombstonesObj || { patients: {}, progressNotes: {}, documents: {} }
+    });
+    return fnv1aHash64(JSON.stringify(canonical));
+  }
+
+  function normalizeTombstonesObject(raw) {
+    const out = { patients: {}, progressNotes: {}, documents: {} };
+    if (!raw || typeof raw !== 'object') return out;
+    ['patients', 'progressNotes', 'documents'].forEach((bucket) => {
+      if (raw[bucket] && typeof raw[bucket] === 'object' && !Array.isArray(raw[bucket])) {
+        Object.keys(raw[bucket]).forEach((k) => {
+          const val = raw[bucket][k];
+          if (k && val) out[bucket][k] = String(val);
+        });
+      }
+    });
+    return out;
+  }
+
+  function mergeTombstoneBuckets(bucketA, bucketB) {
+    const out = {};
+    const mergeOne = (src) => {
+      if (!src || typeof src !== 'object') return;
+      Object.keys(src).forEach((k) => {
+        const tsStr = String(src[k] || '');
+        if (!k || !tsStr) return;
+        const prev = out[k];
+        if (!prev) {
+          out[k] = tsStr;
+        } else {
+          const prevMs = new Date(prev).getTime() || 0;
+          const nextMs = new Date(tsStr).getTime() || 0;
+          if (nextMs > prevMs) out[k] = tsStr;
+        }
+      });
+    };
+    mergeOne(bucketA);
+    mergeOne(bucketB);
+    return out;
+  }
+
+  function mergeTombstonesObjects(a, b) {
+    const na = normalizeTombstonesObject(a);
+    const nb = normalizeTombstonesObject(b);
+    return {
+      patients: mergeTombstoneBuckets(na.patients, nb.patients),
+      progressNotes: mergeTombstoneBuckets(na.progressNotes, nb.progressNotes),
+      documents: mergeTombstoneBuckets(na.documents, nb.documents)
+    };
+  }
 
   // ── UNIVERSAL BACKGROUND POLLING PAUSE GUARD ──
   window._pmgSyncPausedUntil = 0;
@@ -44,14 +140,468 @@
   class OneDriveSyncEngine {
     constructor() {
       this.rootHandle = null;
-      this.mode = 'DISCONNECTED'; // 'PARENT' (Kota Sentosa), 'BRANCH' (single outlet), 'DISCONNECTED'
+      this.mode = 'DISCONNECTED'; // 'PARENT' | 'BRANCH' | 'PENDING_PERMISSION' | 'DISCONNECTED'
+      this.permissionState = 'DISCONNECTED'; // 'DISCONNECTED' | 'READWRITE' | 'READONLY' | 'PROMPT_NEEDED' | 'ANCHOR_MISMATCH' | 'ERROR'
       this.activeBranchFolder = null;
       this.branchSubHandles = {};
-      this.lastKnownModified = 0;
+      this.lastKnownModified = 0; // Diagnostic only — never used to skip reads
+      this.lastSeenFileFingerprints = new Map();
+      this.lastMergedFingerprint = null;
+      this.lastMasterRevision = 0;
+      this.deviceId = null;
+      this.folderAnchorId = null;
+      this.lastManifest = null;
+      this.dirtyPatientEdits = 0;
+      this.lastDirtyAt = null;
+      this._lastDirtyToastAt = 0;
+      this._beforeUnloadInstalled = false;
+      this._unrecognizedFolderName = false;
       this.isSyncing = false;
       this.watcherInterval = null;
       this.autoSyncSeconds = 90;
       this.initDone = false;
+
+      this._loadPersistedSyncMeta();
+      this._installBeforeUnloadGuard();
+    }
+
+    _getOrCreateDeviceId() {
+      try {
+        const existing = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+        if (existing && /^[A-Za-z0-9_-]{4,48}$/.test(existing.trim())) {
+          return existing.trim();
+        }
+      } catch (_) {}
+      let rawTag = 'PC';
+      try {
+        rawTag = typeof getDeviceBackupTag === 'function' ? getDeviceBackupTag() : (localStorage.getItem('pmg_device_backup_tag') || 'PC');
+      } catch (_) {}
+      const cleanTag = String(rawTag || 'PC').replace(/[^A-Za-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'PC';
+      let randHex = '';
+      try {
+        if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+          const buf = new Uint8Array(4);
+          crypto.getRandomValues(buf);
+          randHex = Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 6);
+        }
+      } catch (_) {}
+      if (!randHex) randHex = Math.random().toString(16).slice(2, 8).padEnd(6, '0');
+      const generated = `${cleanTag}_${randHex}`.slice(0, 40);
+      try { localStorage.setItem(DEVICE_ID_STORAGE_KEY, generated); } catch (_) {}
+      return generated;
+    }
+
+    _loadPersistedSyncMeta() {
+      try {
+        this.dirtyPatientEdits = Math.max(0, parseInt(localStorage.getItem(DIRTY_COUNT_STORAGE_KEY) || '0', 10) || 0);
+        this.lastDirtyAt = localStorage.getItem(DIRTY_AT_STORAGE_KEY) || null;
+        this.folderAnchorId = localStorage.getItem(ANCHOR_ID_STORAGE_KEY) || null;
+      } catch (_) {
+        this.dirtyPatientEdits = 0;
+        this.lastDirtyAt = null;
+        this.folderAnchorId = null;
+      }
+      this.deviceId = this._getOrCreateDeviceId();
+    }
+
+    _installBeforeUnloadGuard() {
+      if (typeof window === 'undefined' || this._beforeUnloadInstalled || typeof window.addEventListener !== 'function') return;
+      this._beforeUnloadInstalled = true;
+      window.addEventListener('beforeunload', (event) => {
+        if (this.dirtyPatientEdits > 0) {
+          event.preventDefault();
+          event.returnValue = '';
+        }
+      });
+    }
+
+    _markPatientDirty(reason = 'write_unavailable') {
+      this.dirtyPatientEdits = (Number(this.dirtyPatientEdits) || 0) + 1;
+      this.lastDirtyAt = new Date().toISOString();
+      try {
+        localStorage.setItem(DIRTY_COUNT_STORAGE_KEY, String(this.dirtyPatientEdits));
+        localStorage.setItem(DIRTY_AT_STORAGE_KEY, this.lastDirtyAt);
+      } catch (_) {}
+      this._refreshStatusBadgeFromState();
+      if (this.rootHandle || this.dirtyPatientEdits > 0) {
+        this._showOneDriveResumeBanner();
+      }
+      const now = Date.now();
+      if (now - (this._lastDirtyToastAt || 0) > 60000) {
+        this._lastDirtyToastAt = now;
+        try {
+          if (typeof showPmgToast === 'function') {
+            showPmgToast(`⚠️ Patient edit saved locally (${this.dirtyPatientEdits} unsynced to OneDrive: ${reason}). Click "Resume Write Access" to sync across PCs.`, 'warning');
+          }
+        } catch (_) {}
+      }
+    }
+
+    _clearPatientDirty() {
+      this.dirtyPatientEdits = 0;
+      this.lastDirtyAt = null;
+      try {
+        localStorage.setItem(DIRTY_COUNT_STORAGE_KEY, '0');
+        localStorage.removeItem(DIRTY_AT_STORAGE_KEY);
+      } catch (_) {}
+    }
+
+    _refreshStatusBadgeFromState() {
+      const dirtySuffix = this.dirtyPatientEdits > 0 ? ` (${this.dirtyPatientEdits} unsynced)` : '';
+      const branchLabel = this.activeBranchFolder || this._resolveCurrentBranchName() || 'KOTA SENTOSA';
+      if (this.permissionState === 'READWRITE') {
+        const timeStr = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+        this._updateBadge('CONNECTED', `OneDrive: Synced ${timeStr} (${branchLabel})${dirtySuffix}`);
+      } else if (this.permissionState === 'READONLY') {
+        this._updateBadge('READONLY', `OneDrive: Read-Only${dirtySuffix}`);
+      } else if (this.permissionState === 'PROMPT_NEEDED') {
+        this._updateBadge('PROMPT_NEEDED', `OneDrive: Click to Reconnect${dirtySuffix}`);
+      } else if (this.permissionState === 'ANCHOR_MISMATCH') {
+        this._updateBadge('ANCHOR_MISMATCH', `OneDrive: Wrong Folder!${dirtySuffix}`);
+      } else if (this.permissionState === 'ERROR') {
+        this._updateBadge('ERROR', `OneDrive: Sync Error${dirtySuffix}`);
+      } else {
+        this._updateBadge('DISCONNECTED', `OneDrive: Connect Folder${dirtySuffix}`);
+      }
+    }
+
+    _loadLocalTombstones() {
+      let merged = { patients: {}, progressNotes: {}, documents: {} };
+      try {
+        const rawV2 = localStorage.getItem(TOMBSTONES_V2_STORAGE_KEY);
+        if (rawV2) merged = normalizeTombstonesObject(JSON.parse(rawV2));
+      } catch (_) {}
+      try {
+        const rawDel = localStorage.getItem(LEGACY_DELETED_PATIENTS_KEY);
+        if (rawDel) {
+          const arr = JSON.parse(rawDel);
+          if (Array.isArray(arr)) {
+            arr.forEach((k) => {
+              const sk = String(k || '').trim().toLowerCase();
+              if (sk && !sk.includes('135720') && !sk.includes('lai ling fah') && !merged.patients[sk]) {
+                merged.patients[sk] = '2026-01-01T00:00:00.000Z';
+              }
+            });
+          }
+        }
+      } catch (_) {}
+      try {
+        const rawDocs = localStorage.getItem(DELETED_PATIENT_DOCS_KEY);
+        if (rawDocs) {
+          const parsed = JSON.parse(rawDocs);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            merged.documents = mergeTombstoneBuckets(merged.documents, parsed);
+          }
+        }
+      } catch (_) {}
+      return merged;
+    }
+
+    _saveLocalTombstones(tombstonesObj) {
+      const clean = normalizeTombstonesObject(tombstonesObj);
+      try { localStorage.setItem(TOMBSTONES_V2_STORAGE_KEY, JSON.stringify(clean)); } catch (_) {}
+      try { localStorage.setItem(DELETED_PATIENT_DOCS_KEY, JSON.stringify(clean.documents)); } catch (_) {}
+      try {
+        let legacyArr = [];
+        try {
+          const parsed = JSON.parse(localStorage.getItem(LEGACY_DELETED_PATIENTS_KEY) || '[]');
+          if (Array.isArray(parsed)) legacyArr = parsed;
+        } catch (_) {}
+        const legacySet = new Set(legacyArr.map((x) => String(x || '').trim().toLowerCase()));
+        Object.keys(clean.patients).forEach((k) => {
+          const sk = String(k || '').trim().toLowerCase();
+          if (sk && !sk.includes('135720') && !sk.includes('lai ling fah')) legacySet.add(sk);
+        });
+        localStorage.setItem(LEGACY_DELETED_PATIENTS_KEY, JSON.stringify(Array.from(legacySet)));
+      } catch (_) {}
+      return clean;
+    }
+
+    async _awaitPatientIdbHydration() {
+      try {
+        if (typeof window !== 'undefined' && typeof window.hydrateAndConsolidatePatientsFromIdb === 'function') {
+          await window.hydrateAndConsolidatePatientsFromIdb();
+        }
+      } catch (err) {
+        console.warn('[PMG OneDrive Sync] IDB hydration notice:', err?.message || err);
+      }
+    }
+
+    async _verifyOrInitFolderManifest(dirHandle, options = {}) {
+      const interactive = Boolean(options.interactive);
+      const hasWrite = Boolean(options.hasWrite);
+      const isConnectFlow = Boolean(options.isConnectFlow);
+      const patientCount = options.patientCount !== undefined && options.patientCount !== null
+        ? Number(options.patientCount)
+        : (typeof patientsData !== 'undefined' && Array.isArray(patientsData) ? patientsData.length : 0);
+
+      if (!dirHandle || typeof dirHandle.getFileHandle !== 'function') {
+        return { ok: true, mismatch: false, manifest: null };
+      }
+
+      const nowIso = new Date().toISOString();
+      let devTag = 'PC';
+      try {
+        devTag = typeof getDeviceBackupTag === 'function' ? getDeviceBackupTag() : (localStorage.getItem('pmg_device_backup_tag') || 'PC');
+      } catch (_) {}
+
+      let manifest = null;
+      try {
+        const fh = await dirHandle.getFileHandle(FOLDER_MANIFEST_FILE, { create: false });
+        const f = await fh.getFile();
+        const txt = await f.text();
+        if (txt && txt.trim()) manifest = JSON.parse(txt);
+      } catch (_) {
+        manifest = null;
+      }
+
+      if (manifest && typeof manifest === 'object') {
+        const savedAnchor = this.folderAnchorId || (() => {
+          try { return localStorage.getItem(ANCHOR_ID_STORAGE_KEY) || ''; } catch (_) { return ''; }
+        })();
+
+        if (savedAnchor && manifest.folderAnchorId && savedAnchor !== manifest.folderAnchorId) {
+          if (interactive && isConnectFlow && typeof confirm === 'function') {
+            const proceed = confirm(
+              `⚠️ Different Shared Folder Detected!\n\n` +
+              `This folder ID (${manifest.folderAnchorId}) does not match your previously synced folder (${savedAnchor}).\n\n` +
+              `Press OK to switch to this folder, or Cancel to keep your previous folder anchor.`
+            );
+            if (!proceed) {
+              return { ok: false, mismatch: true, aborted: true, manifest };
+            }
+            this.folderAnchorId = manifest.folderAnchorId;
+            try { localStorage.setItem(ANCHOR_ID_STORAGE_KEY, manifest.folderAnchorId); } catch (_) {}
+          } else {
+            this.lastManifest = manifest;
+            this.permissionState = 'ANCHOR_MISMATCH';
+            return { ok: false, mismatch: true, manifest };
+          }
+        } else if (!savedAnchor && manifest.folderAnchorId) {
+          this.folderAnchorId = manifest.folderAnchorId;
+          try { localStorage.setItem(ANCHOR_ID_STORAGE_KEY, manifest.folderAnchorId); } catch (_) {}
+        }
+
+        if (hasWrite) {
+          if (!manifest.knownDevices || typeof manifest.knownDevices !== 'object') manifest.knownDevices = {};
+          const prev = manifest.knownDevices[this.deviceId];
+          const prevMs = prev?.lastSeen ? (new Date(prev.lastSeen).getTime() || 0) : 0;
+          const needsHeartbeat = !prev || prev.patientCount !== patientCount || prev.tag !== devTag || (Date.now() - prevMs > 300000);
+          if (needsHeartbeat) {
+            manifest.knownDevices[this.deviceId] = { tag: devTag, lastSeen: nowIso, patientCount };
+            try {
+              const wfh = await dirHandle.getFileHandle(FOLDER_MANIFEST_FILE, { create: true });
+              const wr = await wfh.createWritable();
+              await wr.write(JSON.stringify(manifest, null, 2));
+              await wr.close();
+            } catch (_) {}
+          }
+        }
+        this.lastManifest = manifest;
+        return { ok: true, mismatch: false, manifest };
+      }
+
+      // No manifest exists yet
+      if (isConnectFlow && interactive && this._unrecognizedFolderName && typeof confirm === 'function') {
+        const proceed = confirm(
+          `The selected folder "${this.rootHandle?.name || ''}" is not named "KOTA SENTOSA" and does not contain a "KOTA SENTOSA" subfolder or ${FOLDER_MANIFEST_FILE}.\n\nConnect to it anyway?`
+        );
+        if (!proceed) return { ok: false, aborted: true, manifest: null };
+      }
+
+      if (hasWrite) {
+        const newAnchorId = this.folderAnchorId || `KS01-ANCHOR-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        const createdManifest = {
+          schemaVersion: 1,
+          folderAnchorId: newAnchorId,
+          branchCode: 'KS01',
+          branchName: 'KOTA SENTOSA',
+          createdAt: nowIso,
+          knownDevices: {
+            [this.deviceId]: { tag: devTag, lastSeen: nowIso, patientCount }
+          }
+        };
+        try {
+          const wfh = await dirHandle.getFileHandle(FOLDER_MANIFEST_FILE, { create: true });
+          const wr = await wfh.createWritable();
+          await wr.write(JSON.stringify(createdManifest, null, 2));
+          await wr.close();
+          this.folderAnchorId = newAnchorId;
+          try { localStorage.setItem(ANCHOR_ID_STORAGE_KEY, newAnchorId); } catch (_) {}
+          this.lastManifest = createdManifest;
+          return { ok: true, mismatch: false, created: true, manifest: createdManifest };
+        } catch (_) {}
+      }
+      return { ok: true, mismatch: false, manifest: null };
+    }
+
+    _isConflictFileForType(filename, targetType = 'patients') {
+      if (!filename || typeof filename !== 'string') return false;
+      const lower = filename.toLowerCase();
+      if (!lower.endsWith('.json')) return false;
+      const isLegacyHostSuffix = /-(william-chai|kotasentosapipc1|kotasentosapipc2|pq0147mi-cp004)(-\d+)?\.json$/i.test(filename);
+      if (targetType === 'patients') {
+        if (lower === 'patients_master.json') return false;
+        return /^patients_master-.+\.json$/i.test(filename) || (/^patients_master/i.test(filename) && isLegacyHostSuffix);
+      }
+      if (targetType === 'returns') {
+        if (lower === 'returns_credit_notes.json') return false;
+        return /^returns_credit_notes-.+\.json$/i.test(filename) || (/^returns_credit_notes/i.test(filename) && isLegacyHostSuffix);
+      }
+      if (targetType === 'schedule') {
+        if (lower === 'schedule_settings.json') return false;
+        return /^schedule_settings-.+\.json$/i.test(filename) || (/^schedule_settings/i.test(filename) && isLegacyHostSuffix);
+      }
+      if (targetType === 'expiry') {
+        if (lower === 'stock_expiry.json' || lower === 'stock_expiry_master.json' || /^stock_expiry_[a-z0-9_]+\.json$/i.test(filename)) return false;
+        return /^stock_expiry.*-.+\.json$/i.test(filename) || (/^stock_expiry/i.test(filename) && isLegacyHostSuffix);
+      }
+      return false;
+    }
+
+    async _harvestAndMergeConflictFiles(dirHandle, targetType = 'patients') {
+      const records = [];
+      const parsedConflictNames = [];
+      const unreadableConflictNames = [];
+      if (!dirHandle || (typeof dirHandle.entries !== 'function' && typeof dirHandle.values !== 'function')) {
+        return { records, parsedConflictNames, unreadableConflictNames };
+      }
+      try {
+        const iter = typeof dirHandle.entries === 'function' ? dirHandle.entries() : null;
+        if (iter) {
+          for await (const [name, entry] of iter) {
+            if (!entry || entry.kind !== 'file' || !this._isConflictFileForType(name, targetType)) continue;
+            try {
+              const file = await entry.getFile();
+              const text = await file.text();
+              if (!text || !text.trim()) {
+                unreadableConflictNames.push(name);
+                continue;
+              }
+              const parsed = JSON.parse(text);
+              const patients = Array.isArray(parsed?.patients) ? parsed.patients : (Array.isArray(parsed) ? parsed : []);
+              const tombstones = normalizeTombstonesObject(parsed?.tombstones);
+              records.push({
+                name,
+                parsed,
+                patients,
+                tombstones,
+                revision: Number(parsed?.revision) || 0,
+                lastSync: parsed?.lastSync || '',
+                fingerprint: fnv1aHash64(text)
+              });
+              parsedConflictNames.push(name);
+            } catch (_) {
+              unreadableConflictNames.push(name);
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[PMG OneDrive Sync] Conflict harvest notice:', err?.message || err);
+      }
+      return { records, parsedConflictNames, unreadableConflictNames };
+    }
+
+    async _readDeviceOutboxes(dirHandle) {
+      const outboxRecords = [];
+      if (!dirHandle || typeof dirHandle.getDirectoryHandle !== 'function') return outboxRecords;
+      let syncDir;
+      try {
+        syncDir = await dirHandle.getDirectoryHandle(SYNC_DEVICES_DIR_NAME, { create: false });
+      } catch (_) {
+        return outboxRecords;
+      }
+      if (!syncDir || typeof syncDir.entries !== 'function') return outboxRecords;
+      try {
+        for await (const [name, entry] of syncDir.entries()) {
+          if (!entry || entry.kind !== 'file' || !/^patients_.+\.json$/i.test(name)) continue;
+          try {
+            const file = await entry.getFile();
+            const text = await file.text();
+            if (!text || !text.trim()) continue;
+            const parsed = JSON.parse(text);
+            if (!parsed || typeof parsed !== 'object') continue;
+            outboxRecords.push({
+              name,
+              deviceId: parsed.deviceId || name,
+              patients: Array.isArray(parsed.patients) ? parsed.patients : [],
+              tombstones: normalizeTombstonesObject(parsed.tombstones),
+              revision: Number(parsed.revision) || 0,
+              lastSync: parsed.lastSync || '',
+              contentHash: parsed.contentHash || fnv1aHash64(text)
+            });
+          } catch (_) {}
+        }
+      } catch (_) {}
+      return outboxRecords;
+    }
+
+    async _writeDeviceOutbox(dirHandle, payload) {
+      if (!dirHandle || typeof dirHandle.getDirectoryHandle !== 'function') return false;
+      try {
+        const syncDir = await dirHandle.getDirectoryHandle(SYNC_DEVICES_DIR_NAME, { create: true });
+        const fh = await syncDir.getFileHandle(`patients_${this.deviceId}.json`, { create: true });
+        const wr = await fh.createWritable();
+        await wr.write(JSON.stringify(payload, null, 2));
+        await wr.close();
+        return true;
+      } catch (err) {
+        console.warn('[PMG OneDrive Sync] Device outbox write warning:', err?.message || err);
+        return false;
+      }
+    }
+
+    async _verifyMasterFileOnDisk(dirHandle, expectedCount, expectedHash) {
+      if (!dirHandle || typeof dirHandle.getFileHandle !== 'function') return false;
+      try {
+        const fh = await dirHandle.getFileHandle('patients_master.json', { create: false });
+        const file = await fh.getFile();
+        const text = await file.text();
+        if (!text || !text.trim()) return false;
+        const parsed = JSON.parse(text);
+        if (!parsed || !Array.isArray(parsed.patients)) return false;
+        if (parsed.patients.length !== expectedCount) return false;
+        if (expectedHash && parsed.contentHash && parsed.contentHash !== expectedHash) return false;
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    async _deleteVerifiedConflictFiles(dirHandle, conflictNames, opts = {}) {
+      const hasWrite = Boolean(opts.hasWrite);
+      const masterVerified = Boolean(opts.masterVerified);
+      if (!dirHandle || !hasWrite || !masterVerified || !Array.isArray(conflictNames) || conflictNames.length === 0) {
+        return [];
+      }
+      if (typeof dirHandle.removeEntry !== 'function') return [];
+      const removed = [];
+      for (const fname of conflictNames) {
+        try {
+          await dirHandle.removeEntry(fname);
+          removed.push(fname);
+          console.log(`[PMG OneDrive Sync] 🧹 Merged & cleaned conflict copy: ${fname}`);
+        } catch (_) {}
+      }
+      return removed;
+    }
+
+    async _cleanupNonPatientConflictFiles(dirHandle, targetType, masterVerified) {
+      if (!dirHandle || !masterVerified || targetType === 'patients' || typeof dirHandle.entries !== 'function' || typeof dirHandle.removeEntry !== 'function') {
+        return [];
+      }
+      const removed = [];
+      try {
+        for await (const [name, entry] of dirHandle.entries()) {
+          if (entry && entry.kind === 'file' && this._isConflictFileForType(name, targetType)) {
+            try {
+              await dirHandle.removeEntry(name);
+              removed.push(name);
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
+      return removed;
     }
 
     // ─── INDEXEDDB PERSISTENCE FOR DIRECTORY HANDLE ──────────────────────────
@@ -140,6 +690,7 @@
 
       // Check if browser supports File System Access API
       if (!window.showDirectoryPicker) {
+        this.permissionState = 'DISCONNECTED';
         this._updateBadge('UNSUPPORTED', 'OneDrive (Browser not supported)');
         return;
       }
@@ -149,14 +700,26 @@
         const savedHandle = await this._loadHandle();
         if (savedHandle) {
           this.rootHandle = savedHandle;
-          // Non-prompting query on page load
-          const hasPerm = await this._verifyPermission(savedHandle, false, false);
-          if (hasPerm) {
-            await this._inspectAndConfigureHandle(savedHandle);
-            this._hideOneDriveResumeBanner();
+          // Check READWRITE permission FIRST (never falsely paint green Live badge when read-only!)
+          const hasWrite = await this._verifyPermission(savedHandle, true, false);
+          if (hasWrite) {
+            this.permissionState = 'READWRITE';
+            await this._inspectAndConfigureHandle(savedHandle, { hasWrite: true });
+            const bDir = await this._getTargetBranchDirectoryHandle(this._resolveCurrentBranchName(), { allowCreate: true });
+            if (bDir) {
+              const anchorRes = await this._verifyOrInitFolderManifest(bDir, { interactive: false, hasWrite: true });
+              if (!anchorRes.ok && anchorRes.mismatch) {
+                this.permissionState = 'ANCHOR_MISMATCH';
+                this._refreshStatusBadgeFromState();
+                this._showOneDriveResumeBanner();
+                updateSyncModalInfo();
+                return;
+              }
+            }
+            if (this.dirtyPatientEdits === 0) this._hideOneDriveResumeBanner();
+            else this._showOneDriveResumeBanner();
             this._startBackgroundWatcher();
             await this.syncWithOneDriveFolder(true);
-            // Stock expiry data syncs exclusively via Google Sheets as requested
             await this.syncReturnsWithOneDrive(true);
             await this.syncRentalsWithOneDrive(true);
             setTimeout(() => {
@@ -165,55 +728,104 @@
               }
             }, 4000);
             return;
-          } else {
-            // Permission in 'prompt' state after PC/browser restart; show 1-click resume bar
-            await this._inspectAndConfigureHandle(savedHandle);
-            this._updateBadge('PERMISSION_NEEDED', 'OneDrive (Click to grant access)');
+          }
+
+          // Fallback check: is read-only granted?
+          const hasRead = await this._verifyPermission(savedHandle, false, false);
+          if (hasRead) {
+            this.permissionState = 'READONLY';
+            await this._inspectAndConfigureHandle(savedHandle, { hasWrite: false });
+            const bDir = await this._getTargetBranchDirectoryHandle(this._resolveCurrentBranchName(), { allowCreate: false });
+            if (bDir) {
+              const anchorRes = await this._verifyOrInitFolderManifest(bDir, { interactive: false, hasWrite: false });
+              if (!anchorRes.ok && anchorRes.mismatch) {
+                this.permissionState = 'ANCHOR_MISMATCH';
+              }
+            }
+            this._refreshStatusBadgeFromState();
             this._showOneDriveResumeBanner();
+            this._startBackgroundWatcher();
+            if (this.permissionState === 'READONLY') {
+              await this.syncWithOneDriveFolder(true);
+            }
+            await this.syncReturnsWithOneDrive(true);
+            await this.syncRentalsWithOneDrive(true);
             return;
           }
+
+          // Permission in 'prompt' state after PC/browser restart — DO NOT inspect handle before permission granted!
+          this.permissionState = 'PROMPT_NEEDED';
+          this.mode = 'PENDING_PERMISSION';
+          this._refreshStatusBadgeFromState();
+          this._showOneDriveResumeBanner();
+          return;
         }
       } catch (err) {
         console.warn('[PMG OneDrive Sync] Auto-init failed:', err);
+        this.permissionState = 'ERROR';
       }
 
-      this._updateBadge('DISCONNECTED', 'OneDrive: Connect Folder');
+      this.permissionState = 'DISCONNECTED';
+      this._refreshStatusBadgeFromState();
     }
 
-    // ─── 1-CLICK POST-RESTART AUTO-BACKUP RESUME BAR ─────────────────────────
+    // ─── 1-CLICK POST-RESTART WRITE-ACCESS & SYNC RESUME BAR ─────────────────
     _showOneDriveResumeBanner() {
       if (typeof document === 'undefined' || !document.body) return;
-      if (document.getElementById('pmgOneDriveResumeBar')) return;
+      let bar = document.getElementById('pmgOneDriveResumeBar');
+      const isNew = !bar;
+      if (isNew) {
+        bar = document.createElement('div');
+        bar.id = 'pmgOneDriveResumeBar';
+      }
       const folderLabel = this.rootHandle?.name || 'KOTA SENTOSA';
-      const bar = document.createElement('div');
-      bar.id = 'pmgOneDriveResumeBar';
-      bar.className = 'fixed bottom-4 right-4 z-[99990] max-w-md bg-amber-950/95 text-amber-50 border border-amber-400/70 rounded-2xl shadow-2xl p-3.5 flex items-center gap-3 backdrop-blur-sm';
+      const dirty = Number(this.dirtyPatientEdits) || 0;
+      const isMismatch = this.permissionState === 'ANCHOR_MISMATCH';
+      const isReadonly = this.permissionState === 'READONLY';
+      const title = isMismatch
+        ? 'Wrong OneDrive Folder Connected!'
+        : (isReadonly
+          ? 'OneDrive Write Access Paused (Read-Only)'
+          : 'OneDrive Live Patient Sync Paused');
+      const desc = isMismatch
+        ? `Connected folder <b>${escapeSyncHtml(folderLabel)}</b> does not match your branch's shared folder anchor. Re-select the shared KOTA SENTOSA folder.`
+        : (dirty > 0
+          ? `<b>${dirty} unsynced patient edit(s)</b> waiting on this PC! Click once to resume multi-PC write sync to <b>${escapeSyncHtml(folderLabel)}</b>.`
+          : `Click once to enable multi-PC write sync &amp; daily backups to <b>${escapeSyncHtml(folderLabel)}</b>.`);
+      const btnHtml = isMismatch
+        ? `<button type="button" id="btnPmgResumeAutoBackup" onclick="window.pmgOneDriveSync.connectFolder()" class="px-3 py-1.5 bg-rose-400 hover:bg-rose-300 text-rose-950 font-extrabold text-[11px] rounded-xl transition shadow-sm cursor-pointer whitespace-nowrap">📂 Fix Folder</button>`
+        : `<button type="button" id="btnPmgResumeAutoBackup" onclick="window.pmgOneDriveSync.resumeAutoBackupAfterRestart()" class="px-3 py-1.5 bg-amber-400 hover:bg-amber-300 text-amber-950 font-extrabold text-[11px] rounded-xl transition shadow-sm cursor-pointer whitespace-nowrap">🔓 Resume Write Access</button>`;
+
+      bar.className = isMismatch
+        ? 'fixed bottom-4 right-4 z-[99990] max-w-md bg-rose-950/95 text-rose-50 border border-rose-400/70 rounded-2xl shadow-2xl p-3.5 flex items-center gap-3 backdrop-blur-sm'
+        : 'fixed bottom-4 right-4 z-[99990] max-w-md bg-amber-950/95 text-amber-50 border border-amber-400/70 rounded-2xl shadow-2xl p-3.5 flex items-center gap-3 backdrop-blur-sm';
       bar.innerHTML = `
-        <div class="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center shrink-0">
-          <i class="fa-solid fa-shield-halved text-amber-300 text-base"></i>
+        <div class="w-9 h-9 rounded-xl ${isMismatch ? 'bg-rose-500/20 border-rose-400/50' : 'bg-amber-500/20 border-amber-400/50'} border flex items-center justify-center shrink-0">
+          <i class="fa-solid ${isMismatch ? 'fa-triangle-exclamation text-rose-300' : 'fa-shield-halved text-amber-300'} text-base"></i>
         </div>
         <div class="flex-1 min-w-0">
-          <div class="text-xs font-extrabold text-white">OneDrive Auto-Backup Paused After Restart</div>
-          <div class="text-[11px] text-amber-200 leading-snug">Click once to re-enable silent daily backups to <b>${escapeSyncHtml(folderLabel)}</b>.</div>
+          <div class="text-xs font-extrabold text-white">${title}</div>
+          <div class="text-[11px] ${isMismatch ? 'text-rose-200' : 'text-amber-200'} leading-snug">${desc}</div>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
-          <button type="button" id="btnPmgResumeAutoBackup" onclick="window.pmgOneDriveSync.resumeAutoBackupAfterRestart()"
-            class="px-3 py-1.5 bg-amber-400 hover:bg-amber-300 text-amber-950 font-extrabold text-[11px] rounded-xl transition shadow-sm cursor-pointer whitespace-nowrap">
-            🔓 Resume
-          </button>
+          ${btnHtml}
           <button type="button" onclick="window.pmgOneDriveSync._hideOneDriveResumeBanner()" title="Dismiss for now"
             class="p-1.5 text-amber-300 hover:text-white rounded-lg text-xs cursor-pointer">
             <i class="fa-solid fa-xmark"></i>
           </button>
         </div>
       `;
-      document.body.appendChild(bar);
+      if (isNew) document.body.appendChild(bar);
     }
 
     _hideOneDriveResumeBanner() {
       if (typeof document === 'undefined') return;
       const bar = document.getElementById('pmgOneDriveResumeBar');
       if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+    }
+
+    resumeWriteAccess() {
+      return this.resumeAutoBackupAfterRestart();
     }
 
     async resumeAutoBackupAfterRestart() {
@@ -228,30 +840,51 @@
       try {
         const granted = await this._verifyPermission(this.rootHandle, true, true);
         if (!granted) {
+          const hasRead = await this._verifyPermission(this.rootHandle, false, false);
+          this.permissionState = hasRead ? 'READONLY' : 'PROMPT_NEEDED';
+          this._refreshStatusBadgeFromState();
+          this._showOneDriveResumeBanner();
           if (btn) {
             btn.disabled = false;
-            btn.textContent = '🔓 Resume';
+            btn.textContent = '🔓 Resume Write Access';
           }
-          showPmgToast('Permission was not granted. Click Resume or OneDrive Sync anytime to enable backups.', 'warning');
+          showPmgToast('Write permission was not granted. Click Resume Write Access anytime to sync across PCs.', 'warning');
           return false;
         }
+        this.permissionState = 'READWRITE';
+        await this._inspectAndConfigureHandle(this.rootHandle, { hasWrite: true });
+        const bDir = await this._getTargetBranchDirectoryHandle(this._resolveCurrentBranchName(), { allowCreate: true });
+        if (bDir) {
+          const anchorRes = await this._verifyOrInitFolderManifest(bDir, { interactive: true, hasWrite: true });
+          if (!anchorRes.ok && anchorRes.mismatch) {
+            this.permissionState = 'ANCHOR_MISMATCH';
+            this._refreshStatusBadgeFromState();
+            this._showOneDriveResumeBanner();
+            return false;
+          }
+        }
         this._hideOneDriveResumeBanner();
-        await this._inspectAndConfigureHandle(this.rootHandle);
         this._startBackgroundWatcher();
+        await this._awaitPatientIdbHydration();
         await this.syncWithOneDriveFolder(true);
+        if (this.dirtyPatientEdits > 0 && typeof patientsData !== 'undefined' && Array.isArray(patientsData)) {
+          await this.saveToOneDrive(patientsData);
+        }
         await this.syncReturnsWithOneDrive(true);
         await this.syncRentalsWithOneDrive(true);
         if (typeof window.runDailyAutoBackupIfDue === 'function') {
           await window.runDailyAutoBackupIfDue({ force: false });
         }
         updateSyncModalInfo();
-        showPmgToast('✅ OneDrive Live Sync & Daily Auto-Backup Resumed!', 'success');
+        showPmgToast('✅ OneDrive Live Write Sync & Daily Auto-Backup Resumed!', 'success');
         return true;
       } catch (err) {
         console.warn('[PMG OneDrive Sync] resumeAutoBackupAfterRestart error:', err);
+        this.permissionState = 'ERROR';
+        this._refreshStatusBadgeFromState();
         if (btn) {
           btn.disabled = false;
-          btn.textContent = '🔓 Resume';
+          btn.textContent = '🔓 Resume Write Access';
         }
         return false;
       }
@@ -278,8 +911,25 @@
         }
 
         this.rootHandle = handle;
+        this.permissionState = 'READWRITE';
         await this._storeHandle(handle);
-        await this._inspectAndConfigureHandle(handle);
+        await this._inspectAndConfigureHandle(handle, { hasWrite: true });
+        const initDir = await this._getTargetBranchDirectoryHandle(this._resolveCurrentBranchName(), { allowCreate: true });
+        if (initDir) {
+          const anchorRes = await this._verifyOrInitFolderManifest(initDir, { interactive: true, hasWrite: true, isConnectFlow: true });
+          if (!anchorRes.ok && anchorRes.aborted) {
+            this.permissionState = 'DISCONNECTED';
+            this.mode = 'DISCONNECTED';
+            this._refreshStatusBadgeFromState();
+            return false;
+          }
+          if (!anchorRes.ok && anchorRes.mismatch) {
+            this.permissionState = 'ANCHOR_MISMATCH';
+            this._refreshStatusBadgeFromState();
+            this._showOneDriveResumeBanner();
+            return false;
+          }
+        }
 
         this._startBackgroundWatcher();
 
@@ -326,9 +976,14 @@
       }
       this.rootHandle = null;
       this.mode = 'DISCONNECTED';
+      this.permissionState = 'DISCONNECTED';
       this.branchSubHandles = {};
+      this.lastSeenFileFingerprints.clear();
+      this.lastMergedFingerprint = null;
+      this.lastManifest = null;
+      this._hideOneDriveResumeBanner();
       await this._clearHandle();
-      this._updateBadge('DISCONNECTED', 'OneDrive: Connect Folder');
+      this._refreshStatusBadgeFromState();
       if (typeof updateSyncModalInfo === 'function') updateSyncModalInfo();
       if (typeof showPmgToast === 'function') {
         showPmgToast('OneDrive sync disconnected.', 'info');
@@ -336,23 +991,26 @@
     }
 
     // ─── INSPECT HANDLE & SUBFOLDERS ─────────────────────────────────────────
-    async _inspectAndConfigureHandle(handle) {
+    async _inspectAndConfigureHandle(handle, options = {}) {
       if (!handle) return;
+      const hasWrite = options.hasWrite !== undefined ? Boolean(options.hasWrite) : (this.permissionState === 'READWRITE');
       const folderName = (handle.name || '').trim().toUpperCase();
       this.branchSubHandles = {};
+      this._unrecognizedFolderName = false;
 
-      // Automated cleanup: remove legacy non-Kota Sentosa branch folders if present
-      const LEGACY_BRANCHES_TO_CLEANUP = [
-        'MATANG JAYA', 'SUNGAI MOYAN', 'MALIHAH', 'METROCITY', 'ASTANA', 'SAMARIANG', 'MATANG', 'MOYAN', 'SEMARIANG'
-      ];
-      for (const legacyBranch of LEGACY_BRANCHES_TO_CLEANUP) {
-        try {
-          await handle.removeEntry(legacyBranch, { recursive: true });
-          console.log(`[PMG OneDrive Sync] 🧹 Auto-removed legacy branch folder: ${legacyBranch}`);
-        } catch (_) {}
+      // Only perform destructive legacy folder cleanup when readwrite permission is verified
+      if (hasWrite && typeof handle.removeEntry === 'function') {
+        const LEGACY_BRANCHES_TO_CLEANUP = [
+          'MATANG JAYA', 'SUNGAI MOYAN', 'MALIHAH', 'METROCITY', 'ASTANA', 'SAMARIANG', 'MATANG', 'MOYAN', 'SEMARIANG'
+        ];
+        for (const legacyBranch of LEGACY_BRANCHES_TO_CLEANUP) {
+          try {
+            await handle.removeEntry(legacyBranch, { recursive: true });
+            console.log(`[PMG OneDrive Sync] 🧹 Auto-removed legacy branch folder: ${legacyBranch}`);
+          } catch (_) {}
+        }
       }
 
-      // Check if handle has subfolders matching our branch names
       let detectedSubfolders = [];
       try {
         if (typeof handle.entries === 'function') {
@@ -362,7 +1020,7 @@
               const canonical = BRANCH_FOLDER_MAP[upper] || (KNOWN_BRANCH_FOLDERS.includes(upper) ? upper : null);
               if (canonical && KNOWN_BRANCH_FOLDERS.includes(canonical)) {
                 this.branchSubHandles[canonical] = entry;
-                this.branchSubHandles[upper] = entry; // Also store raw handle
+                this.branchSubHandles[upper] = entry;
                 if (!detectedSubfolders.includes(canonical)) {
                   detectedSubfolders.push(canonical);
                 }
@@ -375,24 +1033,20 @@
       }
 
       if (detectedSubfolders.length > 0) {
-        // Connected to parent "Patient care" folder (Kota Sentosa)
         this.mode = 'PARENT';
         this.activeBranchFolder = this._resolveCurrentBranchName();
-        this._updateBadge('CONNECTED', `OneDrive: Live (Kota Sentosa)`);
       } else if (KNOWN_BRANCH_FOLDERS.includes(folderName) || BRANCH_FOLDER_MAP[folderName]) {
-        // Connected directly to a branch folder (e.g. "KOTA SENTOSA")
         const canonical = BRANCH_FOLDER_MAP[folderName] || folderName;
         this.mode = 'BRANCH';
         this.activeBranchFolder = canonical;
         this.branchSubHandles[canonical] = handle;
-        this._updateBadge('CONNECTED', `OneDrive: Live (${canonical})`);
       } else {
-        // Custom or unmapped folder name
         this.mode = 'BRANCH';
         this.activeBranchFolder = folderName;
         this.branchSubHandles[folderName] = handle;
-        this._updateBadge('CONNECTED', `OneDrive: Live (${folderName})`);
+        this._unrecognizedFolderName = true;
       }
+      this._refreshStatusBadgeFromState();
     }
 
     _resolveCurrentBranchName() {
@@ -419,33 +1073,27 @@
       return pCanon === tCanon;
     }
 
-    async _getTargetBranchDirectoryHandle(branchFolderName) {
+    async _getTargetBranchDirectoryHandle(branchFolderName, options = {}) {
       const rawName = (branchFolderName || this._resolveCurrentBranchName()).toUpperCase();
       const targetName = BRANCH_FOLDER_MAP[rawName] || rawName;
+      const allowCreate = options.allowCreate !== undefined ? Boolean(options.allowCreate) : (this.permissionState === 'READWRITE');
 
-      // STRICT PROTECTION: Never create or access folders outside the 7 managed outlets!
       if (!KNOWN_BRANCH_FOLDERS.includes(targetName)) {
         console.warn(`[PMG OneDrive Sync] Blocked folder creation for unmanaged branch: "${rawName}"`);
         return null;
       }
 
       if (this.mode === 'PARENT') {
-        if (this.branchSubHandles[targetName]) {
-          this._cleanupConflictFiles(this.branchSubHandles[targetName]).catch(() => {});
-          return this.branchSubHandles[targetName];
-        }
-        // Try creating or getting subfolder if permitted
+        if (this.branchSubHandles[targetName]) return this.branchSubHandles[targetName];
         try {
-          const sub = await this.rootHandle.getDirectoryHandle(targetName, { create: true });
+          const sub = await this.rootHandle.getDirectoryHandle(targetName, { create: allowCreate });
           this.branchSubHandles[targetName] = sub;
-          this._cleanupConflictFiles(sub).catch(() => {});
           return sub;
         } catch (err) {
           console.warn(`[PMG OneDrive Sync] Could not access subfolder ${targetName}:`, err.message || err);
           return null;
         }
       } else if (this.mode === 'BRANCH') {
-        this._cleanupConflictFiles(this.rootHandle).catch(() => {});
         return this.rootHandle;
       }
       return null;
@@ -468,13 +1116,14 @@
         throw new Error('OneDrive folder access permission was not granted. Please allow access when prompted by your browser.');
       }
 
+      this.permissionState = 'READWRITE';
       this.isSyncing = true;
       this._updateBadge('SYNCING', 'OneDrive: Syncing…');
 
       try {
-        // Ensure subfolder handles are populated if in PARENT mode
+        await this._awaitPatientIdbHydration();
         if (this.mode === 'PARENT' && Object.keys(this.branchSubHandles).length === 0) {
-          await this._inspectAndConfigureHandle(this.rootHandle);
+          await this._inspectAndConfigureHandle(this.rootHandle, { hasWrite: true });
         }
 
         // Step 0 (IT Browser Wipe Auto-Recovery): If localStorage was cleared by IT, auto-restore from OneDrive vault (per-PC → shared LATEST → newest Daily_Auto_Backups)
@@ -568,62 +1217,112 @@
           const dirHandle = await this._getTargetBranchDirectoryHandle(branchName);
           if (!dirHandle) continue;
 
-          // Step A: Read existing patients_master.json from OneDrive
+          // Anchor check
+          const anchorRes = await this._verifyOrInitFolderManifest(dirHandle, { interactive: true, hasWrite: true });
+          if (!anchorRes.ok && anchorRes.mismatch) {
+            this.permissionState = 'ANCHOR_MISMATCH';
+            this._refreshStatusBadgeFromState();
+            this._showOneDriveResumeBanner();
+            throw new Error('Connected folder does not match your branch shared folder anchor.');
+          }
+
+          // Step A: Read patients_master.json + all per-PC outboxes + all conflict copies (WITHOUT deleting first!)
           let cloudPatients = [];
+          let masterRevision = 0;
+          let masterHash = '';
+          let mergedTombstones = this._loadLocalTombstones();
           try {
             const fileHandle = await dirHandle.getFileHandle('patients_master.json', { create: false });
             const file = await fileHandle.getFile();
             const text = await file.text();
             if (text && text.trim()) {
               const parsed = JSON.parse(text);
-              if (Array.isArray(parsed.patients)) {
-                cloudPatients = parsed.patients;
-              }
+              if (Array.isArray(parsed.patients)) cloudPatients = parsed.patients;
+              masterRevision = Math.max(masterRevision, Number(parsed.revision) || 0);
+              masterHash = parsed.contentHash || '';
+              mergedTombstones = mergeTombstonesObjects(mergedTombstones, parsed.tombstones);
             }
-          } catch (e) {
-            // File does not exist yet; cloudPatients remains empty
-          }
+          } catch (_) {}
+
+          const outboxes = await this._readDeviceOutboxes(dirHandle);
+          const conflictHarvest = await this._harvestAndMergeConflictFiles(dirHandle, 'patients');
+
+          let remoteUnion = [...cloudPatients];
+          outboxes.forEach((ob) => {
+            masterRevision = Math.max(masterRevision, ob.revision || 0);
+            mergedTombstones = mergeTombstonesObjects(mergedTombstones, ob.tombstones);
+            if (ob.patients.length) remoteUnion = remoteUnion.concat(ob.patients);
+          });
+          conflictHarvest.records.forEach((cr) => {
+            masterRevision = Math.max(masterRevision, cr.revision || 0);
+            mergedTombstones = mergeTombstonesObjects(mergedTombstones, cr.tombstones);
+            if (cr.patients.length) remoteUnion = remoteUnion.concat(cr.patients);
+          });
+          this._saveLocalTombstones(mergedTombstones);
 
           // Step B: Extract local patients belonging to this branch
           const localBranchPatients = (typeof patientsData !== 'undefined' && Array.isArray(patientsData) ? patientsData : []).filter(p => {
             return this._patientMatchesBranch(p, branchName);
           });
 
-          // Step C: Bidirectional conflict-free merge
-          const mergedBranchPatients = this._mergePatientArrays(localBranchPatients, cloudPatients);
+          // Step C: Bidirectional conflict-free merge (respecting merged tombstones)
+          const mergedBranchPatients = this._mergePatientArrays(localBranchPatients, remoteUnion, mergedTombstones);
           allMergedPatientsAcrossBranches.push(...mergedBranchPatients);
 
-          // Step D: Update global patientsData
+          // Step D: Update global patientsData + persist localStorage/IDB
           if (typeof patientsData !== 'undefined' && Array.isArray(patientsData)) {
             const otherPatients = patientsData.filter(p => !this._patientMatchesBranch(p, branchName));
             patientsData = [...otherPatients, ...mergedBranchPatients];
           }
 
-          // Step E: Write merged branch records back to OneDrive patients_master.json
-          // SMART WRITE GUARD: Only write if there are actual new/modified patient records
-          const needsPatientWrite = (cloudPatients.length === 0 && mergedBranchPatients.length > 0) ||
-                                    !this._arePatientArraysEqual(mergedBranchPatients, cloudPatients);
+          // Step E: Write per-PC outbox + compact master snapshot
+          const nextHash = computePatientDatasetHash(mergedBranchPatients, mergedTombstones);
+          const needsPatientWrite = conflictHarvest.parsedConflictNames.length > 0 ||
+            (cloudPatients.length === 0 && mergedBranchPatients.length > 0) ||
+            (masterHash !== nextHash) ||
+            !this._arePatientArraysEqual(mergedBranchPatients, cloudPatients);
 
           if (needsPatientWrite) {
+            const nextRevision = Math.max(masterRevision, this.lastMasterRevision || 0) + 1;
             const syncPayload = {
+              schemaVersion: 2,
+              deviceId: this.deviceId,
+              deviceTag: typeof getDeviceBackupTag === 'function' ? getDeviceBackupTag() : 'PC',
               branch: branchName,
+              revision: nextRevision,
               lastSync: nowIso,
               syncedBy: session?.displayName || 'Pharmacist',
               device: navigator.userAgent.includes('Edg') ? 'Edge Windows' : 'Chrome Windows',
+              contentHash: nextHash,
+              tombstones: mergedTombstones,
               count: mergedBranchPatients.length,
               patients: mergedBranchPatients
             };
+
+            await this._writeDeviceOutbox(dirHandle, syncPayload);
 
             const fileHandle = await dirHandle.getFileHandle('patients_master.json', { create: true });
             const writable = await fileHandle.createWritable();
             await writable.write(JSON.stringify(syncPayload, null, 2));
             await writable.close();
 
-            const writtenFile = await fileHandle.getFile();
-            this.lastKnownModified = writtenFile.lastModified;
-            console.log(`[PMG OneDrive Sync] manualSync: Saved ${mergedBranchPatients.length} patient records to ${branchName}`);
+            const verified = await this._verifyMasterFileOnDisk(dirHandle, mergedBranchPatients.length, nextHash);
+            if (verified && conflictHarvest.parsedConflictNames.length > 0) {
+              await this._deleteVerifiedConflictFiles(dirHandle, conflictHarvest.parsedConflictNames, { hasWrite: true, masterVerified: true });
+            }
+            this.lastMasterRevision = nextRevision;
+            this.lastMergedFingerprint = nextHash;
+            try {
+              const writtenFile = await fileHandle.getFile();
+              this.lastKnownModified = writtenFile.lastModified;
+            } catch (_) {}
+            this._clearPatientDirty();
+            await this._verifyOrInitFolderManifest(dirHandle, { interactive: false, hasWrite: true, patientCount: mergedBranchPatients.length });
+            console.log(`[PMG OneDrive Sync] manualSync: Saved ${mergedBranchPatients.length} patient records (rev ${nextRevision}) to ${branchName}`);
           } else {
-            console.log(`[PMG OneDrive Sync] manualSync: Skipped writing patients_master.json for ${branchName} (Data is identical)`);
+            this.lastMergedFingerprint = nextHash;
+            this._clearPatientDirty();
+            console.log(`[PMG OneDrive Sync] manualSync: Skipped writing patients_master.json for ${branchName} (hash match)`);
           }
 
           // Step F: Bidirectional sync of schedule_settings.json (working hours & overrides)
@@ -899,9 +1598,28 @@
                 if (exT && exT.trim()) cloudApps = JSON.parse(exT);
               } catch (_) {}
 
+              const STATUS_RANK = { new: 1, reviewing: 2, shortlisted: 3, interview: 4, scheduled: 4, offered: 5, hired: 6, rejected: 6, withdrawn: 6, archived: 7 };
               const appMap = new Map();
               (cloudApps || []).forEach(a => { if (a && a.id) appMap.set(a.id, a); });
-              (apps || []).forEach(a => { if (a && a.id) appMap.set(a.id, a); });
+              (apps || []).forEach(loc => {
+                if (!loc || !loc.id) return;
+                const cld = appMap.get(loc.id);
+                if (!cld) { appMap.set(loc.id, loc); return; }
+                const lTs = new Date(loc.updatedAt || loc.statusUpdatedAt || loc.appliedAt || 0).getTime() || 0;
+                const cTs = new Date(cld.updatedAt || cld.statusUpdatedAt || cld.appliedAt || 0).getTime() || 0;
+                const lRank = STATUS_RANK[String(loc.status || '').toLowerCase()] || 0;
+                const cRank = STATUS_RANK[String(cld.status || '').toLowerCase()] || 0;
+                const winner = (lTs > cTs) ? { ...cld, ...loc }
+                  : (cTs > lTs) ? { ...loc, ...cld }
+                  : (lRank >= cRank ? { ...cld, ...loc } : { ...loc, ...cld });
+                if (!winner.interviewDate && (loc.interviewDate || cld.interviewDate)) {
+                  winner.interviewDate = loc.interviewDate || cld.interviewDate;
+                }
+                if (!winner.interviewTime && (loc.interviewTime || cld.interviewTime)) {
+                  winner.interviewTime = loc.interviewTime || cld.interviewTime;
+                }
+                appMap.set(loc.id, winner);
+              });
               const mergedApps = Array.from(appMap.values());
               if (typeof window.pmgRecruitment?.saveApps === 'function') {
                 window.pmgRecruitment.saveApps(mergedApps);
@@ -1059,96 +1777,151 @@
 
     // ─── SAVE PATIENTS DATA TO ONEDRIVE (AUTO-SAVE HOOK) ──────────────────────
     async saveToOneDrive(patientsArray) {
-      if (!this.rootHandle || this.mode === 'DISCONNECTED') return false;
+      if (!this.rootHandle || this.mode === 'DISCONNECTED') {
+        this._markPatientDirty('disconnected');
+        return false;
+      }
       if (this.isSyncing || this._isSavingToOneDrive) {
         this._pendingSaveToOneDrive = true;
         return false;
       }
 
-      // Check permission without prompting if called silently in background
+      // Check READWRITE permission without prompting if called silently
       const hasPerm = await this._verifyPermission(this.rootHandle, true, false);
-      if (!hasPerm) return false;
+      if (!hasPerm) {
+        const hasRead = await this._verifyPermission(this.rootHandle, false, false);
+        this.permissionState = hasRead ? 'READONLY' : 'PROMPT_NEEDED';
+        this._markPatientDirty(hasRead ? 'read-only permission' : 'permission paused');
+        return false;
+      }
+      this.permissionState = 'READWRITE';
 
       const targetBranch = this._resolveCurrentBranchName();
-      const dirHandle = await this._getTargetBranchDirectoryHandle(targetBranch);
-      if (!dirHandle) return false;
+      const dirHandle = await this._getTargetBranchDirectoryHandle(targetBranch, { allowCreate: true });
+      if (!dirHandle) {
+        this._markPatientDirty('branch folder unavailable');
+        return false;
+      }
+
+      const anchorRes = await this._verifyOrInitFolderManifest(dirHandle, { interactive: false, hasWrite: true });
+      if (!anchorRes.ok && anchorRes.mismatch) {
+        this.permissionState = 'ANCHOR_MISMATCH';
+        this._markPatientDirty('wrong folder anchor');
+        return false;
+      }
 
       this.isSyncing = true;
       this._isSavingToOneDrive = true;
       this._updateBadge('SYNCING', 'OneDrive: Syncing…');
 
       try {
+        await this._awaitPatientIdbHydration();
         const session = typeof getSession === 'function' ? getSession() : null;
         const nowIso = new Date().toISOString();
 
-        // Step 1: Read existing cloud patients first to ensure conflict-free merge
+        // Step 1: Read master + all per-PC outboxes + all conflict copies (NO deletion before merge!)
         let cloudPatients = [];
+        let masterRevision = 0;
+        let masterHash = '';
+        let mergedTombstones = this._loadLocalTombstones();
         try {
           const existingFileHandle = await dirHandle.getFileHandle('patients_master.json', { create: false });
           const existingFile = await existingFileHandle.getFile();
           const existingText = await existingFile.text();
           if (existingText && existingText.trim()) {
             const parsed = JSON.parse(existingText);
-            if (Array.isArray(parsed.patients)) {
-              cloudPatients = parsed.patients;
-            }
+            if (Array.isArray(parsed.patients)) cloudPatients = parsed.patients;
+            masterRevision = Math.max(masterRevision, Number(parsed.revision) || 0);
+            masterHash = parsed.contentHash || '';
+            mergedTombstones = mergeTombstonesObjects(mergedTombstones, parsed.tombstones);
           }
-        } catch (_) {
-          // File does not exist yet on OneDrive; cloudPatients remains empty
-        }
+        } catch (_) {}
+
+        const outboxes = await this._readDeviceOutboxes(dirHandle);
+        const conflictHarvest = await this._harvestAndMergeConflictFiles(dirHandle, 'patients');
+
+        let remoteUnion = [...cloudPatients];
+        outboxes.forEach((ob) => {
+          masterRevision = Math.max(masterRevision, ob.revision || 0);
+          mergedTombstones = mergeTombstonesObjects(mergedTombstones, ob.tombstones);
+          if (ob.patients.length) remoteUnion = remoteUnion.concat(ob.patients);
+        });
+        conflictHarvest.records.forEach((cr) => {
+          masterRevision = Math.max(masterRevision, cr.revision || 0);
+          mergedTombstones = mergeTombstonesObjects(mergedTombstones, cr.tombstones);
+          if (cr.patients.length) remoteUnion = remoteUnion.concat(cr.patients);
+        });
+        this._saveLocalTombstones(mergedTombstones);
 
         // Filter local patients for this specific branch
         const localBranchPatients = (patientsArray || []).filter(p => this._patientMatchesBranch(p, targetBranch));
 
-        // Step 2: Merge local and cloud patients bidirectionally
-        const mergedBranchPatients = this._mergePatientArrays(localBranchPatients, cloudPatients);
+        // Step 2: Merge local + all remote sources bidirectionally (with tombstones)
+        const mergedBranchPatients = this._mergePatientArrays(localBranchPatients, remoteUnion, mergedTombstones);
 
-        // Step 3: Update global in-memory patientsData and localStorage directly (avoid infinite re-entrant save loops)
+        // Step 3: Update global in-memory patientsData and localStorage/IDB directly
         if (typeof patientsData !== 'undefined' && Array.isArray(patientsData)) {
           const otherPatients = patientsData.filter(p => !this._patientMatchesBranch(p, targetBranch));
           patientsData = [...otherPatients, ...mergedBranchPatients];
           if (typeof safeStorageSet === 'function') {
             safeStorageSet(PATIENTS_STORAGE_KEY, patientsData);
           } else {
-            try {
-              localStorage.setItem(PATIENTS_STORAGE_KEY, JSON.stringify(patientsData));
-            } catch (e) {
+            try { localStorage.setItem(PATIENTS_STORAGE_KEY, JSON.stringify(patientsData)); } catch (e) {
               console.warn('[PMG OneDrive Sync] LocalStorage quota warning for patientsData:', e);
             }
           }
         }
 
-        // SMART WRITE GUARD: If cloud already has data and records are 100% equal, skip disk write
-        if (cloudPatients.length > 0 && this._arePatientArraysEqual(mergedBranchPatients, cloudPatients)) {
-          console.log(`[PMG OneDrive Sync] saveToOneDrive: Skipped disk write for ${targetBranch} (Data is identical)`);
-          const timeStr = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-          this._updateBadge('CONNECTED', `OneDrive: Synced ${timeStr} (${targetBranch})`);
-          this._cleanupConflictFiles(dirHandle).catch(() => {});
+        const nextHash = computePatientDatasetHash(mergedBranchPatients, mergedTombstones);
+        if (conflictHarvest.parsedConflictNames.length === 0 && cloudPatients.length > 0 && masterHash === nextHash && this._arePatientArraysEqual(mergedBranchPatients, cloudPatients)) {
+          this.lastMergedFingerprint = nextHash;
+          this._clearPatientDirty();
+          this._hideOneDriveResumeBanner();
+          this._refreshStatusBadgeFromState();
           return true;
         }
 
+        const nextRevision = Math.max(masterRevision, this.lastMasterRevision || 0) + 1;
         const syncPayload = {
+          schemaVersion: 2,
+          deviceId: this.deviceId,
+          deviceTag: typeof getDeviceBackupTag === 'function' ? getDeviceBackupTag() : 'PC',
           branch: targetBranch,
+          revision: nextRevision,
           lastSync: nowIso,
           syncedBy: session?.displayName || 'Pharmacist',
           device: navigator.userAgent.includes('Edg') ? 'Edge Windows' : 'Chrome Windows',
+          contentHash: nextHash,
+          tombstones: mergedTombstones,
           count: mergedBranchPatients.length,
           patients: mergedBranchPatients
         };
 
-        const jsonContent = JSON.stringify(syncPayload, null, 2);
+        // Write conflict-free per-PC outbox first
+        await this._writeDeviceOutbox(dirHandle, syncPayload);
 
-        // Write patients_master.json
+        // Write compacted master snapshot
         const fileHandle = await dirHandle.getFileHandle('patients_master.json', { create: true });
         const writable = await fileHandle.createWritable();
-        await writable.write(jsonContent);
+        await writable.write(JSON.stringify(syncPayload, null, 2));
         await writable.close();
 
-        // Update last modified tracker
-        const writtenFile = await fileHandle.getFile();
-        this.lastKnownModified = writtenFile.lastModified;
+        // Verify master file on disk BEFORE removing any harvested conflict files
+        const verified = await this._verifyMasterFileOnDisk(dirHandle, mergedBranchPatients.length, nextHash);
+        if (verified && conflictHarvest.parsedConflictNames.length > 0) {
+          await this._deleteVerifiedConflictFiles(dirHandle, conflictHarvest.parsedConflictNames, { hasWrite: true, masterVerified: true });
+        }
 
-        // Record last backup details in localStorage
+        this.lastMasterRevision = nextRevision;
+        this.lastMergedFingerprint = nextHash;
+        try {
+          const writtenFile = await fileHandle.getFile();
+          this.lastKnownModified = writtenFile.lastModified;
+        } catch (_) {}
+        this._clearPatientDirty();
+        this._hideOneDriveResumeBanner();
+        await this._verifyOrInitFolderManifest(dirHandle, { interactive: false, hasWrite: true, patientCount: mergedBranchPatients.length });
+
         try {
           localStorage.setItem('pmg_last_backup_date', nowIso);
           localStorage.setItem('pmg_last_backup_type', `OneDrive Live (${targetBranch})`);
@@ -1158,11 +1931,11 @@
         if (typeof updateBackupStatusBadge === 'function') updateBackupStatusBadge();
         if (typeof updateDailyBackupBanner === 'function') updateDailyBackupBanner();
 
-        const timeStr = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-        this._updateBadge('CONNECTED', `OneDrive: Synced ${timeStr} (${targetBranch})`);
+        this._refreshStatusBadgeFromState();
         return true;
       } catch (err) {
         console.warn('[PMG OneDrive Sync] Write warning:', err);
+        this._markPatientDirty(err?.message || 'write error');
         return false;
       } finally {
         this.isSyncing = false;
@@ -2073,7 +2846,7 @@
               try {
                 bExpDir = await dirHandle.getDirectoryHandle('EXPIRY', { create: true });
               } catch (_) { bExpDir = dirHandle; }
-              this._cleanupConflictFiles(bExpDir).catch(() => {});
+              this._cleanupNonPatientConflictFiles(bExpDir, 'expiry', true).catch(() => {});
 
               const bItems = localItems.filter(it => {
                 const itB = (it.branch || '').trim().toUpperCase();
@@ -2126,7 +2899,7 @@
           try {
             bExpDir = await this.rootHandle.getDirectoryHandle('EXPIRY', { create: true });
           } catch (_) { bExpDir = this.rootHandle; }
-          this._cleanupConflictFiles(bExpDir).catch(() => {});
+          this._cleanupNonPatientConflictFiles(bExpDir, 'expiry', true).catch(() => {});
 
           let branchNeedsWrite = true;
           try {
@@ -2626,74 +3399,86 @@
         } catch (_) {}
         if (!Array.isArray(localRentals)) localRentals = [];
 
-        // 2. Read deleted IDs tombstone
+        // 2. Read local deleted IDs & timestamped tombstone map
         let deletedIds = [];
-        try {
-          deletedIds = JSON.parse(localStorage.getItem('pmg_deleted_rentals') || '[]');
-        } catch (_) {}
-        const deletedSet = new Set(deletedIds);
+        let deletedMap = {};
+        try { deletedIds = JSON.parse(localStorage.getItem(RENTALS_DELETED_KEY) || '[]'); } catch (_) {}
+        try { deletedMap = JSON.parse(localStorage.getItem(RENTALS_DELETED_MAP_KEY) || '{}') || {}; } catch (_) {}
+        if (!Array.isArray(deletedIds)) deletedIds = [];
 
-        // 3. Read cloud medical_equipment_rentals.json from OneDrive
+        // 3. Read cloud medical_equipment_rentals.json from OneDrive (including tombstones!)
         let cloudRentals = [];
+        let cloudDeletedIds = [];
+        let cloudDeletedMap = {};
+        let cloudFileExisted = false;
         try {
           const fh = await dirHandle.getFileHandle('medical_equipment_rentals.json', { create: false });
           const file = await fh.getFile();
           const text = await file.text();
           if (text && text.trim()) {
+            cloudFileExisted = true;
             const parsed = JSON.parse(text);
             if (Array.isArray(parsed.rentals)) cloudRentals = parsed.rentals;
             else if (Array.isArray(parsed)) cloudRentals = parsed;
+            if (Array.isArray(parsed.deletedIds)) cloudDeletedIds = parsed.deletedIds;
+            if (parsed.deletedMap && typeof parsed.deletedMap === 'object') cloudDeletedMap = parsed.deletedMap;
           }
-        } catch (_) {
-          // File does not exist yet on OneDrive
-        }
+        } catch (_) {}
+
+        const mergedDeletedMap = mergeTombstoneBuckets(deletedMap, cloudDeletedMap);
+        const mergedDeletedSet = new Set([...deletedIds, ...cloudDeletedIds, ...Object.keys(mergedDeletedMap)].filter(Boolean));
+        const mergedDeletedIds = Array.from(mergedDeletedSet);
+        try {
+          localStorage.setItem(RENTALS_DELETED_KEY, JSON.stringify(mergedDeletedIds));
+          localStorage.setItem(RENTALS_DELETED_MAP_KEY, JSON.stringify(mergedDeletedMap));
+        } catch (_) {}
+
+        const isRentalDeleted = (rec) => {
+          if (!rec || !rec.id) return true;
+          if (!mergedDeletedSet.has(rec.id)) return false;
+          const delTs = mergedDeletedMap[rec.id] ? (new Date(mergedDeletedMap[rec.id]).getTime() || 0) : Infinity;
+          const recTs = new Date(rec.updatedAt || rec.createdAt || 0).getTime() || 0;
+          return !recTs || recTs <= delTs;
+        };
 
         // 4. Bidirectional conflict-free merge
         const rentalMap = new Map();
-
         (cloudRentals || []).forEach(r => {
-          if (r && r.id && !deletedSet.has(r.id)) {
-            rentalMap.set(r.id, r);
-          }
+          if (r && r.id && !isRentalDeleted(r)) rentalMap.set(r.id, r);
         });
 
         let localChanged = false;
-
         (localRentals || []).forEach(r => {
-          if (!r || !r.id || deletedSet.has(r.id)) return;
+          if (!r || !r.id || isRentalDeleted(r)) { localChanged = true; return; }
           if (!rentalMap.has(r.id)) {
             rentalMap.set(r.id, r);
           } else {
             const cloudRec = rentalMap.get(r.id);
             const localTime = r.updatedAt || r.createdAt || '';
             const cloudTime = cloudRec.updatedAt || cloudRec.createdAt || '';
-            if (localTime > cloudTime) {
-              rentalMap.set(r.id, { ...cloudRec, ...r });
-            } else if (cloudTime > localTime) {
-              localChanged = true;
-            }
+            if (localTime > cloudTime) rentalMap.set(r.id, { ...cloudRec, ...r });
+            else if (cloudTime > localTime) localChanged = true;
           }
         });
 
         const mergedRentals = Array.from(rentalMap.values());
 
-        // Update local storage if needed
         if (mergedRentals.length !== localRentals.length || localChanged) {
           localStorage.setItem(storageKey, JSON.stringify(mergedRentals));
           if (storageKey !== 'pmg_medical_equipment_rentals_KS01') {
             localStorage.setItem('pmg_medical_equipment_rentals_KS01', JSON.stringify(mergedRentals));
           }
-          if (typeof renderEquipmentRentals === 'function') {
-            renderEquipmentRentals();
-          }
-          console.log(`[PMG OneDrive Sync] Pulled ${mergedRentals.length} rentals from OneDrive into local storage`);
+          if (typeof renderEquipmentRentals === 'function') renderEquipmentRentals();
         }
 
-        // Check if OneDrive cloud file needs updating
+        // Write back even when mergedRentals is empty (so deletions propagate across PCs!)
         const cloudNeedsWrite = (cloudRentals.length !== mergedRentals.length) ||
-          JSON.stringify(cloudRentals) !== JSON.stringify(mergedRentals);
+          JSON.stringify(cloudRentals) !== JSON.stringify(mergedRentals) ||
+          (cloudDeletedIds.length !== mergedDeletedIds.length) ||
+          JSON.stringify(cloudDeletedMap) !== JSON.stringify(mergedDeletedMap);
 
-        if (cloudNeedsWrite && mergedRentals.length > 0) {
+        const canWrite = await this._verifyPermission(this.rootHandle, true, false);
+        if (canWrite && cloudNeedsWrite && (mergedRentals.length > 0 || mergedDeletedIds.length > 0 || cloudFileExisted)) {
           const session = typeof getSession === 'function' ? getSession() : null;
           const nowIso = new Date().toISOString();
           const payload = {
@@ -2702,13 +3487,15 @@
             lastSync: nowIso,
             syncedBy: session?.displayName || 'Pharmacist',
             count: mergedRentals.length,
+            deletedIds: mergedDeletedIds,
+            deletedMap: mergedDeletedMap,
             rentals: mergedRentals
           };
           const writeHandle = await dirHandle.getFileHandle('medical_equipment_rentals.json', { create: true });
           const writable = await writeHandle.createWritable();
           await writable.write(JSON.stringify(payload, null, 2));
           await writable.close();
-          console.log(`[PMG OneDrive Sync] Uploaded ${mergedRentals.length} rentals to OneDrive (${bFolder})`);
+          console.log(`[PMG OneDrive Sync] Uploaded ${mergedRentals.length} rentals (+${mergedDeletedIds.length} tombstones) to OneDrive (${bFolder})`);
         }
 
         return mergedRentals;
@@ -2732,12 +3519,18 @@
 
         const session = typeof getSession === 'function' ? getSession() : null;
         const nowIso = new Date().toISOString();
+        let deletedIds = [];
+        let deletedMap = {};
+        try { deletedIds = JSON.parse(localStorage.getItem(RENTALS_DELETED_KEY) || '[]'); } catch (_) {}
+        try { deletedMap = JSON.parse(localStorage.getItem(RENTALS_DELETED_MAP_KEY) || '{}') || {}; } catch (_) {}
         const payload = {
           branch: bFolder,
           branchCode: bCode,
           lastSync: nowIso,
           syncedBy: session?.displayName || 'Pharmacist',
           count: Array.isArray(rentals) ? rentals.length : 0,
+          deletedIds: Array.isArray(deletedIds) ? deletedIds : [],
+          deletedMap: deletedMap && typeof deletedMap === 'object' ? deletedMap : {},
           rentals: Array.isArray(rentals) ? rentals : []
         };
 
@@ -2837,29 +3630,35 @@
         return false;
       }
 
-      // Non-prompting permission query for background checks
-      const hasPerm = await this._verifyPermission(this.rootHandle, false, false);
-      if (!hasPerm) return false;
+      // Check READWRITE first so badge NEVER falsely reports green Live when only read is granted!
+      const hasWrite = await this._verifyPermission(this.rootHandle, true, false);
+      const hasRead = hasWrite ? true : await this._verifyPermission(this.rootHandle, false, false);
+      if (!hasRead) {
+        this.permissionState = 'PROMPT_NEEDED';
+        this._refreshStatusBadgeFromState();
+        return false;
+      }
+      if (this.permissionState !== 'ANCHOR_MISMATCH') {
+        this.permissionState = hasWrite ? 'READWRITE' : 'READONLY';
+      }
 
       const targetBranch = this._resolveCurrentBranchName();
-      const dirHandle = await this._getTargetBranchDirectoryHandle(targetBranch);
+      const dirHandle = await this._getTargetBranchDirectoryHandle(targetBranch, { allowCreate: hasWrite });
       if (!dirHandle) return false;
+
+      const anchorRes = await this._verifyOrInitFolderManifest(dirHandle, { interactive: false, hasWrite });
+      if (!anchorRes.ok && anchorRes.mismatch) {
+        this.permissionState = 'ANCHOR_MISMATCH';
+        this._refreshStatusBadgeFromState();
+        this._showOneDriveResumeBanner();
+        return false;
+      }
 
       let needsOneDriveWriteBack = false;
       try {
-        let fileHandle;
-        this._cleanupConflictFiles(dirHandle).catch(() => {});
+        await this._awaitPatientIdbHydration();
 
-        try {
-          fileHandle = await dirHandle.getFileHandle('patients_master.json', { create: false });
-        } catch (e) {
-          // File does not exist yet or is being synced by OneDrive. Background watcher is strictly read-only!
-          return false;
-        }
-
-        const file = await fileHandle.getFile();
-
-        // Also check and sync schedule_settings.json in background if present
+        // Check schedule_settings.json, returns, rentals in background
         try {
           const bCode = FOLDER_BRANCH_CODE_MAP[targetBranch] || targetBranch;
           const schedHandle = await dirHandle.getFileHandle('schedule_settings.json', { create: false });
@@ -2872,81 +3671,102 @@
             const localRaw = localStorage.getItem(`pmg_pharmacist_schedule_${bCode}`);
             const localSched = localRaw ? JSON.parse(localRaw) : null;
             if (!localSched || (remoteTime && remoteTime > (localSched.lastUpdated || ''))) {
-              try {
-                localStorage.setItem(`pmg_pharmacist_schedule_${bCode}`, JSON.stringify(cloudSched));
-              } catch (_) {}
-              console.log(`[PMG OneDrive Sync] Auto-updated schedule for ${bCode} from OneDrive`);
+              try { localStorage.setItem(`pmg_pharmacist_schedule_${bCode}`, JSON.stringify(cloudSched)); } catch (_) {}
             }
           }
         } catch (_) {}
 
-        // Also check and sync stock expiry in background
-        // Also check and sync returns & credit notes in background
+        try { await this.syncReturnsWithOneDrive(true); } catch (_) {}
+        try { await this.syncRentalsWithOneDrive(true); } catch (_) {}
+
+        this.isSyncing = true;
+        if (force) this._updateBadge('SYNCING', 'OneDrive: Syncing…');
+
+        // Read patients_master.json + all sync_devices/patients_*.json + all conflict copies (NEVER skip by file.lastModified!)
+        let incomingMaster = [];
+        let masterRevision = 0;
+        let masterHash = '';
+        let masterFileMtime = 0;
+        let mergedTombstones = this._loadLocalTombstones();
         try {
-          await this.syncReturnsWithOneDrive(true);
+          const fileHandle = await dirHandle.getFileHandle('patients_master.json', { create: false });
+          const file = await fileHandle.getFile();
+          masterFileMtime = file.lastModified || 0;
+          const text = await file.text();
+          if (text && text.trim()) {
+            const data = JSON.parse(text);
+            if (Array.isArray(data.patients)) incomingMaster = data.patients;
+            masterRevision = Math.max(masterRevision, Number(data.revision) || 0);
+            masterHash = data.contentHash || fnv1aHash64(text);
+            mergedTombstones = mergeTombstonesObjects(mergedTombstones, data.tombstones);
+          }
         } catch (_) {}
 
-        // Also check and sync medical equipment rentals in background
-        try {
-          await this.syncRentalsWithOneDrive(true);
-        } catch (_) {}
+        const outboxes = await this._readDeviceOutboxes(dirHandle);
+        const conflictHarvest = await this._harvestAndMergeConflictFiles(dirHandle, 'patients');
 
-        // If file modified timestamp is not newer and not forced, skip reading
-        if (!force && file.lastModified <= this.lastKnownModified) {
+        let remoteUnion = [...incomingMaster];
+        outboxes.forEach((ob) => {
+          masterRevision = Math.max(masterRevision, ob.revision || 0);
+          mergedTombstones = mergeTombstonesObjects(mergedTombstones, ob.tombstones);
+          if (ob.patients.length) remoteUnion = remoteUnion.concat(ob.patients);
+        });
+        conflictHarvest.records.forEach((cr) => {
+          masterRevision = Math.max(masterRevision, cr.revision || 0);
+          mergedTombstones = mergeTombstonesObjects(mergedTombstones, cr.tombstones);
+          if (cr.patients.length) remoteUnion = remoteUnion.concat(cr.patients);
+        });
+
+        const hasAnyRemoteSource = incomingMaster.length > 0 || outboxes.length > 0 || conflictHarvest.records.length > 0;
+        if (!hasAnyRemoteSource && (!Array.isArray(patientsData) || patientsData.length === 0)) {
+          this._refreshStatusBadgeFromState();
           return false;
         }
 
-        this.isSyncing = true;
-        if (force) {
-          this._updateBadge('SYNCING', 'OneDrive: Syncing…');
+        const mergedFp = computePatientDatasetHash(remoteUnion, mergedTombstones);
+        if (!force && this.lastMergedFingerprint && mergedFp === this.lastMergedFingerprint && conflictHarvest.parsedConflictNames.length === 0 && this.dirtyPatientEdits === 0) {
+          this._refreshStatusBadgeFromState();
+          return false;
         }
 
-        const text = await file.text();
-        if (!text.trim()) return false;
+        this._saveLocalTombstones(mergedTombstones);
 
-        const data = JSON.parse(text);
-        const incomingPatients = data.patients || [];
-
-        // Conflict-Free Merge with local patientsData
         if (typeof patientsData !== 'undefined' && Array.isArray(patientsData)) {
-          const merged = this._mergePatientArrays(patientsData, incomingPatients);
-          const hasChanged = !this._arePatientArraysEqual(patientsData, merged);
+          const merged = this._mergePatientArrays(patientsData, remoteUnion, mergedTombstones);
+          const hasLocalChanged = !this._arePatientArraysEqual(patientsData, merged);
           patientsData = merged;
-          if (hasChanged) {
-            if (typeof savePatientsData === 'function') {
-              savePatientsData();
-            } else if (typeof safeStorageSet === 'function') {
-              safeStorageSet(PATIENTS_STORAGE_KEY, patientsData);
+          if (hasLocalChanged) {
+            if (typeof safeStorageSet === 'function') {
+              await safeStorageSet(PATIENTS_STORAGE_KEY, patientsData);
             } else {
-              try {
-                localStorage.setItem(PATIENTS_STORAGE_KEY, JSON.stringify(patientsData));
-              } catch (e) {
-                console.warn('[PMG OneDrive Sync] LocalStorage quota warning for patientsData:', e);
-              }
+              try { localStorage.setItem(PATIENTS_STORAGE_KEY, JSON.stringify(patientsData)); } catch (_) {}
             }
             if (typeof renderPatientModule === 'function') renderPatientModule();
           }
 
-          // Flag write-back to run AFTER releasing this.isSyncing lock so saveToOneDrive is never silently skipped
-          if (!this._arePatientArraysEqual(merged, incomingPatients)) {
-            needsOneDriveWriteBack = true;
+          const finalHash = computePatientDatasetHash(merged, mergedTombstones);
+          this.lastMergedFingerprint = finalHash;
+          const remoteNeedsWrite = conflictHarvest.parsedConflictNames.length > 0 ||
+            this.dirtyPatientEdits > 0 ||
+            (masterHash !== finalHash) ||
+            !this._arePatientArraysEqual(merged, incomingMaster);
+
+          if (remoteNeedsWrite) {
+            if (hasWrite) needsOneDriveWriteBack = true;
+            else if (this.dirtyPatientEdits > 0) this._showOneDriveResumeBanner();
           }
         }
 
-        this.lastKnownModified = file.lastModified;
-
-        const timeStr = new Date(file.lastModified).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-        this._updateBadge('CONNECTED', `OneDrive: Synced ${timeStr} (${targetBranch})`);
+        if (masterFileMtime) this.lastKnownModified = masterFileMtime;
+        this._refreshStatusBadgeFromState();
         return true;
       } catch (err) {
         console.warn('[PMG OneDrive Sync] Read/Merge warning:', err);
-        if (force) {
-          this._updateBadge('ERROR', 'OneDrive: Sync Warning');
-        }
+        if (force) this._updateBadge('ERROR', 'OneDrive: Sync Warning');
         return false;
       } finally {
         this.isSyncing = false;
-        const shouldDrain = this._pendingSaveToOneDrive || (typeof needsOneDriveWriteBack !== 'undefined' && needsOneDriveWriteBack);
+        const shouldDrain = this._pendingSaveToOneDrive || needsOneDriveWriteBack;
         if (shouldDrain) {
           this._pendingSaveToOneDrive = false;
           setTimeout(async () => {
@@ -2962,7 +3782,7 @@
     }
 
     // ─── CONFLICT-FREE RECORD MERGING ALGORITHM ──────────────────────────────
-    _mergePatientArrays(localArr, cloudArr) {
+    _mergePatientArrays(localArr, cloudArr, externalTombstones = null) {
       let deletedIds = [];
       try {
         deletedIds = JSON.parse(localStorage.getItem('pmg_deleted_patient_ids') || '[]');
@@ -2976,19 +3796,28 @@
       try {
         localStorage.setItem('pmg_deleted_patient_ids', JSON.stringify(deletedIds));
       } catch (_) {}
-      const deletedSet = new Set(deletedIds.map(x => String(x).toLowerCase().trim()));
+      const mergedTs = externalTombstones ? mergeTombstonesObjects(this._loadLocalTombstones(), externalTombstones) : this._loadLocalTombstones();
+      const deletedSet = new Set([
+        ...deletedIds.map(x => String(x).toLowerCase().trim()),
+        ...Object.keys(mergedTs.patients || {}).map(x => String(x).toLowerCase().trim())
+      ]);
 
       const isRecordDeleted = (p) => {
         if (!p) return true;
-        if (!p.id || String(p.id).trim() === '') return true; // Null/empty ID
-        const pIdUpper = String(p.id).toUpperCase().trim();
+        if (!p.id || String(p.id).trim() === '') return true;
+        const pIdLower = String(p.id).toLowerCase().trim();
         const cleanIc = String(p.ic || '').replace(/\D/g, '');
-        if (pIdUpper === 'PT-135720' || cleanIc === '701206135720') return false;
-
+        if (pIdLower === 'pt-135720' || cleanIc === '701206135720') return false;
         if (p.status === 'DELETED' || String(p.status).toUpperCase() === 'DELETED') return true;
-        if (deletedSet.has(String(p.id).toLowerCase().trim())) return true;
+        const recTs = new Date(p.updatedAt || p.lastUpdated || 0).getTime() || 0;
+        const delIso = mergedTs.patients[pIdLower] || (cleanIc ? mergedTs.patients[cleanIc] : '');
+        if (delIso) {
+          const delTs = new Date(delIso).getTime() || 0;
+          if (!recTs || recTs <= delTs) return true;
+          return false; // Explicitly recreated/updated strictly after deletion
+        }
+        if (deletedSet.has(pIdLower)) return true;
         if (cleanIc && deletedSet.has(cleanIc)) return true;
-        // Do NOT check phone number against deletedSet so elderly/child dependents sharing a caretaker phone number are never purged
         return false;
       };
 
@@ -3183,8 +4012,18 @@
             if ((encA.planMedications || '') !== (encB.planMedications || '') || (encA.planCounselling || '') !== (encB.planCounselling || '')) return false;
             if ((encA.hsiScore ?? '') !== (encB.hsiScore ?? '') || (encA.hsiTier || '') !== (encB.hsiTier || '')) return false;
             if ((encA.liverPanel?.alt ?? '') !== (encB.liverPanel?.alt ?? '') || (encA.liverPanel?.ast ?? '') !== (encB.liverPanel?.ast ?? '')) return false;
+            if (JSON.stringify(encA.vitals || {}) !== JSON.stringify(encB.vitals || {})) return false;
+            if (JSON.stringify(encA.poct || encA.poctData || {}) !== JSON.stringify(encB.poct || encB.poctData || {})) return false;
+            if (JSON.stringify(encA.lipidPanel || {}) !== JSON.stringify(encB.lipidPanel || {})) return false;
+            if (JSON.stringify(encA.renalPanel || {}) !== JSON.stringify(encB.renalPanel || {})) return false;
+            if (JSON.stringify(encA.hba1c ?? '') !== JSON.stringify(encB.hba1c ?? '')) return false;
           }
         }
+        if ((a.dob || '') !== (b.dob || '') || (a.bloodType || '') !== (b.bloodType || '') || (a.smokingStatus || '') !== (b.smokingStatus || '')) return false;
+        if (JSON.stringify(a.conditions || []) !== JSON.stringify(b.conditions || [])) return false;
+        if (JSON.stringify(a.chronicConditions || []) !== JSON.stringify(b.chronicConditions || [])) return false;
+        if (JSON.stringify(a.progressNotes || []) !== JSON.stringify(b.progressNotes || [])) return false;
+        if (JSON.stringify(a.documents || []) !== JSON.stringify(b.documents || [])) return false;
 
         // Fast appointment checks
         if (a.appointments && b.appointments) {
@@ -3290,26 +4129,9 @@
     }
 
     async _cleanupConflictFiles(dirHandle) {
-      if (!dirHandle || typeof dirHandle.entries !== 'function') return;
-      try {
-        const toDelete = [];
-        for await (const [name, entry] of dirHandle.entries()) {
-          if (entry.kind === 'file') {
-            if (/-(William-Chai|KOTASENTOSAPIPC1|PQ0147MI-CP004)(-\d+)?\.json$/i.test(name) ||
-                /^(patients_master|stock_expiry|returns_credit_notes|schedule_settings)-.+\.json$/i.test(name)) {
-              toDelete.push(name);
-            }
-          }
-        }
-        for (const fname of toDelete) {
-          try {
-            await dirHandle.removeEntry(fname);
-            console.log(`[PMG OneDrive Sync] 🧹 Auto-cleaned conflict duplicate: ${fname}`);
-          } catch (_) {}
-        }
-      } catch (err) {
-        // Silently skip if cannot iterate
-      }
+      // Deprecated safety wrapper: NEVER delete patients_master-* or conflict files before merging!
+      // Patient conflict copies are merged & verified via _harvestAndMergeConflictFiles() -> _deleteVerifiedConflictFiles().
+      return [];
     }
 
     // ─── BACKGROUND LIVE WATCHER ─────────────────────────────────────────────
@@ -3347,6 +4169,14 @@
 
     // ─── UI STATUS BADGE UPDATER ─────────────────────────────────────────────
     _updateBadge(status, text) {
+      // Hard invariant: NEVER paint green CONNECTED unless permissionState === 'READWRITE'
+      if (status === 'CONNECTED' && this.permissionState && this.permissionState !== 'READWRITE') {
+        status = this.permissionState;
+        const dirtySuffix = this.dirtyPatientEdits > 0 ? ` (${this.dirtyPatientEdits} unsynced)` : '';
+        if (status === 'READONLY') text = `OneDrive: Read-Only${dirtySuffix}`;
+        else if (status === 'PROMPT_NEEDED') text = `OneDrive: Click to Reconnect${dirtySuffix}`;
+        else if (status === 'ANCHOR_MISMATCH') text = `OneDrive: Wrong Folder!${dirtySuffix}`;
+      }
       // 1. Module-level badge (Patient Care tab)
       const badgeEl = document.getElementById('oneDriveLiveSyncBadge');
       const textEl = document.getElementById('oneDriveLiveSyncText');
@@ -3365,9 +4195,12 @@
         } else if (status === 'SYNCING') {
           badgeEl.className = 'cursor-pointer text-[11px] font-semibold text-blue-800 bg-blue-50 px-3 py-1.5 rounded-lg border border-blue-300 flex items-center gap-1.5 transition shadow-xs';
           if (iconEl) iconEl.className = 'fa-solid fa-arrows-rotate text-blue-600 animate-spin';
-        } else if (status === 'PERMISSION_NEEDED') {
-          badgeEl.className = 'cursor-pointer text-[11px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 px-3 py-1.5 rounded-lg border border-amber-300 flex items-center gap-1.5 transition shadow-xs';
-          if (iconEl) iconEl.className = 'fa-solid fa-lock text-amber-600';
+        } else if (status === 'PERMISSION_NEEDED' || status === 'PROMPT_NEEDED' || status === 'READONLY') {
+          badgeEl.className = 'cursor-pointer text-[11px] font-semibold text-amber-900 bg-amber-100 hover:bg-amber-200 px-3 py-1.5 rounded-lg border border-amber-400 flex items-center gap-1.5 transition shadow-xs';
+          if (iconEl) iconEl.className = status === 'READONLY' ? 'fa-solid fa-eye text-amber-700' : 'fa-solid fa-lock text-amber-700';
+        } else if (status === 'ANCHOR_MISMATCH') {
+          badgeEl.className = 'cursor-pointer text-[11px] font-extrabold text-rose-900 bg-rose-100 hover:bg-rose-200 px-3 py-1.5 rounded-lg border border-rose-400 flex items-center gap-1.5 transition shadow-xs';
+          if (iconEl) iconEl.className = 'fa-solid fa-triangle-exclamation text-rose-600';
         } else if (status === 'ERROR') {
           badgeEl.className = 'cursor-pointer text-[11px] font-semibold text-rose-800 bg-rose-50 hover:bg-rose-100 px-3 py-1.5 rounded-lg border border-rose-300 flex items-center gap-1.5 transition shadow-xs';
           if (iconEl) iconEl.className = 'fa-solid fa-triangle-exclamation text-rose-600';
@@ -3386,9 +4219,12 @@
         } else if (status === 'SYNCING') {
           hBadgeEl.className = 'cursor-pointer text-xs font-semibold text-blue-100 bg-blue-700 hover:bg-blue-600 px-2.5 py-1 rounded flex items-center gap-1.5 transition shadow-xs border border-blue-500/50';
           if (hIconEl) hIconEl.className = 'fa-solid fa-arrows-rotate text-blue-200 animate-spin';
-        } else if (status === 'PERMISSION_NEEDED') {
-          hBadgeEl.className = 'cursor-pointer text-xs font-semibold text-amber-100 bg-amber-600 hover:bg-amber-500 px-2.5 py-1 rounded flex items-center gap-1.5 transition shadow-xs border border-amber-400/50';
-          if (hIconEl) hIconEl.className = 'fa-solid fa-lock text-amber-200';
+        } else if (status === 'PERMISSION_NEEDED' || status === 'PROMPT_NEEDED' || status === 'READONLY') {
+          hBadgeEl.className = 'cursor-pointer text-xs font-semibold text-amber-50 bg-amber-600 hover:bg-amber-500 px-2.5 py-1 rounded flex items-center gap-1.5 transition shadow-xs border border-amber-300/60';
+          if (hIconEl) hIconEl.className = status === 'READONLY' ? 'fa-solid fa-eye text-amber-100' : 'fa-solid fa-lock text-amber-100';
+        } else if (status === 'ANCHOR_MISMATCH') {
+          hBadgeEl.className = 'cursor-pointer text-xs font-extrabold text-rose-50 bg-rose-600 hover:bg-rose-500 px-2.5 py-1 rounded flex items-center gap-1.5 transition shadow-xs border border-rose-300/60';
+          if (hIconEl) hIconEl.className = 'fa-solid fa-triangle-exclamation text-rose-100';
         } else if (status === 'ERROR') {
           hBadgeEl.className = 'cursor-pointer text-xs font-semibold text-rose-100 bg-rose-700 hover:bg-rose-600 px-2.5 py-1 rounded flex items-center gap-1.5 transition shadow-xs border border-rose-500/50';
           if (hIconEl) hIconEl.className = 'fa-solid fa-triangle-exclamation text-rose-200';
@@ -3639,7 +4475,7 @@
       const localMetaTs = Number(localStorage.getItem('pmg_commercial_cloud_ts') || 0);
       const cloudMetaTs = cloudComm && cloudComm.updatedAt ? Number(cloudComm.updatedAt) : 0;
 
-      if (cloudComm && cloudComm.keys && (!hasLocal || (cloudMetaTs > localMetaTs && localMetaTs > 0))) {
+      if (cloudComm && cloudComm.keys && (!hasLocal || localMetaTs === 0 || (cloudMetaTs > localMetaTs))) {
         Object.keys(cloudComm.keys).forEach((k) => {
           if (COMMERCIAL_STORAGE_KEYS.includes(k) && typeof cloudComm.keys[k] === 'string') {
             localStorage.setItem(k, cloudComm.keys[k]);
@@ -3723,11 +4559,21 @@
 
     if (!window.pmgOneDriveSync) return;
 
-    const isConn = window.pmgOneDriveSync.rootHandle && window.pmgOneDriveSync.mode !== 'DISCONNECTED';
+    const permSt = window.pmgOneDriveSync.permissionState || 'DISCONNECTED';
+    const dirtyCnt = Number(window.pmgOneDriveSync.dirtyPatientEdits) || 0;
+    const isConn = window.pmgOneDriveSync.rootHandle && window.pmgOneDriveSync.mode !== 'DISCONNECTED' && permSt === 'READWRITE';
     if (pill) {
-      if (isConn) {
+      const devicesObj = window.pmgOneDriveSync.lastManifest?.knownDevices || {};
+      const devSummary = Object.values(devicesObj).map(d => `${d.tag} (${d.patientCount ?? '?'} pts)`).join(', ');
+      if (permSt === 'ANCHOR_MISMATCH') {
+        pill.className = 'px-2.5 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-300';
+        pill.textContent = '⚠️ Wrong OneDrive Folder Anchor — Re-select KOTA SENTOSA';
+      } else if (permSt === 'READONLY' || permSt === 'PROMPT_NEEDED') {
+        pill.className = 'px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300';
+        pill.textContent = `🔒 OneDrive ${permSt === 'READONLY' ? 'Read-Only' : 'Paused'}${dirtyCnt > 0 ? ` (${dirtyCnt} unsynced edits)` : ''} — Click Resume Write Access`;
+      } else if (isConn) {
         pill.className = 'px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200';
-        pill.textContent = '✅ Connected (Kota Sentosa • Hybrid Cloud + PDPA OneDrive)';
+        pill.textContent = `✅ Connected (Write Active • Kota Sentosa)${devSummary ? ' • PCs: ' + devSummary : ''}`;
       } else {
         pill.className = 'px-2.5 py-1 rounded-full text-xs font-bold bg-sky-100 text-sky-800 border border-sky-200';
         pill.textContent = '☁️ Google Cloud Active • OneDrive (PDPA) Optional';
@@ -4314,6 +5160,12 @@
     const silent = Boolean(options.silent);
     const skipReload = Boolean(options.skipReload);
 
+    let savedLocalDevId = '';
+    let savedLocalDevTag = '';
+    try {
+      savedLocalDevId = localStorage.getItem(DEVICE_ID_STORAGE_KEY) || '';
+      savedLocalDevTag = localStorage.getItem('pmg_device_backup_tag') || '';
+    } catch (_) {}
     let restoredLsCount = 0;
     if (vaultObj.localStorageDump && typeof vaultObj.localStorageDump === 'object') {
       Object.keys(vaultObj.localStorageDump).forEach(k => {
@@ -4326,6 +5178,11 @@
         }
       });
     }
+    try {
+      if (savedLocalDevId) localStorage.setItem(DEVICE_ID_STORAGE_KEY, savedLocalDevId);
+      if (savedLocalDevTag) localStorage.setItem('pmg_device_backup_tag', savedLocalDevTag);
+      localStorage.setItem(POST_RESTORE_RECONCILE_KEY, '1');
+    } catch (_) {}
 
     // Restore pharmacistSchedules & customerBookings if present
     if (vaultObj.pharmacistSchedules && typeof vaultObj.pharmacistSchedules === 'object') {

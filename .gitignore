@@ -2,12 +2,16 @@
 *.json
 !manifest.json
 !receiving/manifest.json
+!expiry/manifest.json
+!expiry/vercel.json
 !vercel.json
 !package.json
 !teda_compact_cache.json
 !teda_verified_cache.json
 !.agents/**
 !.antigravity/**
+.agents/teamwork/
+.agents/teamwork/**
 gen-lang-client-*.json
 *service-account*.json
 *credentials*.json

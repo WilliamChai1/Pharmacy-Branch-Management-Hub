@@ -1,0 +1,15 @@
+{
+  "name": "PMG Monthly Stock Count",
+  "short_name": "Stock Count",
+  "description": "Standalone mobile stock count checker for PMG Pharmacy Kota Sentosa (KS01). Shows System Qty, supports barcode scanning, and syncs live to PMG Hub.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f766e",
+  "orientation": "portrait-primary",
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

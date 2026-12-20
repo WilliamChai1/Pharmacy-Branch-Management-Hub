@@ -1,7 +1,7 @@
 // expiry/sw.js — Dedicated PWA Service Worker for PMG Stock Expiry Mobile App
 'use strict';
 
-const CACHE_NAME = 'pmg-expiry-cache-v102';
+const CACHE_NAME = 'pmg-expiry-cache-v105';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -11,6 +11,8 @@ const STATIC_ASSETS = [
   './data.js',
   './seed_expiry_data.js',
   './hq_return_policy.js',
+  './barcode-catalog.js',
+  './barcode-scanner.js',
   './expiry-mobile.js'
 ];
 

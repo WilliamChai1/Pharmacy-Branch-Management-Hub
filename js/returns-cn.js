@@ -1276,6 +1276,57 @@
     };
   }
 
+
+  const RETURNS_ARCHIVE_KEY_V105 = 'pmg_returns_archived_ids_v105';
+  async function loadReturnsActiveV3() {
+    try {
+      const res = await fetch(`${PMG_SCHEDULE_API_URL}?action=getReturnsActive&offset=0&limit=500&_t=${Date.now()}`);
+      if (!res || !res.ok) return null;
+      const json = await res.json().catch(() => null);
+      if (!json || !json.success || !Array.isArray(json.items)) return null;
+      if (Array.isArray(json.deletedIds) && json.deletedIds.length) {
+        try {
+          const prev = new Set(JSON.parse(localStorage.getItem(RETURNS_ARCHIVE_KEY_V105) || '[]'));
+          json.deletedIds.forEach(d => prev.add(String(d)));
+          localStorage.setItem(RETURNS_ARCHIVE_KEY_V105, JSON.stringify(Array.from(prev)));
+        } catch (_) {}
+      }
+      return json;
+    } catch (_) { return null; }
+  }
+  async function archiveCompletedReturnsToCloud() {
+    try {
+      const res = await fetch(PMG_SCHEDULE_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'archiveCompletedReturns', clientVersion: 105, updatedBy: 'Manager' }),
+        redirect: 'follow'
+      });
+      const json = res && res.ok ? await res.json().catch(() => null) : null;
+      if (json && json.success && Array.isArray(json.archivedKeys) && json.archivedKeys.length) {
+        const set = new Set(json.archivedKeys.map(String));
+        try {
+          const prev = new Set(JSON.parse(localStorage.getItem(RETURNS_ARCHIVE_KEY_V105) || '[]'));
+          set.forEach(k => prev.add(k));
+          localStorage.setItem(RETURNS_ARCHIVE_KEY_V105, JSON.stringify(Array.from(prev)));
+        } catch (_) {}
+      }
+      return json || { success: false };
+    } catch (err) { return { success: false, error: err?.message || String(err) }; }
+  }
+  async function loadReturnsArchiveFromCloud(year) {
+    const y = String(year || new Date().getFullYear());
+    try {
+      const res = await fetch(`${PMG_SCHEDULE_API_URL}?action=getReturnsArchive&year=${encodeURIComponent(y)}&offset=0&limit=300&_t=${Date.now()}`);
+      const json = res && res.ok ? await res.json().catch(() => null) : null;
+      if (json && json.success && typeof alert === 'function') {
+        const list = (json.items || []).slice(0, 20).map(r => `• ${r.doNumber || r.id} (${r.supplier || ''} · ${r.status || ''})`).join('\n');
+        alert(`Archived Returns & CNs (${y}): ${json.total || (json.items || []).length}\n\n${list || 'None yet.'}`);
+      }
+      return json;
+    } catch (_) { return null; }
+  }
+
   async function readReturnsVaultFromCloud(vaultKey) {
     if (!PMG_SCHEDULE_API_URL || !vaultKey || typeof fetch !== 'function') return null;
     try {
@@ -6214,6 +6265,9 @@
     previewPublicDoProofInNewTab: previewPublicDoProofInNewTab,
     fetchReturnRecordForProofPortal: fetchReturnRecordForProofPortal,
     readReturnsVaultFromCloud: readReturnsVaultFromCloud,
+    loadReturnsActiveV3: loadReturnsActiveV3,
+    archiveCompletedReturnsToCloud: archiveCompletedReturnsToCloud,
+    loadReturnsArchiveFromCloud: loadReturnsArchiveFromCloud,
     writeReturnsVaultToCloud: writeReturnsVaultToCloud,
     renderPublicDoProofPortal: renderPublicDoProofPortal,
     confirmPublicStockTransferReceived: confirmPublicStockTransferReceived,

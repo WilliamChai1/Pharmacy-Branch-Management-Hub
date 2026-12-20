@@ -83,7 +83,7 @@
               ⚡ Standalone Workstation
             </span>
             <span id="pmgAppVersionBadge" class="text-[10px] font-mono bg-emerald-100 text-emerald-800 font-extrabold px-2 py-0.5 rounded-full border border-emerald-300 ml-1" title="Active PMG Patient Care build version">
-              v98
+              v105
             </span>
           </div>
         </div>
@@ -120,6 +120,32 @@
       </div>
     </div>
   </header>
+
+  <!-- Persistent OneDrive Sync / Write-Permission Alert Banner (Hidden when Read-Write Live) -->
+  <div id="oneDriveWriteAlertBanner" class="hidden bg-amber-50 border-b-2 border-amber-400 text-amber-950">
+    <div class="max-w-screen-xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex items-center justify-between gap-3 flex-wrap text-xs">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <span class="w-7 h-7 rounded-lg bg-amber-200/80 text-amber-900 flex items-center justify-center shrink-0">
+          <i id="oneDriveWriteAlertIcon" class="fa-solid fa-triangle-exclamation"></i>
+        </span>
+        <div class="min-w-0">
+          <span id="oneDriveWriteAlertTitle" class="font-extrabold">OneDrive Write Access Paused</span>
+          <span id="oneDriveDirtyCountBadge" class="hidden ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-600 text-white">0 unsynced</span>
+          <p id="oneDriveWriteAlertDesc" class="text-[11px] text-amber-900/90">Click Resume to re-enable multi-PC OneDrive sync so edits reach all computers.</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button id="btnOneDriveBannerResume" type="button" onclick="window.pmgOneDriveSync?.resumeAutoBackupAfterRestart()"
+          class="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-extrabold rounded-xl shadow-xs transition cursor-pointer">
+          🔓 Resume Multi-PC Sync
+        </button>
+        <button type="button" onclick="openOneDriveSyncModal()"
+          class="px-2.5 py-1.5 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold rounded-xl transition cursor-pointer">
+          Sync Details
+        </button>
+      </div>
+    </div>
+  </div>
 
   <!-- MAIN APP CONTAINER -->
   <main class="flex-grow max-w-screen-xl mx-auto px-4 sm:px-6 lg:px-8 py-6 w-full">
@@ -3137,7 +3163,7 @@ Date visit: 06.01.2026
           <div>
             <h3 class="text-base font-bold flex items-center gap-2">
               <span>Universal OneDrive Live Sync Engine</span>
-              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v98</span>
+              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v105</span>
             </h3>
             <p class="text-xs text-blue-200">Synchronizes Patient Care, Consultations, Bookings &amp; POCT</p>
           </div>
@@ -3167,6 +3193,18 @@ Date visit: 06.01.2026
             <span>Last Synced:</span>
             <span id="syncModalLastSyncTime" class="font-semibold text-emerald-700">Ready to sync</span>
           </div>
+          <div class="flex items-center justify-between text-gray-600">
+            <span>Access Mode:</span>
+            <span id="syncModalPermissionState" class="font-bold text-gray-700">—</span>
+          </div>
+          <div class="flex items-center justify-between text-gray-600">
+            <span>Unsynced Local Edits:</span>
+            <span id="syncModalDirtyCount" class="font-bold text-emerald-700">0</span>
+          </div>
+          <div class="flex items-center justify-between text-gray-600">
+            <span>Folder Anchor ID:</span>
+            <span id="syncModalAnchorId" class="font-mono text-[11px] text-gray-600 truncate max-w-[240px]">—</span>
+          </div>
         </div>
 
         <!-- Live Sync Progress & Result Feedback Banner -->
@@ -3195,6 +3233,10 @@ Date visit: 06.01.2026
           <p class="text-gray-600 mb-2">Folder path: <code class="bg-blue-100/80 text-blue-900 px-1 py-0.5 rounded font-mono text-[11px]">OneDrive - Public Medicare Group Sdn Bhd > William (Pharmacist) > Patient care > KOTA SENTOSA</code></p>
           <div class="flex items-center gap-2 text-xs font-bold text-emerald-800 bg-emerald-100/80 border border-emerald-300 px-3 py-1.5 rounded-lg w-fit">
             <i class="fa-solid fa-circle-check text-emerald-600"></i> KOTA SENTOSA (Single Outlet Active)
+          </div>
+          <div id="syncModalKnownDevicesBox" class="mt-2.5 pt-2.5 border-t border-blue-200/80">
+            <p class="text-[11px] font-bold text-blue-900 mb-1"><i class="fa-solid fa-network-wired text-blue-600 mr-1"></i> Active Branch PCs Connected to This Folder:</p>
+            <div id="syncModalKnownDevicesList" class="text-[11px] text-gray-600 space-y-1">Connect folder to inspect active branch PCs.</div>
           </div>
         </div>
 
@@ -3749,12 +3791,12 @@ Date visit: 06.01.2026
   </div>
 
   <!-- SCRIPTS -->
-  <script src="../js/data.js?v=20261122_shorturl_v1"></script>
-  <script src="../js/auth.js?v=20261110_clean_wa_v1"></script>
-  <script src="../js/db.js?v=20261202_lab_viewer_v1"></script>
-  <script src="../js/onedrive-sync.js?v=20261125_expiry_oom_fix_v1"></script>
-  <script src="../js/fy2027-kpi-engine.js?v=20261204_post_meeting_v78"></script>
-  <script src="../js/patient.js?v=20261213_airdoc_v89"></script>
+  <script src="../js/data.js?v=20261220_sharded_v105"></script>
+  <script src="../js/auth.js?v=20261220_sharded_v105"></script>
+  <script src="../js/db.js?v=20261220_sharded_v105"></script>
+  <script src="../js/fy2027-kpi-engine.js?v=20261220_sharded_v105"></script>
+  <script src="../js/patient.js?v=20261220_sharded_v105"></script>
+  <script src="../js/onedrive-sync.js?v=20261220_sharded_v105"></script>
 
   <script>
     // Compatibility alias for New Patient modal

@@ -6528,6 +6528,140 @@ function createBrowserSandbox(fetchImpl) {
     assert(rec.includes('ptrJson.success === true') && rec.includes('resJson.success === true'), 'receiving vault write must verify success:true');
   });
 
+  test('v105 Sharded Apps Scripts v3 route via PMG_DB_REGISTRY_ID with CacheService, LockService, PDPA 17-col headers & active-only reads', () => {
+    const expGas = fs.readFileSync(path.join(ROOT, 'google_apps_script_expiry_tracker.js'), 'utf8');
+    const schedGas = fs.readFileSync(path.join(ROOT, 'google_apps_script_schedule_appointments_pricing.js'), 'utf8');
+    const REG_ID = '11-b-eXQ5aArWWkEB0PjUVuSyS5I_STAwlGEWGqOm8pw';
+
+    assert(expGas.includes(`PMG_DB_REGISTRY_ID = '${REG_ID}'`), 'expiry GAS must embed PMG_DB_REGISTRY_ID');
+    assert(expGas.includes('CacheService') && expGas.includes('LockService'), 'expiry GAS must use CacheService and LockService');
+    assert(expGas.includes('archiveClearedExpiry_') && expGas.includes('getExpiryEditsDelta') && expGas.includes('ActionPlanUpdatedAt'), 'expiry GAS must support Write->Verify->Remove archiving, Edits_Delta, and ActionPlanUpdatedAt');
+    assert(expGas.includes('proxyTeda'), 'expiry GAS must expose proxyTeda');
+
+    assert(schedGas.includes(`PMG_DB_REGISTRY_ID = '${REG_ID}'`), 'schedule GAS must embed PMG_DB_REGISTRY_ID');
+    assert(schedGas.includes('CacheService') && schedGas.includes('LockService'), 'schedule GAS must use CacheService and LockService');
+    assert(schedGas.includes('OPS_HR_ACTIVE') && schedGas.includes('proxyTeda'), 'schedule GAS must route to OPS_HR_ACTIVE and expose proxyTeda');
+    assert(schedGas.includes('getStockCountActive') && schedGas.includes('getSsjReceivingActive'), 'schedule GAS must expose getStockCountActive and getSsjReceivingActive');
+    assert(schedGas.includes('PMG_MIN_CLIENT_VERSION = 105'), 'schedule GAS must set PMG_MIN_CLIENT_VERSION = 105');
+
+    const hdrMatch = schedGas.match(/const APPOINTMENT_HEADERS = \[([\s\S]*?)\];/);
+    assert(hdrMatch, 'schedule GAS must define APPOINTMENT_HEADERS');
+    const cols = hdrMatch[1].match(/'[^']+'/g) || [];
+    assert.strictEqual(cols.length, 17, `APPOINTMENT_HEADERS must have exactly 17 columns, got ${cols.length}`);
+    assert(!hdrMatch[1].toLowerCase().includes('patientic') && !hdrMatch[1].toLowerCase().includes('nric'), 'APPOINTMENT_HEADERS must exclude PatientIc / NRIC');
+  });
+
+  test('v105 OneDrive Multi-PC PDPA Patient Sync uses outbox, conflict-harvest-before-delete, FNV-1a & permission state machine', () => {
+    const od = fs.readFileSync(path.join(ROOT, 'js', 'onedrive-sync.js'), 'utf8');
+    const pt = fs.readFileSync(path.join(ROOT, 'js', 'patient.js'), 'utf8');
+    for (const sym of [
+      'permissionState',
+      '_harvestAndMergeConflictFiles',
+      'sync_devices',
+      'pmg_folder_manifest.json',
+      'fnv1aHash64',
+      'dirtyPatientEdits',
+      'localMetaTs === 0',
+      'deletedIds',
+      'deletedMap'
+    ]) {
+      assert(od.includes(sym), `js/onedrive-sync.js missing v105 symbol: ${sym}`);
+    }
+    assert(pt.includes('hydrateAndConsolidatePatientsFromIdb'), 'js/patient.js must define hydrateAndConsolidatePatientsFromIdb');
+    assert(pt.includes('sanitizePayloadForGoogleCloud'), 'js/patient.js must keep sanitizePayloadForGoogleCloud');
+    assert(pt.includes('toLowerCase') && pt.includes('PMG_PDPA_FORBIDDEN_CLOUD_FIELDS_LOWER'), 'sanitizePayloadForGoogleCloud must enforce case-insensitive field stripping');
+  });
+
+  test('v105 Stock Expiry 2-way Action Plan sync uses monotonic ActionPlanUpdatedAt and removes 151766 resurrection hack', () => {
+    const exp = fs.readFileSync(path.join(ROOT, 'js', 'expiry.js'), 'utf8');
+    const mob = fs.readFileSync(path.join(ROOT, 'expiry', 'expiry-mobile.js'), 'utf8');
+    const expSw = fs.readFileSync(path.join(ROOT, 'expiry', 'sw.js'), 'utf8');
+
+    assert(exp.includes("action: 'update_action_plan'") && exp.includes('actionPlanUpdatedAt'), 'js/expiry.js must push update_action_plan with actionPlanUpdatedAt');
+    assert(exp.includes('getExpiryEditsDelta') && exp.includes('archiveClearedExpiryToCloud') && exp.includes('loadExpiryArchiveFromCloud'), 'js/expiry.js must support Edits_Delta and archive actions');
+    assert(!exp.includes("removeClearedExpiryKey('151766')") && !exp.includes("KOTA SENTOSA|151766|26001|15/04/2028"), 'js/expiry.js must not hard-unblock 151766');
+    assert(mob.includes('update_action_plan') && mob.includes('getExpiryEditsDelta') && mob.includes('loadExpiryArchiveFromCloud'), 'expiry/expiry-mobile.js must support 2-way action plan sync & archive');
+    assert(!mob.includes("'151766'") && !mob.includes("KOTA SENTOSA|151766|26001|15/04/2028"), 'expiry/expiry-mobile.js must not hard-unblock 151766');
+    assert(expSw.includes('pmg-expiry-cache-v105'), 'expiry/sw.js must be bumped to pmg-expiry-cache-v105');
+
+    const inv = fs.readFileSync(path.join(ROOT, 'js', 'inventory.js'), 'utf8');
+    assert(inv.includes('pmg_inv_local_updated_at'), 'js/inventory.js must guard stale cloud params with pmg_inv_local_updated_at');
+  });
+
+  test('v105 SSJ Receiving enforces anti-clobber guard, v105 cache & barcode print queue', () => {
+    const rec = fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8');
+    const recHtml = fs.readFileSync(path.join(ROOT, 'receiving', 'index.html'), 'utf8');
+    const recSw = fs.readFileSync(path.join(ROOT, 'receiving', 'sw.js'), 'utf8');
+
+    assert(rec.includes('getSsjReceivingActive') && rec.includes('archivedBatchIds'), 'js/ssj-receiving.js must use getSsjReceivingActive and archivedBatchIds');
+    assert(rec.includes('ANTI-CLOBBER') || rec.includes('!remote'), 'js/ssj-receiving.js must guard against overwriting cloud when remote read fails');
+    assert(rec.includes('toggleBarcodePrint') && rec.includes('getBarcodePrintQueue') && rec.includes('exportXilnexBarcodePrintCsv'), 'js/ssj-receiving.js must expose barcode print toggle, queue, and Xilnex export');
+    assert(recHtml.includes('v105') && recHtml.includes('barcode-catalog.js'), 'receiving/index.html must load v105 and barcode-catalog.js');
+    assert(recSw.includes('pmg-receiving-cache-v105'), 'receiving/sw.js must be bumped to pmg-receiving-cache-v105');
+  });
+
+  test('v105 Barcode Catalog skips Xilnex banner, infers STRIP<K>, calculates print qty & exports exact Xilnex CSV', () => {
+    const bc = require(path.join(ROOT, 'js', 'barcode-catalog.js'));
+    const sampleCsv = [
+      '@@##Write Time:17122026 114450 ',
+      'Item Code,Barcode Lookup,Name,Type,Description,Brand,Category',
+      '128457 - BOX100,9551234567890,"ATRAZINE 10\'SX10",Stock,"",GENERIC,PHARMACY'
+    ].join('\r\n');
+
+    const cat = bc.parseFullBarcodeListCsv(sampleCsv, { sourceFile: 'sample.csv' });
+    assert.strictEqual(cat.stats.totalRows, 1, 'Must skip @@##Write Time banner and parse 1 SKU row');
+    assert(cat.byBase['128457'], 'Must index base code 128457');
+    const stripOpt = cat.byBase['128457'].uoms.find(u => u.code === '128457 - STRIP10');
+    assert(stripOpt && stripOpt.inferred === true && stripOpt.packSize === 10, 'Must auto-infer 128457 - STRIP10 from BOX100 + 10\'SX10');
+
+    assert.strictEqual(bc.calculatePrintQty(5, 100, 10), 50, '5 BOX100 -> 50 STRIP10');
+    assert.strictEqual(bc.calculatePrintQty(5, 100, 100), 5, '5 BOX100 -> 5 BOX100');
+    assert.strictEqual(bc.calculatePrintQty(5, 100, 14), '', 'Indivisible pack ratio must return blank for manual entry');
+
+    const xilnexCsv = bc.exportXilnexBarcodeCsv([{ itemCodeWithUom: '128457 - STRIP10', printQty: 50 }]);
+    assert.strictEqual(xilnexCsv, '\uFEFF,,128457 - STRIP10,50\r\n', 'Must match exact Xilnex UTF-8 BOM no-header Col C/D template');
+  });
+
+  await testAsync('v105 Monthly Stock Count PWA is non-blinded, exports exact 7-col Excel with live formula & has zero ../ leaks', async () => {
+    const { ctx, win } = createBrowserSandbox();
+    const excelSrc = fs.readFileSync(path.join(ROOT, 'js', 'exceljs.min.js'), 'utf8');
+    const scSrc = fs.readFileSync(path.join(ROOT, 'js', 'stock-count.js'), 'utf8');
+    vm.runInContext(excelSrc, ctx);
+    vm.runInContext(scSrc, ctx);
+
+    const { workbook, filename } = await win.pmgStockCount.buildMonthlyStockCheckWorkbook([
+      { itemCode: '128457 - BOX100', itemName: 'ATRAZINE TEST', uom: 'BOX100', systemQty: 10, ohQty: 8, remarks: 'FOUND IN STORE' }
+    ], 'DEC 2026');
+    assert.strictEqual(filename, 'MONTHLY STOCK CHECK DEC 2026.xlsx', 'Filename must follow MONTHLY STOCK CHECK <MMM YYYY>.xlsx');
+    const ws = workbook.getWorksheet('Sheet1');
+    assert(ws, 'Workbook must contain Sheet1');
+    const headers = [];
+    for (let c = 1; c <= 7; c++) headers.push(ws.getRow(1).getCell(c).value);
+    assert.strictEqual(JSON.stringify(headers), JSON.stringify(['Item Code', 'Item Name', 'Item Unit Of Measure', 'System Qty', 'OH Qty', 'Variance', 'Remarks']));
+    const varCell = ws.getRow(2).getCell(6).value;
+    assert(varCell && varCell.formula === 'E2-D2' && varCell.result === -2, 'Variance cell must use live Excel formula =E2-D2 with result -2');
+
+    const scMob = fs.readFileSync(path.join(ROOT, 'stock-count', 'stock-count-mobile.js'), 'utf8');
+    const scSw = fs.readFileSync(path.join(ROOT, 'stock-count', 'sw.js'), 'utf8');
+    assert(scMob.includes('blinded: false') && scMob.includes('System Qty'), 'Mobile Stock Count must keep System Qty visible (blinded: false)');
+    assert(scSw.includes('pmg-stock-count-cache-v105'), 'stock-count/sw.js must be bumped to pmg-stock-count-cache-v105');
+
+    // Zero ../ references in standalone expiry/ and stock-count/ directories
+    for (const dirName of ['expiry', 'stock-count']) {
+      const dirPath = path.join(ROOT, dirName);
+      for (const f of fs.readdirSync(dirPath)) {
+        if (!/\.(html|js|json)$/.test(f)) continue;
+        const txt = fs.readFileSync(path.join(dirPath, f), 'utf8');
+        assert(!txt.includes('../'), `Standalone ${dirName}/${f} must not contain ../ parent-path references`);
+      }
+    }
+
+    // Mirror parity checks
+    assert(fs.readFileSync(path.join(ROOT, 'js', 'data.js')).equals(fs.readFileSync(path.join(ROOT, 'expiry', 'data.js'))), 'expiry/data.js mirror mismatch');
+    assert(fs.readFileSync(path.join(ROOT, 'js', 'data.js')).equals(fs.readFileSync(path.join(ROOT, 'stock-count', 'data.js'))), 'stock-count/data.js mirror mismatch');
+    assert(fs.readFileSync(path.join(ROOT, 'js', 'promo-broadcast.js')).equals(fs.readFileSync(path.join(ROOT, 'promo', 'promo.js'))), 'promo/promo.js mirror mismatch');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

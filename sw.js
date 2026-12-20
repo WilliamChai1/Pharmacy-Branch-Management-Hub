@@ -1,7 +1,7 @@
 // sw.js — Service Worker for PMG Branch Operations & Management Hub
 'use strict';
 
-const CACHE_NAME = 'pmg-hub-cache-v104';
+const CACHE_NAME = 'pmg-hub-cache-v105';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -20,6 +20,9 @@ const STATIC_ASSETS = [
   './js/returns-cn.js',
   './js/pricing-intelligence.js',
   './js/expiry.js',
+  './js/barcode-catalog.js',
+  './js/barcode-scanner.js',
+  './js/stock-count.js',
   './js/ssj-receiving.js',
   './receiving/',
   './receiving/index.html',
@@ -69,7 +72,7 @@ self.addEventListener('fetch', event => {
   }
 
   // Always fetch live for Google Generative AI / Gemini API calls
-  if (url.hostname.includes('googleapis.com') || url.hostname.includes('google.com')) {
+  if (url.hostname.includes('googleapis.com') || url.hostname.includes('google.com') || url.hostname.includes('googleusercontent.com')) {
     return;
   }
 

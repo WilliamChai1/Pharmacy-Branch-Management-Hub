@@ -41,7 +41,7 @@
         <img src="./icon-192.png?v=98" alt="PMG Stock Expiry" class="w-16 h-16 mx-auto rounded-2xl shadow-lg">
         <div class="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200 text-[11px] font-extrabold">
           <span>PMG PHARMACY KOTA SENTOSA</span>
-          <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">v102</span>
+          <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">v105</span>
         </div>
         <h1 class="text-xl font-black text-slate-900 leading-tight">Mobile Stock Expiry Tracker</h1>
         <p class="text-xs text-slate-500 leading-relaxed">
@@ -96,7 +96,7 @@
             <div class="min-w-0">
               <div class="flex items-center gap-1.5">
                 <h1 class="text-sm font-black tracking-tight truncate">PMG Stock Expiry</h1>
-                <span class="px-1.5 py-0.5 rounded-full text-[9px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">v102</span>
+                <span class="px-1.5 py-0.5 rounded-full text-[9px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">v105</span>
               </div>
               <div class="flex items-center gap-2 text-[10px] text-rose-200">
                 <span id="mobStaffName" class="font-bold truncate">Staff</span>
@@ -164,8 +164,13 @@
           <i class="fa-solid fa-magnifying-glass text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
           <input type="search" id="mobSearchInput"
             oninput="window.pmgExpiryMobile.setSearch(this.value)"
-            placeholder="Search item code, product name, batch or plan…"
-            class="w-full pl-9 pr-3 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold outline-none focus:ring-2 focus:ring-rose-400 shadow-2xs">
+            placeholder="Scan barcode, item code, product name, batch or plan…"
+            class="w-full pl-9 pr-11 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold outline-none focus:ring-2 focus:ring-rose-400 shadow-2xs" />
+          <button type="button" onclick="window.PmgBarcodeScanner && window.PmgBarcodeScanner.scanIntoInput('mobSearchInput', (v) => window.pmgExpiryMobile.setSearch(v))"
+            title="Scan Product Barcode"
+            class="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs flex items-center justify-center shadow-xs cursor-pointer">
+            <i class="fa-solid fa-camera"></i>
+          </button>
         </div>
         <select id="mobPlanFilterSel" onchange="window.pmgExpiryMobile.setPlanFilter(this.value)"
           class="bg-white border border-slate-300 rounded-xl px-2.5 py-2.5 text-xs font-bold text-slate-700 outline-none shadow-2xs">
@@ -269,10 +274,12 @@
   <div id="mobToast" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold flex items-center gap-2 max-w-[92vw]"></div>
 
   <!-- Self-Contained Local Scripts (zero parent-directory references for isolated Vercel Root Directory: expiry) -->
-  <script src="./data.js?v=20261215_sheet_lock_v102"></script>
-  <script src="./seed_expiry_data.js?v=20261215_sheet_lock_v102"></script>
-  <script src="./hq_return_policy.js?v=20261215_sheet_lock_v102"></script>
-  <script src="./expiry-mobile.js?v=20261215_sheet_lock_v102"></script>
+  <script src="./data.js?v=20261220_sharded_v105"></script>
+  <script src="./seed_expiry_data.js?v=20261220_sharded_v105"></script>
+  <script src="./hq_return_policy.js?v=20261220_sharded_v105"></script>
+  <script src="./barcode-catalog.js?v=20261220_sharded_v105"></script>
+  <script src="./barcode-scanner.js?v=20261220_sharded_v105"></script>
+  <script src="./expiry-mobile.js?v=20261220_sharded_v105"></script>
 
   <script>
     if ('serviceWorker' in navigator) {

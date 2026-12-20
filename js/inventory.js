@@ -18,6 +18,7 @@ const INV_CLOUD_VAULT_KEY = 'PMG_INVENTORY_REPLENISHMENT_VAULT_KS01';
 const STORAGE_INV_SUPPLIER_OVERRIDES = 'pmg_inv_supplier_overrides';
 const STORAGE_INV_PARAMS = 'pmg_inv_params_v1';
 const STORAGE_INV_PO_HISTORY = 'pmg_inv_po_history_v1';
+const STORAGE_INV_LOCAL_UPDATED_AT = 'pmg_inv_local_updated_at';
 let invSupplierOverrides = {};
 let invPoHistoryLog = [];
 let invCloudPushTimer = null;
@@ -56,8 +57,10 @@ function loadInventoryCloudPrefs() {
 function saveInventoryParamsToLocal() {
   try {
     const p = getParams();
-    p.updatedAt = new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    p.updatedAt = nowIso;
     localStorage.setItem(STORAGE_INV_PARAMS, JSON.stringify(p));
+    localStorage.setItem(STORAGE_INV_LOCAL_UPDATED_AT, nowIso);
     localStorage.setItem(STORAGE_INV_SUPPLIER_OVERRIDES, JSON.stringify(invSupplierOverrides));
     localStorage.setItem(STORAGE_INV_PO_HISTORY, JSON.stringify(invPoHistoryLog.slice(0, 50)));
     scheduleInventoryCloudPush();
@@ -78,6 +81,7 @@ async function pushInventoryConfigToGoogleCloud(silent = true) {
     const session = typeof getSession === 'function' ? getSession() : null;
     const updatedBy = (session && session.displayName) || 'Pharmacist';
     const nowIso = new Date().toISOString();
+    try { localStorage.setItem(STORAGE_INV_LOCAL_UPDATED_AT, nowIso); } catch (_) {}
     const payload = {
       version: '1.0',
       lastUpdated: nowIso,
@@ -129,16 +133,23 @@ async function syncInventoryConfigWithGoogleCloud(silent = true) {
         localStorage.setItem(STORAGE_INV_PO_HISTORY, JSON.stringify(invPoHistoryLog));
       }
       if (cloudCfg.params && typeof cloudCfg.params === 'object') {
-        localStorage.setItem(STORAGE_INV_PARAMS, JSON.stringify(cloudCfg.params));
-        if (typeof document !== 'undefined') {
-          ['paramSalesWindow', 'paramLeadTime', 'paramSafetyDays', 'paramTargetDays'].forEach(id => {
-            const el = document.getElementById(id);
-            const k = id === 'paramSalesWindow' ? 'salesWindow' : id === 'paramLeadTime' ? 'leadTime' : id === 'paramSafetyDays' ? 'safetyDays' : 'targetDays';
-            if (el && cloudCfg.params[k] !== undefined) el.value = cloudCfg.params[k];
-          });
-          if (typeof cloudCfg.params.zeroSalesStrict === 'boolean') {
-            const strictEl = document.getElementById('paramZeroSalesStrict');
-            if (strictEl) strictEl.checked = cloudCfg.params.zeroSalesStrict;
+        const localTs = (() => { try { return localStorage.getItem(STORAGE_INV_LOCAL_UPDATED_AT) || ''; } catch (_) { return ''; } })();
+        const shouldApplyCloudParams = !localTs || !cloudCfg.lastUpdated || String(cloudCfg.lastUpdated) >= String(localTs);
+        if (shouldApplyCloudParams) {
+          localStorage.setItem(STORAGE_INV_PARAMS, JSON.stringify(cloudCfg.params));
+          if (cloudCfg.lastUpdated) {
+            try { localStorage.setItem(STORAGE_INV_LOCAL_UPDATED_AT, String(cloudCfg.lastUpdated)); } catch (_) {}
+          }
+          if (typeof document !== 'undefined') {
+            ['paramSalesWindow', 'paramLeadTime', 'paramSafetyDays', 'paramTargetDays'].forEach(id => {
+              const el = document.getElementById(id);
+              const k = id === 'paramSalesWindow' ? 'salesWindow' : id === 'paramLeadTime' ? 'leadTime' : id === 'paramSafetyDays' ? 'safetyDays' : 'targetDays';
+              if (el && cloudCfg.params[k] !== undefined) el.value = cloudCfg.params[k];
+            });
+            if (typeof cloudCfg.params.zeroSalesStrict === 'boolean') {
+              const strictEl = document.getElementById('paramZeroSalesStrict');
+              if (strictEl) strictEl.checked = cloudCfg.params.zeroSalesStrict;
+            }
           }
         }
       }

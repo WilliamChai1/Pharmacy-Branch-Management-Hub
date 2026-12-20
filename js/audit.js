@@ -1469,3 +1469,13 @@ window.PMG_HQ_AUDIT_RUBRIC_200 = PMG_HQ_AUDIT_RUBRIC_200;
 window.computeAutoAuditRiskScore = computeAutoAuditRiskScore;
 window.renderAuditFy2027RiskDetector = renderAuditFy2027RiskDetector;
 window.sendPreAuditFixListWhatsApp = sendPreAuditFixListWhatsApp;
+
+// v105: Ensure 5S audit changes flush cleanly to Google Cloud when available
+function notifyAuditCloudSync_() {
+  try {
+    if (typeof window !== 'undefined' && typeof window.syncAuditFromCloud === 'function') {
+      clearTimeout(window.__pmgAuditSyncTimer);
+      window.__pmgAuditSyncTimer = setTimeout(() => { window.syncAuditFromCloud().catch(() => {}); }, 800);
+    }
+  } catch (_) {}
+}

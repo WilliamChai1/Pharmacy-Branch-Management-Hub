@@ -423,7 +423,7 @@
         const curPlan = String(it.actionPlan || '').trim();
         const editPlanTs = e.actionPlanUpdatedAt ? new Date(e.actionPlanUpdatedAt).getTime() : editTs;
         const itemPlanTs = it.actionPlanUpdatedAt ? new Date(it.actionPlanUpdatedAt).getTime() : itemTs;
-        if (editPlanTs >= itemPlanTs || isDefaultOrEmptyActionPlan(curPlan) || (!isDefaultOrEmptyActionPlan(editPlan) && !itemPlanTs)) {
+        if (editPlanTs > itemPlanTs || (editPlanTs === itemPlanTs && editPlan !== curPlan && !isDefaultOrEmptyActionPlan(editPlan)) || (!itemPlanTs && !curPlan)) {
           it.actionPlan = editPlan;
           if (e.actionPlanUpdatedAt || e.lastUpdated) it.actionPlanUpdatedAt = e.actionPlanUpdatedAt || e.lastUpdated;
         }
@@ -1000,7 +1000,7 @@
     ];
     const defaultUnblocked = [
       '112551', '3952', 'ROW_3952', '1076', 'ROW_1076', '14', 'N/A', 'ROW_UNDEFINED', 'ROW_NULL',
-      '17', 'ROW_17', '151766', 'ROW_3526', 'ROW_4086', 'KOTA SENTOSA|151766|26001|15/04/2028'
+      '17', 'ROW_17', 'ROW_3526', 'ROW_4086'
     ];
     canonicalCleared.forEach(k => clearedKeys.add(k.toUpperCase()));
     if (!isMasterMode) {
@@ -1023,11 +1023,7 @@
       if (!it.rowId || String(it.rowId).trim() === '' || String(it.rowId) === 'undefined') {
         it.rowId = `mob_${i}_${Date.now()}`;
       }
-      if (String(it.itemCode).trim() === '151766' && (Number(it.quantity) === 0 || it.status === 'DONE' || it.status === 'Cleared')) {
-        it.quantity = 5;
-        it.status = 'Active';
-        delete it.clearedAt;
-      }
+      // v105: Removed hardcoded 151766 resurrection hack — sheet status is authoritative.
 
       const b = it.branch.toUpperCase();
       const c = normalizeProductCode(it.itemCode);
@@ -1153,8 +1149,11 @@
     }
 
     const payload = {
-      action: isDone ? 'mark_cleared' : 'update_qty',
+      action: isDone ? 'mark_cleared' : (extra.actionPlan !== undefined && extra.quantity === undefined && extra.expiryDate === undefined ? 'update_action_plan' : 'update_qty'),
       subAction: isDone ? 'mark_cleared' : 'update_qty',
+      clientVersion: 105,
+      itemKey: getExpiryItemKey(item),
+      actionPlanUpdatedAt: item.actionPlanUpdatedAt || new Date().toISOString(),
       rowId: numRowId,
       branch: item.branch || 'Kota Sentosa',
       itemCode: item.itemCode || '',
@@ -1204,32 +1203,103 @@
         }),
         redirect: 'follow'
       });
-      return Boolean(res && res.ok);
+      if (!res || !res.ok) return false;
+      const json = await res.json().catch(() => null);
+      return Boolean(json && json.success === true);
     } catch (_) {
       return false;
     }
   }
 
-  function _fetchSheetRows(branchParam = 'all', timeoutMs = 25000) {
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-    return fetch(
-      `${PMG_EXPIRY_API_URL}?action=getExpiry&branch=${encodeURIComponent(branchParam || 'all')}`,
-      controller ? { method: 'GET', signal: controller.signal } : { method: 'GET' }
-    )
-      .then(async res => {
+  const LS_ARCHIVE_WM_KEY = 'pmg_expiry_archive_wm_v105';
+  const LS_ARCHIVED_KEYS = 'pmg_expiry_archived_keys_v105';
+
+  function purgeArchivedExpiryKeys(keys, watermark) {
+    if (watermark) { try { localStorage.setItem(LS_ARCHIVE_WM_KEY, String(watermark)); } catch (_) {} }
+    if (!Array.isArray(keys) || !keys.length) return;
+    const upper = new Set(keys.map(k => String(k || '').trim().toUpperCase()).filter(Boolean));
+    try {
+      const prev = new Set(JSON.parse(localStorage.getItem(LS_ARCHIVED_KEYS) || '[]'));
+      upper.forEach(k => prev.add(k));
+      localStorage.setItem(LS_ARCHIVED_KEYS, JSON.stringify(Array.from(prev).slice(-4000)));
+    } catch (_) {}
+    expiryItems = expiryItems.filter(it => {
+      if (!it) return false;
+      const k = getExpiryItemKey(it).toUpperCase();
+      return !upper.has(k);
+    });
+    upper.forEach(k => { delete userEdits[k]; clearedKeys.delete(k); });
+    persistLocalEdits();
+  }
+
+  async function _fetchSheetRows(branchParam = 'all', timeoutMs = 25000) {
+    const allItems = [];
+    let offset = 0;
+    const limit = 1000;
+    for (let page = 0; page < 20; page++) {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      try {
+        const res = await fetch(
+          `${PMG_EXPIRY_API_URL}?action=getExpiry&branch=${encodeURIComponent(branchParam || 'all')}&status=Active&offset=${offset}&limit=${limit}&_t=${Date.now()}`,
+          controller ? { method: 'GET', signal: controller.signal } : { method: 'GET' }
+        );
         if (timer) clearTimeout(timer);
-        if (res && res.ok) {
-          const data = await res.json().catch(() => null);
-          if (data && data.success && Array.isArray(data.items)) return data.items;
+        if (!res || !res.ok) return page === 0 ? null : allItems;
+        const data = await res.json().catch(() => null);
+        if (!data || !data.success || !Array.isArray(data.items)) return page === 0 ? null : allItems;
+        data.items.forEach(x => allItems.push(x));
+        if (Array.isArray(data.tombstones) || data.archiveWatermark) {
+          const archKeys = (data.tombstones || []).filter(t => t && t.action === 'ARCHIVED').map(t => t.key);
+          if (archKeys.length || data.archiveWatermark) purgeArchivedExpiryKeys(archKeys, data.archiveWatermark);
         }
-        return null;
-      })
-      .catch(err => {
+        if (!data.hasMore || data.items.length < limit) break;
+        offset += limit;
+      } catch (err) {
         if (timer) clearTimeout(timer);
         console.warn('[Expiry Mobile] Sheet fetch notice:', err?.message || err);
-        return null;
-      });
+        return page === 0 ? null : allItems;
+      }
+    }
+    return allItems;
+  }
+
+  async function fetchExpiryEditsDelta(branchParam = 'all') {
+    try {
+      const res = await fetch(`${PMG_EXPIRY_API_URL}?action=getExpiryEditsDelta&branch=${encodeURIComponent(branchParam || 'all')}&_t=${Date.now()}`);
+      if (!res || !res.ok) return null;
+      const json = await res.json().catch(() => null);
+      if (!json || !json.success) return null;
+      if (json.edits && typeof json.edits === 'object') {
+        const merged = mergeEditsMaps(userEdits, json.edits);
+        if (merged.cloudNewer) {
+          userEdits = merged.merged;
+          persistLocalEdits();
+          applyUserEdits(expiryItems);
+        }
+      }
+      if (Array.isArray(json.archivedKeys) && json.archivedKeys.length) {
+        purgeArchivedExpiryKeys(json.archivedKeys, json.archiveWatermark);
+      }
+      return json;
+    } catch (_) { return null; }
+  }
+
+  async function loadExpiryArchiveFromCloud(year) {
+    try {
+      const y = String(year || new Date().getFullYear());
+      const res = await fetch(`${PMG_EXPIRY_API_URL}?action=getExpiryArchive&branch=${encodeURIComponent(filterState.branch || 'all')}&year=${encodeURIComponent(y)}&offset=0&limit=200&_t=${Date.now()}`);
+      if (!res || !res.ok) return { success: false, items: [] };
+      const json = await res.json().catch(() => null);
+      if (json && json.success && Array.isArray(json.items)) {
+        if (typeof alert === 'function') {
+          const preview = json.items.slice(0, 12).map(it => `• ${it.itemCode} ${it.itemDescription} (${it.status})`).join('\n');
+          alert(`Archived Cleared SKUs (${y}): ${json.total || json.items.length}\n\n${preview || 'None archived yet.'}`);
+        }
+        return json;
+      }
+    } catch (_) {}
+    return { success: false, items: [] };
   }
 
   function replaceWithSheetMaster(remoteList, scopeBranch = 'all') {
@@ -1293,6 +1363,7 @@
         const branchParam = filterState.branch === 'all' ? 'all' : filterState.branch;
         const sheetPromise = _fetchSheetRows(branchParam, 25000);
         const vaultPromise = readCloudVault().catch(() => null);
+        fetchExpiryEditsDelta(branchParam).catch(() => {});
 
         // STAGE 1 (~300ms): Reconcile Cloud Vault immediately so Action Plans/Qty appear right away
         const prefetchedVault = await vaultPromise;
@@ -2068,6 +2139,8 @@
       renderApp();
     }
     syncWithCloud(false);
+    if (typeof window !== 'undefined' && window.PmgBarcodeCatalog) window.PmgBarcodeCatalog.syncCatalogFromCloud(false).catch(() => {});
+    if (typeof window !== 'undefined' && window.PmgBarcodeScanner && typeof document !== 'undefined') window.PmgBarcodeScanner.attachToSearchInput(document.getElementById('mobSearchInput'), (v) => setSearch(v));
   }
 
   function boot() {
@@ -2088,6 +2161,9 @@
           syncWithCloud(false);
         }
       });
+      if (typeof setInterval === 'function') {
+        setInterval(() => { if (currentSession && typeof document !== 'undefined' && !document.hidden) fetchExpiryEditsDelta(filterState.branch || 'all').then(() => { renderApp(); }).catch(() => {}); }, 30000);
+      }
       window.addEventListener('pagehide', () => {
         persistFilterState();
         persistCachedItems();
@@ -2108,6 +2184,8 @@
     handleLogin,
     handleLogout,
     syncWithCloud,
+    fetchExpiryEditsDelta,
+    loadExpiryArchiveFromCloud,
     commitActionPlan,
     onActionPlanTyping,
     applyQuickActionChip,

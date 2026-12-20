@@ -1,966 +1,895 @@
 // ══════════════════════════════════════════════════════════════════════════════
-// PMG Pharmacy - Master Stock Expiry Tracker & Monthly Categorizer Web API v2.0
-// Sheet: Master_Expiry + Auto-generated Monthly Tabs (AUG 2026, SEP 2026, etc.)
+// PMG Pharmacy — Sharded Stock Expiry Tracker Web API v3.0 (v105)
+// Routed dynamically via PMG_DB_Registry -> PMG_DB_Stock_Expiry_Active & Archive_YYYY
+// Strictly non-patient operational data. Supports Active-only bounded getRange() reads,
+// offset/limit pagination, monotonic LastUpdated + ActionPlanUpdatedAt, Edits_Delta,
+// and transactional Write -> Verify -> Remove archiving.
 // ══════════════════════════════════════════════════════════════════════════════
 
-const MASTER_TAB = 'Master_Expiry';
-const MONTH_NAMES = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-const HEADERS = ['Branch', 'Batch number', 'Item code', 'Item description', 'Expiry date', 'Quantity', 'Source File', 'Status', 'LastUpdated', 'UpdatedBy', 'Action Plan', 'Offered Price'];
-const MONTHLY_HEADERS = ['Batch number', 'Item code', 'Item description', 'Expiry date', 'Quantity', 'Source File', 'Branch'];
+const PMG_DB_REGISTRY_ID = '11-b-eXQ5aArWWkEB0PjUVuSyS5I_STAwlGEWGqOm8pw';
+const REGISTRY_CACHE_KEY = 'PMG_DB_REGISTRY_EXPIRY_V1';
+const REGISTRY_CACHE_TTL = 21600; // 6 hours
+const SCHEMA_VERSION = 3;
+const MIN_CLIENT_VERSION = 105;
+
+const ACTIVE_EXPIRY_TAB = 'Active_Expiry';
+const ARCHIVED_EXPIRY_TAB = 'Archived_Expiry';
+const EDITS_META_TAB = 'Edits_Meta';
+const EDITS_DELTA_TAB = 'Edits_Delta';
+const LEGACY_MASTER_TAB = 'Master_Expiry';
+
+const ACTIVE_HEADERS = [
+  'Branch', 'Batch number', 'Item code', 'Item description', 'Expiry date',
+  'Quantity', 'Source File', 'Status', 'LastUpdated', 'UpdatedBy',
+  'Action Plan', 'Offered Price', 'ActionPlanUpdatedAt', 'ItemKey'
+];
+const ARCHIVED_HEADERS = ACTIVE_HEADERS.concat(['ArchivedAt', 'ArchivedBy']);
+const EDITS_META_HEADERS = ['Key', 'ValueJson', 'UpdatedAt', 'UpdatedBy'];
+const EDITS_DELTA_HEADERS = [
+  'ItemKey', 'Branch', 'ItemCode', 'BatchNumber', 'ExpiryDate',
+  'ActionPlan', 'ActionPlanUpdatedAt', 'OfferedPrice', 'Quantity',
+  'Status', 'Cleared', 'LastUpdated', 'UpdatedBy'
+];
+
+const MONTH_NAMES = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 
 function onOpen() {
   SpreadsheetApp.getUi()
-    .createMenu('PMG Expiry Tracker')
-    .addItem('🔄 Rebuild Monthly Tabs', 'menuRebuildTabs')
-    .addItem('🧹 Clean/Reset Master Sheet', 'menuResetMaster')
+    .createMenu('PMG Expiry Tracker v3')
+    .addItem('📦 Archive Cleared / DONE SKUs', 'menuArchiveCleared')
+    .addItem('🔄 Clear Registry Cache', 'clearRegistryCache_')
     .addToUi();
 }
 
-function menuRebuildTabs() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  distributeToMonthlyTabs(ss);
-  SpreadsheetApp.getUi().alert('✅ Monthly tabs rebuilt successfully!');
-}
-
-function menuResetMaster() {
-  const ui = SpreadsheetApp.getUi();
-  const res = ui.alert('Reset Master Sheet', 'Are you sure you want to clear Master_Expiry and remove test rows?', ui.ButtonSet.YES_NO);
-  if (res === ui.Button.YES) {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    let sheet = ss.getSheetByName(MASTER_TAB);
-    if (sheet) sheet.clear();
-    else sheet = ss.insertSheet(MASTER_TAB);
-    sheet.appendRow(HEADERS);
-    sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight('bold');
-    ui.alert('Master sheet has been reset to empty with headers.');
-  }
+function menuArchiveCleared() {
+  const res = archiveClearedExpiry_({ branch: 'all', updatedBy: 'Sheet Menu', maxRows: 200 });
+  SpreadsheetApp.getUi().alert(
+    res.success
+      ? `Archived ${res.archivedCount} cleared row(s) safely. Remaining: ${res.remainingEligible || 0}`
+      : `Archive aborted: ${res.error}`
+  );
 }
 
 function doOptions(e) {
   return ContentService.createTextOutput('').setMimeType(ContentService.MimeType.TEXT);
 }
 
-function doGet(e) {
-  try {
-    // ── ACTION: PROXY TEDA REPORT DATA ──
-    const action = (e.parameter && e.parameter.action ? e.parameter.action : '').trim();
-    if (action === 'proxyTeda') {
-      const rid = (e.parameter.rid || '').trim();
-      if (!rid) {
-        return buildResponse({ success: false, error: 'Missing rid parameter' });
-      }
-      try {
-        const endpoint = 'https://sg-app.qiaolz.com/report/result2?rid=' + encodeURIComponent(rid) + '&mac=&lang=&v=3.0.0';
-        const res = UrlFetchApp.fetch(endpoint, {
-          method: 'get',
-          headers: {
-            'Referer': 'https://sg-report.qiaolz.com/'
-          },
-          muteHttpExceptions: true
-        });
-        const bytes = res.getContent();
-        const base64Data = Utilities.base64Encode(bytes);
-        return buildResponse({ success: true, rid: rid, data: base64Data, size: bytes.length });
-      } catch (fErr) {
-        return buildResponse({ success: false, error: fErr.message });
-      }
-    }
-
-    // ── ACTION: GET PATIENT APPOINTMENTS & TODAY QUEUE ──
-    if (action === 'getAppointments') {
-      const ss = SpreadsheetApp.getActiveSpreadsheet();
-      let aptSheet = ss.getSheetByName('Patient_Appointments');
-      if (!aptSheet) {
-        return buildResponse({ success: true, count: 0, appointments: [] });
-      }
-      const data = aptSheet.getDataRange().getValues();
-      if (data.length <= 1) return buildResponse({ success: true, count: 0, appointments: [] });
-
-      const branchParam = (e.parameter.branch || '').trim().toLowerCase();
-      const dateParam = (e.parameter.date || '').trim();
-
-      const apts = [];
-      for (let i = 1; i < data.length; i++) {
-        const row = data[i];
-        if (!row || !row[0]) continue;
-        const aptStatus = String(row[11] || 'Scheduled').trim();
-        if (aptStatus === 'DELETED') continue;
-
-        const b = String(row[5] || '').trim();
-        const d = String(row[6] || '').trim();
-
-        if (branchParam && branchParam !== 'all' && b.toLowerCase() !== branchParam) continue;
-        if (dateParam && dateParam !== 'all' && d !== dateParam) continue;
-
-        apts.push({
-          rowId: i + 1,
-          id: String(row[0] || ''),
-          patientId: String(row[1] || ''),
-          patientName: String(row[2] || ''),
-          patientPhone: String(row[3] || ''),
-          patientIc: String(row[4] || ''),
-          branch: b || 'Kota Sentosa',
-          date: d,
-          time: String(row[7] || ''),
-          purpose: String(row[8] || ''),
-          service: String(row[9] || ''),
-          pharmacist: String(row[10] || ''),
-          status: String(row[11] || 'Scheduled'),
-          statusUpdatedAt: String(row[12] || ''),
-          notes: String(row[13] || ''),
-          bookingType: String(row[14] || 'in_person'),
-          createdAt: String(row[15] || ''),
-          lastUpdated: String(row[16] || ''),
-          updatedBy: String(row[17] || '')
-        });
-      }
-      return buildResponse({ success: true, count: apts.length, appointments: apts });
-    }
-
-    // ── ACTION: GET PRICING MATRIX ──
-    if (action === 'getPricingMatrix') {
-      const ss = SpreadsheetApp.getActiveSpreadsheet();
-      let pSheet = ss.getSheetByName('Pricing_Matrix');
-      if (!pSheet) {
-        return buildResponse({ success: true, count: 0, skus: [] });
-      }
-      const data = pSheet.getDataRange().getValues();
-      if (data.length <= 1) return buildResponse({ success: true, count: 0, skus: [] });
-
-      const skus = [];
-      for (let i = 1; i < data.length; i++) {
-        const row = data[i];
-        if (!row || (!row[0] && !row[1])) continue;
-        const code = String(row[0] || '').trim();
-        const name = String(row[1] || '').trim();
-        const cost = parseFloat(row[5]) || 0;
-        const sp = parseFloat(row[6]) || 0;
-        const nonMemberSp = parseFloat(row[7]) || (sp > 0 ? parseFloat((sp * 1.1).toFixed(2)) : 0);
-
-        skus.push({
-          rowId: i + 1,
-          id: 'sku-' + (code ? code.replace(/[^a-zA-Z0-9_-]/g, '_') : i),
-          code: code || 'N/A',
-          name: name || 'Untitled Item',
-          brand: String(row[2] || 'General').trim(),
-          category: String(row[3] || 'General OTC').trim(),
-          supplier: String(row[4] || 'Direct').trim(),
-          costPrice: cost,
-          standardSp: sp,
-          currentBranchSp: sp,
-          nonMemberSp: nonMemberSp,
-          supermarketPrice: row[9] ? parseFloat(row[9]) : null,
-          chainPharmacyPrice: row[10] ? parseFloat(row[10]) : null,
-          strategyTag: String(row[11] || 'core_rx').trim(),
-          competitorName: String(row[12] || 'Farley / Emart / Watsons').trim(),
-          notes: String(row[13] || '').trim(),
-          lastUpdated: String(row[14] || ''),
-          updatedBy: String(row[15] || '')
-        });
-      }
-      return buildResponse({ success: true, count: skus.length, skus: skus });
-    }
-
-    // ── ACTION: GET JOB APPLICATIONS ──
-    if (action === 'getJobApplications' || action === 'getJobApplicants') {
-      const recSheet = ss.getSheetByName('Job_Applicants') || ss.getSheetByName('Job_Applications');
-      if (!recSheet) {
-        return buildResponse({ success: true, count: 0, applications: [] });
-      }
-      const data = recSheet.getDataRange().getValues();
-      if (data.length <= 1) return buildResponse({ success: true, count: 0, applications: [] });
-
-      const headerRow = data[0].map(h => String(h || '').trim().toLowerCase());
-      const colMap = {};
-      headerRow.forEach((h, idx) => {
-        if (h.includes('id') || h.includes('app_id') || h.includes('application')) colMap.id = colMap.id ?? idx;
-        if (h.includes('applied') || h.includes('timestamp') || h.includes('date')) colMap.appliedAt = colMap.appliedAt ?? idx;
-        if (h.includes('name')) colMap.name = colMap.name ?? idx;
-        if (h.includes('position')) colMap.position = colMap.position ?? idx;
-        if (h.includes('branch')) colMap.preferredBranch = colMap.preferredBranch ?? idx;
-        if (h.includes('ic') || h.includes('nric')) colMap.ic = colMap.ic ?? idx;
-        if (h.includes('phone') || h.includes('tel') || h.includes('mobile')) colMap.phone = colMap.phone ?? idx;
-        if (h.includes('email')) colMap.email = colMap.email ?? idx;
-        if (h.includes('dob') || h.includes('birth')) colMap.dob = colMap.dob ?? idx;
-        if (h.includes('age')) colMap.age = colMap.age ?? idx;
-        if (h.includes('gender')) colMap.gender = colMap.gender ?? idx;
-        if (h.includes('race')) colMap.race = colMap.race ?? idx;
-        if (h.includes('status')) colMap.status = colMap.status ?? idx;
-        if (h.includes('score')) colMap.aiScore = colMap.aiScore ?? idx;
-        if (h.includes('verdict')) colMap.aiVerdict = colMap.aiVerdict ?? idx;
-        if (h.includes('spm')) colMap.spm = colMap.spm ?? idx;
-        if (h.includes('education') || h.includes('qual')) colMap.highestQual = colMap.highestQual ?? idx;
-        if (h.includes('work') || h.includes('history') || h.includes('employment')) colMap.workHistory = colMap.workHistory ?? idx;
-        if (h.includes('lang')) colMap.languages = colMap.languages ?? idx;
-        if (h.includes('smok')) colMap.smokes = colMap.smokes ?? idx;
-        if (h.includes('resume') || h.includes('doc') || h.includes('file')) colMap.resumeUrl = colMap.resumeUrl ?? idx;
-        if (h.includes('payload') || h.includes('json')) colMap.payload = colMap.payload ?? idx;
-      });
-
-      const apps = [];
-      for (let i = 1; i < data.length; i++) {
-        const row = data[i];
-        if (!row || !row[0]) continue;
-        let appObj = null;
-        const pCol = colMap.payload !== undefined ? colMap.payload : 20;
-        try {
-          if (row[pCol]) appObj = JSON.parse(row[pCol]);
-        } catch (_) {}
-
-        if (!appObj) {
-          appObj = {
-            id: String(row[colMap.id ?? 0] || '').trim(),
-            appliedAt: String(row[colMap.appliedAt ?? 1] || '').trim(),
-            name: String(row[colMap.name ?? 2] || '').trim(),
-            position: String(row[colMap.position ?? 3] || '').trim(),
-            preferredBranch: String(row[colMap.preferredBranch ?? 4] || 'Kota Sentosa').trim(),
-            ic: String(row[colMap.ic ?? 5] || '').trim(),
-            phone: String(row[colMap.phone ?? 6] || '').trim(),
-            email: String(row[colMap.email ?? 7] || '').trim(),
-            dob: String(row[colMap.dob ?? 8] || '').trim(),
-            age: row[colMap.age ?? 9] || '',
-            gender: String(row[colMap.gender ?? 10] || '').trim(),
-            race: String(row[colMap.race ?? 11] || '').trim(),
-            status: String(row[colMap.status ?? 12] || 'new').trim(),
-            aiScore: row[colMap.aiScore ?? 13] || null,
-            aiVerdict: String(row[colMap.aiVerdict ?? 14] || '').trim(),
-            spm: String(row[colMap.spm ?? 15] || '').trim(),
-            highestQual: String(row[colMap.highestQual ?? 16] || '').trim(),
-            workHistory: String(row[colMap.workHistory ?? 17] || '').trim(),
-            languages: String(row[colMap.languages ?? 18] || '').trim(),
-            smokes: String(row[colMap.smokes ?? 19] || 'No').trim()
-          };
-        }
-
-        const rUrl = colMap.resumeUrl !== undefined ? String(row[colMap.resumeUrl] || '').trim() : '';
-        if (rUrl) {
-          appObj.resumeUrl = rUrl;
-          if (!Array.isArray(appObj.docs) || appObj.docs.length === 0) {
-            appObj.docs = [{ field: 'fileResume', name: 'Uploaded_Resume.pdf', url: rUrl, type: 'application/pdf' }];
-          }
-        }
-        apps.push(appObj);
-      }
-      return buildResponse({ success: true, count: apps.length, applications: apps });
-    }
-
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const branch = (e.parameter.branch || '').trim();
-    const status = (e.parameter.status || '').trim(); // 'Active', 'Cleared', or '' (all)
-    
-    let sheet = ss.getSheetByName(MASTER_TAB);
-    if (!sheet) {
-      sheet = ss.insertSheet(MASTER_TAB);
-      sheet.appendRow(HEADERS);
-      return buildResponse({ success: true, count: 0, items: [] });
-    }
-
-    const data = sheet.getDataRange().getValues();
-    if (data.length <= 1) return buildResponse({ success: true, count: 0, items: [] });
-
-    const headers = data[0].map(h => String(h).toLowerCase().trim());
-    const branchIdx = headers.indexOf('branch');
-    const batchIdx  = headers.indexOf('batch number');
-    const codeIdx   = headers.indexOf('item code');
-    const descIdx   = headers.indexOf('item description');
-    const expIdx    = headers.indexOf('expiry date');
-    const qtyIdx    = headers.indexOf('quantity');
-    const fileIdx   = headers.indexOf('source file');
-    const statIdx   = headers.indexOf('status');
-    const planIdx   = headers.indexOf('action plan');
-    const priceIdx  = headers.indexOf('offered price');
-
-    const items = [];
-    for (let i = 1; i < data.length; i++) {
-      const row = data[i];
-      const rBranch = String(row[branchIdx] || '').trim();
-      const rStatus = String(row[statIdx] || 'Active').trim();
-
-      if (branch && branch.toLowerCase() !== 'all' && rBranch.toLowerCase() !== branch.toLowerCase()) continue;
-      if (status) {
-        const sLower = status.toLowerCase();
-        const rLower = rStatus.toLowerCase();
-        if (sLower === 'active') {
-          if (rLower === 'cleared' || rLower === 'done' || rLower === 'completed') continue;
-        } else if (rLower !== sLower) {
-          continue;
-        }
-      }
-
-      items.push({
-        rowId: i + 1,
-        branch: rBranch || 'Kota Sentosa',
-        batchNumber: String(row[batchIdx] !== undefined ? row[batchIdx] : 'N/A'),
-        itemCode: String(row[codeIdx] !== undefined ? row[codeIdx] : 'N/A'),
-        itemDescription: String(row[descIdx] || ''),
-        expiryDate: formatDate(row[expIdx]),
-        quantity: parseFloat(row[qtyIdx]) || 0,
-        sourceFile: String(row[fileIdx] || ''),
-        status: rStatus || 'Active',
-        actionPlan: planIdx !== -1 && row[planIdx] ? String(row[planIdx]).trim() : '',
-        offeredPrice: priceIdx !== -1 && row[priceIdx] && !isNaN(parseFloat(row[priceIdx])) ? parseFloat(row[priceIdx]) : undefined
-      });
-    }
-
-    return buildResponse({ success: true, count: items.length, items: items });
-  } catch (err) {
-    return buildResponse({ success: false, error: err.message });
-  }
+// ── REGISTRY & SHARD ROUTING (CACHED 6H) ──
+function clearRegistryCache_() {
+  try { CacheService.getScriptCache().remove(REGISTRY_CACHE_KEY); } catch (_) {}
 }
 
-function doPost(e) {
-  try {
-    const payload = JSON.parse(e.postData.contents);
-    const action = payload.action || 'batch_insert';
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    let sheet = ss.getSheetByName(MASTER_TAB);
-    if (!sheet) {
-      sheet = ss.insertSheet(MASTER_TAB);
-      sheet.appendRow(HEADERS);
-      sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight('bold');
-    }
-
-    const now = new Date().toISOString();
-    const updatedBy = payload.updatedBy || 'Staff';
-
-    // ── ACTION: CLEAR ALL ──
-    if (action === 'clear_all') {
-      sheet.clear();
-      sheet.appendRow(HEADERS);
-      sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight('bold');
-      return buildResponse({ success: true, message: 'Master sheet cleared.' });
-    }
-
-    // ── ACTION: BATCH INSERT ──
-    if (action === 'batch_insert') {
-      const items = payload.items || [];
-      const rowsToAdd = [];
-      items.forEach(it => {
-        const offPrice = it.offeredPrice !== undefined ? it.offeredPrice : (it.clearancePrice !== undefined ? it.clearancePrice : '');
-        rowsToAdd.push([
-          it.branch || 'Kota Sentosa',
-          it.batchNumber || 'N/A',
-          it.itemCode || 'N/A',
-          it.itemDescription || it.itemName || '',
-          formatDate(it.expiryDate),
-          parseFloat(it.quantity) || 0,
-          it.sourceFile || 'Direct Upload',
-          it.status || 'Active',
-          now,
-          updatedBy,
-          it.actionPlan || '',
-          offPrice
-        ]);
-      });
-
-      if (rowsToAdd.length > 0) {
-        if (sheet.getLastColumn() < HEADERS.length) {
-          sheet.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]).setFontWeight('bold');
-        }
-        sheet.getRange(sheet.getLastRow() + 1, 1, rowsToAdd.length, HEADERS.length).setValues(rowsToAdd);
-        if (!payload.skipDistribution) {
-          distributeToMonthlyTabs(ss);
-        }
+function getRegistryMap_(forceRefresh) {
+  const cache = (() => { try { return CacheService.getScriptCache(); } catch (_) { return null; } })();
+  if (!forceRefresh && cache) {
+    try {
+      const hit = cache.get(REGISTRY_CACHE_KEY);
+      if (hit) {
+        const parsed = JSON.parse(hit);
+        if (parsed && parsed.EXPIRY_ACTIVE) return parsed;
       }
-      return buildResponse({ success: true, count: rowsToAdd.length });
-    }
-
-    // ── ACTION: REBUILD MONTHLY TABS ──
-    if (action === 'rebuild_tabs') {
-      distributeToMonthlyTabs(ss);
-      return buildResponse({ success: true, message: 'Monthly tabs rebuilt.' });
-    }
-
-    // ── ACTION: UPDATE QTY / MARK CLEARED / UPDATE EXPIRY / UPDATE ITEM ──
-    if (action === 'update_qty' || action === 'mark_cleared' || action === 'update_expiry' || action === 'update_item' || action === 'updateExpiryItem' || action === 'update_action_plan') {
-      const rowId = parseInt(payload.rowId, 10);
-      const isMarkCleared = action === 'mark_cleared' || payload.subAction === 'mark_cleared' || String(payload.status).toUpperCase() === 'DONE' || String(payload.status).toUpperCase() === 'CLEARED' || String(payload.status).toUpperCase() === 'COMPLETED';
-      const newQty = isMarkCleared ? 0 : (payload.quantity !== undefined ? parseFloat(payload.quantity) : null);
-      const newExp = payload.expiryDate ? formatDate(payload.expiryDate) : null;
-      const newCode = payload.itemCode ? String(payload.itemCode).trim() : null;
-      const newDesc = payload.itemDescription ? String(payload.itemDescription).trim() : null;
-      const newBatch = payload.batchNumber ? String(payload.batchNumber).trim() : null;
-      const newStatus = isMarkCleared ? (payload.status || 'DONE') : (payload.status || 'Active');
-
-      let targetRow = (rowId > 1 && rowId <= sheet.getLastRow()) ? rowId : 0;
-
-      // Fallback: search for row by Item Code + Batch + Branch if rowId is out of bounds
-      if (targetRow === 0 && (payload.itemCode || payload.batchNumber || payload.itemDescription)) {
-        const data = sheet.getDataRange().getValues();
-        const targetCode = (payload.itemCode ? String(payload.itemCode).trim().toUpperCase() : '');
-        const targetBranch = (payload.branch ? String(payload.branch).trim().toLowerCase() : '');
-
-        for (let i = 1; i < data.length; i++) {
-          const r = data[i];
-          const rCode = String(r[2] || '').trim().toUpperCase();
-          const rBranch = String(r[0] || '').trim().toLowerCase();
-          const matchBranch = !targetBranch || targetBranch === 'all' || rBranch === targetBranch;
-
-          if (targetCode && targetCode !== 'N/A' && rCode === targetCode && matchBranch) {
-            targetRow = i + 1;
-            break;
-          }
-        }
-      }
-
-      if (targetRow > 1) {
-        if (newCode !== null && newCode !== '') sheet.getRange(targetRow, 3).setValue(newCode);
-        if (newDesc !== null && newDesc !== '') sheet.getRange(targetRow, 4).setValue(newDesc);
-        if (newBatch !== null && newBatch !== '') sheet.getRange(targetRow, 2).setValue(newBatch);
-        if (newExp !== null && newExp !== '') sheet.getRange(targetRow, 5).setValue(newExp);
-        if (newQty !== null && !isNaN(newQty)) sheet.getRange(targetRow, 6).setValue(newQty);
-        sheet.getRange(targetRow, 8).setValue(newStatus);
-        sheet.getRange(targetRow, 9).setValue(now);
-        sheet.getRange(targetRow, 10).setValue(updatedBy);
-        if (payload.actionPlan !== undefined) {
-          if (sheet.getLastColumn() < 11) sheet.getRange(1, 11).setValue('Action Plan').setFontWeight('bold');
-          sheet.getRange(targetRow, 11).setValue(payload.actionPlan || '');
-        }
-        if (payload.offeredPrice !== undefined || payload.clearancePrice !== undefined) {
-          if (sheet.getLastColumn() < 12) sheet.getRange(1, 12).setValue('Offered Price').setFontWeight('bold');
-          const offPrice = payload.offeredPrice !== undefined ? payload.offeredPrice : payload.clearancePrice;
-          sheet.getRange(targetRow, 12).setValue(offPrice !== undefined && offPrice !== null ? offPrice : '');
-        }
-        SpreadsheetApp.flush();
-        if (!payload.skipDistribution) distributeToMonthlyTabs(ss);
-        return buildResponse({ success: true, rowId: targetRow, status: newStatus, expiryDate: newExp, quantity: newQty, actionPlan: payload.actionPlan, offeredPrice: payload.offeredPrice });
-      }
-
-      // If item was being marked cleared/done but was not in sheet yet, append row as DONE
-      if (isMarkCleared && (payload.itemCode || payload.itemDescription)) {
-        sheet.appendRow([
-          payload.branch || 'Kota Sentosa',
-          payload.batchNumber || 'N/A',
-          payload.itemCode || 'N/A',
-          payload.itemDescription || '',
-          formatDate(payload.expiryDate),
-          0,
-          'Manual Clearance',
-          newStatus,
-          now,
-          updatedBy,
-          payload.actionPlan || '',
-          payload.offeredPrice || payload.clearancePrice || ''
-        ]);
-        SpreadsheetApp.flush();
-        targetRow = sheet.getLastRow();
-        return buildResponse({ success: true, rowId: targetRow, status: newStatus, message: 'Row appended and marked ' + newStatus });
-      }
-    }
-
-    // ── ACTION: UPDATE APPOINTMENT STATUS (TICK / COMPLETE / MISSED) ──
-    if (action === 'updateAppointmentStatus') {
-      const aptSheet = ss.getSheetByName('Patient_Appointments') || ss.insertSheet('Patient_Appointments');
-      const aptId = String(payload.appointmentId || '').trim();
-      const newStatus = String(payload.status || 'Completed').trim();
-      const statusUpdatedAt = payload.statusUpdatedAt || now;
-      const data = aptSheet.getDataRange().getValues();
-
-      let foundRow = 0;
-      for (let i = 1; i < data.length; i++) {
-        if (String(data[i][0]).trim() === aptId) {
-          foundRow = i + 1;
-          break;
-        }
-      }
-
-      if (foundRow > 1) {
-        aptSheet.getRange(foundRow, 12).setValue(newStatus); // Status
-        aptSheet.getRange(foundRow, 13).setValue(statusUpdatedAt); // StatusUpdatedAt
-        aptSheet.getRange(foundRow, 17).setValue(now); // LastUpdated
-        aptSheet.getRange(foundRow, 18).setValue(updatedBy); // UpdatedBy
-      } else if (payload.appointment) {
-        const a = payload.appointment;
-        aptSheet.appendRow([
-          aptId,
-          a.patientId || '',
-          a.patientName || '',
-          a.patientPhone || '',
-          a.patientIc || '',
-          a.branch || 'Kota Sentosa',
-          a.date || '',
-          a.time || '',
-          a.purpose || '',
-          a.service || '',
-          a.pharmacist || '',
-          newStatus,
-          statusUpdatedAt,
-          a.notes || '',
-          a.bookingType || 'in_person',
-          a.createdAt || now,
-          now,
-          updatedBy
-        ]);
-      }
-      return buildResponse({ success: true, appointmentId: aptId, status: newStatus, statusUpdatedAt: statusUpdatedAt });
-    }
-
-    // ── ACTION: SAVE APPOINTMENTS BATCH ──
-    if (action === 'saveAppointments') {
-      const aptSheet = ss.getSheetByName('Patient_Appointments') || ss.insertSheet('Patient_Appointments');
-      const appointments = payload.appointments || [];
-      const data = aptSheet.getDataRange().getValues();
-      const aptMap = new Map();
-      for (let i = 1; i < data.length; i++) {
-        const id = String(data[i][0]).trim();
-        if (id) aptMap.set(id, i + 1);
-      }
-
-      appointments.forEach(a => {
-        const id = String(a.id || '').trim();
-        if (!id) return;
-        const rowVals = [
-          id,
-          a.patientId || '',
-          a.patientName || '',
-          a.patientPhone || '',
-          a.patientIc || '',
-          a.branch || 'Kota Sentosa',
-          a.date || '',
-          a.time || '',
-          a.purpose || '',
-          a.service || '',
-          a.pharmacist || '',
-          a.status || 'Scheduled',
-          a.statusUpdatedAt || now,
-          a.notes || '',
-          a.bookingType || 'in_person',
-          a.createdAt || now,
-          now,
-          updatedBy
-        ];
-        if (aptMap.has(id)) {
-          const rNum = aptMap.get(id);
-          aptSheet.getRange(rNum, 1, 1, rowVals.length).setValues([rowVals]);
-        } else {
-          aptSheet.appendRow(rowVals);
-          aptMap.set(id, aptSheet.getLastRow());
-        }
-      });
-      return buildResponse({ success: true, count: appointments.length });
-    }
-
-    // ── ACTION: SAVE PRICING MATRIX ──
-    if (action === 'savePricingMatrix') {
-      const pSheet = ss.getSheetByName('Pricing_Matrix') || ss.insertSheet('Pricing_Matrix');
-      const skus = payload.skus || [];
-      const pricingHeaders = ['Item Code', 'Item Name', 'Brand', 'Category', 'Supplier', 'Custom Cost', 'Member Price', 'Non-Member Price', 'Gross Margin (%)', 'Supermarket Price', 'Chain Pharmacy Price', 'Strategy Tag', 'Competitor Name', 'Notes', 'LastUpdated', 'UpdatedBy'];
-
-      pSheet.clear();
-      pSheet.appendRow(pricingHeaders);
-      pSheet.getRange(1, 1, 1, pricingHeaders.length).setFontWeight('bold');
-
-      const rowsToAdd = [];
-      skus.forEach(s => {
-        const cost = parseFloat(s.costPrice) || 0;
-        const sp = parseFloat(s.standardSp) || 0;
-        const margin = sp > 0 ? (((sp - cost) / sp) * 100).toFixed(2) + '%' : '0.00%';
-        rowsToAdd.push([
-          s.code || '',
-          s.name || '',
-          s.brand || 'General',
-          s.category || 'General OTC',
-          s.supplier || 'Direct',
-          cost,
-          sp,
-          parseFloat(s.nonMemberSp) || sp,
-          margin,
-          s.supermarketPrice ? parseFloat(s.supermarketPrice) : '',
-          s.chainPharmacyPrice ? parseFloat(s.chainPharmacyPrice) : '',
-          s.strategyTag || 'core_rx',
-          s.competitorName || 'Farley / Emart / Watsons',
-          s.notes || '',
-          now,
-          updatedBy
-        ]);
-      });
-
-      if (rowsToAdd.length > 0) {
-        pSheet.getRange(2, 1, rowsToAdd.length, pricingHeaders.length).setValues(rowsToAdd);
-      }
-      return buildResponse({ success: true, count: rowsToAdd.length });
-    }
-
-    // ── ACTION: SUBMIT JOB APPLICATION ──
-    if (action === 'submitJobApplication' || action === 'submitJobApplicant') {
-      const recHeaders = [
-        'ApplicationId', 'AppliedAt', 'Name', 'Position', 'Branch',
-        'IC', 'Phone', 'Email', 'DOB', 'Age', 'Gender', 'Race',
-        'Status', 'AIScore', 'AIVerdict', 'SPM', 'Education',
-        'WorkHistory', 'Languages', 'Smoking', 'Resume_URL', 'PayloadJSON', 'LastUpdated'
-      ];
-      const recSheet = ss.getSheetByName('Job_Applicants') || ss.getSheetByName('Job_Applications') || ss.insertSheet('Job_Applicants');
-      if (recSheet.getLastRow() === 0) {
-        recSheet.appendRow(recHeaders);
-        recSheet.getRange(1, 1, 1, recHeaders.length).setFontWeight('bold');
-      }
-
-      const a = payload.application || {};
-      const appId = String(a.id || ('APP-' + Date.now())).trim();
-
-      // Upload documents to Google Drive if base64 data is present
-      let resumeUrl = String(a.resumeUrl || '').trim();
-      const processedDocs = [];
-
-      if (Array.isArray(a.docs) && a.docs.length > 0) {
-        let driveFolder = null;
-        try {
-          const folderName = 'PMG_Job_Applicant_Resumes';
-          const folders = DriveApp.getFoldersByName(folderName);
-          if (folders.hasNext()) {
-            driveFolder = folders.next();
-          } else {
-            driveFolder = DriveApp.createFolder(folderName);
-          }
-        } catch (fErr) {
-          console.warn('Drive folder retrieval failed: ' + fErr.message);
-        }
-
-        a.docs.forEach((doc, dIdx) => {
-          if (!doc) return;
-          if (doc.data && driveFolder) {
-            try {
-              const cleanB64 = doc.data.includes(',') ? doc.data.split(',')[1] : doc.data;
-              const decoded = Utilities.base64Decode(cleanB64);
-              const mime = doc.type || 'application/pdf';
-              const cleanFileName = String(doc.name || `document_${dIdx + 1}.pdf`).replace(/[^a-zA-Z0-9._-]/g, '_');
-              const finalFileName = `${appId}_${cleanFileName}`;
-              const blob = Utilities.newBlob(decoded, mime, finalFileName);
-              const file = driveFolder.createFile(blob);
-              file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-              const fileUrl = file.getUrl();
-              if (!resumeUrl) resumeUrl = fileUrl;
-              processedDocs.push({
-                field: doc.field || 'file',
-                name: doc.name || cleanFileName,
-                size: doc.size || 0,
-                type: mime,
-                url: fileUrl
-              });
-            } catch (dErr) {
-              console.warn('Failed saving doc to Drive: ' + dErr.message);
-              processedDocs.push({
-                field: doc.field || 'file',
-                name: doc.name || 'document',
-                size: doc.size || 0,
-                type: doc.type || 'application/octet-stream'
-              });
-            }
-          } else if (doc.url) {
-            if (!resumeUrl) resumeUrl = doc.url;
-            processedDocs.push(doc);
-          } else {
-            processedDocs.push({
-              field: doc.field || 'file',
-              name: doc.name || 'document',
-              size: doc.size || 0,
-              type: doc.type || 'application/octet-stream'
-            });
-          }
-        });
-      }
-
-      // Build clean JSON payload
-      const cleanApp = Object.assign({}, a);
-      cleanApp.resumeUrl = resumeUrl;
-      cleanApp.docs = processedDocs;
-      const payloadStr = JSON.stringify(cleanApp);
-
-      // Match columns dynamically
-      const headers = recSheet.getRange(1, 1, 1, recSheet.getLastColumn()).getValues()[0];
-      const headerLower = headers.map(h => String(h || '').trim().toLowerCase());
-      const colMap = {};
-      headerLower.forEach((h, idx) => {
-        if (h.includes('id') || h.includes('app_id') || h.includes('application')) colMap.id = colMap.id ?? idx;
-        if (h.includes('applied') || h.includes('timestamp') || h.includes('date')) colMap.appliedAt = colMap.appliedAt ?? idx;
-        if (h.includes('name')) colMap.name = colMap.name ?? idx;
-        if (h.includes('position')) colMap.position = colMap.position ?? idx;
-        if (h.includes('branch')) colMap.preferredBranch = colMap.preferredBranch ?? idx;
-        if (h.includes('ic') || h.includes('nric')) colMap.ic = colMap.ic ?? idx;
-        if (h.includes('phone') || h.includes('tel') || h.includes('mobile')) colMap.phone = colMap.phone ?? idx;
-        if (h.includes('email')) colMap.email = colMap.email ?? idx;
-        if (h.includes('dob') || h.includes('birth')) colMap.dob = colMap.dob ?? idx;
-        if (h.includes('age')) colMap.age = colMap.age ?? idx;
-        if (h.includes('gender')) colMap.gender = colMap.gender ?? idx;
-        if (h.includes('race')) colMap.race = colMap.race ?? idx;
-        if (h.includes('status')) colMap.status = colMap.status ?? idx;
-        if (h.includes('score')) colMap.aiScore = colMap.aiScore ?? idx;
-        if (h.includes('verdict')) colMap.aiVerdict = colMap.aiVerdict ?? idx;
-        if (h.includes('spm')) colMap.spm = colMap.spm ?? idx;
-        if (h.includes('education') || h.includes('qual')) colMap.highestQual = colMap.highestQual ?? idx;
-        if (h.includes('work') || h.includes('history') || h.includes('employment')) colMap.workHistory = colMap.workHistory ?? idx;
-        if (h.includes('lang')) colMap.languages = colMap.languages ?? idx;
-        if (h.includes('smok')) colMap.smokes = colMap.smokes ?? idx;
-        if (h.includes('resume') || h.includes('doc') || h.includes('file')) colMap.resumeUrl = colMap.resumeUrl ?? idx;
-        if (h.includes('payload') || h.includes('json')) colMap.payload = colMap.payload ?? idx;
-        if (h.includes('lastupdated') || h.includes('updated')) colMap.lastUpdated = colMap.lastUpdated ?? idx;
-      });
-
-      const rowValues = new Array(headers.length).fill('');
-      if (colMap.id !== undefined) rowValues[colMap.id] = appId;
-      if (colMap.appliedAt !== undefined) rowValues[colMap.appliedAt] = a.appliedAt || now;
-      if (colMap.name !== undefined) rowValues[colMap.name] = a.name || '';
-      if (colMap.position !== undefined) rowValues[colMap.position] = a.position || '';
-      if (colMap.preferredBranch !== undefined) rowValues[colMap.preferredBranch] = a.preferredBranch || 'Kota Sentosa';
-      if (colMap.ic !== undefined) rowValues[colMap.ic] = a.ic || '';
-      if (colMap.phone !== undefined) rowValues[colMap.phone] = a.phone || '';
-      if (colMap.email !== undefined) rowValues[colMap.email] = a.email || '';
-      if (colMap.dob !== undefined) rowValues[colMap.dob] = a.dob || '';
-      if (colMap.age !== undefined) rowValues[colMap.age] = a.age || '';
-      if (colMap.gender !== undefined) rowValues[colMap.gender] = a.gender || '';
-      if (colMap.race !== undefined) rowValues[colMap.race] = a.race || '';
-      if (colMap.status !== undefined) rowValues[colMap.status] = a.status || 'new';
-      if (colMap.aiScore !== undefined) rowValues[colMap.aiScore] = a.aiScore || '';
-      if (colMap.aiVerdict !== undefined) rowValues[colMap.aiVerdict] = a.aiVerdict || '';
-      if (colMap.spm !== undefined) rowValues[colMap.spm] = a.spm || '';
-      if (colMap.highestQual !== undefined) rowValues[colMap.highestQual] = a.highestQual || '';
-      if (colMap.workHistory !== undefined) rowValues[colMap.workHistory] = a.workHistory || '';
-      if (colMap.languages !== undefined) rowValues[colMap.languages] = a.languages || '';
-      if (colMap.smokes !== undefined) rowValues[colMap.smokes] = a.smokes || 'No';
-      if (colMap.resumeUrl !== undefined) rowValues[colMap.resumeUrl] = resumeUrl;
-      if (colMap.payload !== undefined) rowValues[colMap.payload] = payloadStr;
-      if (colMap.lastUpdated !== undefined) rowValues[colMap.lastUpdated] = now;
-
-      const data = recSheet.getDataRange().getValues();
-      let foundRow = 0;
-      const idIdx = colMap.id !== undefined ? colMap.id : 0;
-      for (let i = 1; i < data.length; i++) {
-        if (String(data[i][idIdx]).trim() === appId) {
-          foundRow = i + 1;
-          break;
-        }
-      }
-
-      if (foundRow > 1) {
-        recSheet.getRange(foundRow, 1, 1, rowValues.length).setValues([rowValues]);
-      } else {
-        recSheet.appendRow(rowValues);
-      }
-
-      SpreadsheetApp.flush();
-
-      return buildResponse({
-        success: true,
-        applicationId: appId,
-        resumeUrl: resumeUrl,
-        message: 'Application recorded to Job_Applicants successfully.'
-      });
-    }
-
-    // ── ACTION: DELETE PATIENT PROFILE (CASCADE HARD DELETION) ──
-    if (action === 'deletePatient') {
-      const patientId = String(payload.patientId || '').trim();
-      const patientIc = String(payload.patientIc || '').replace(/\D/g, '');
-      const patientName = String(payload.patientName || '').trim();
-      const patientNameLower = patientName.toLowerCase();
-      const patientPhone = String(payload.patientPhone || payload.phone || '').trim();
-      const patientPhoneClean = patientPhone.replace(/\D/g, '');
-      const branch = String(payload.branch || 'Kota Sentosa').trim();
-
-      if (!patientId && !patientIc && !patientName && !patientPhone) {
-        return buildResponse({ success: false, error: 'Missing patient identification (ID, IC, Name, or Phone)' });
-      }
-
-      let totalDeletedRows = 0;
-      const tabDetails = {};
-      const tabErrors = [];
-
-      function rowMatchesPatient(rowVals) {
-        if (!rowVals || !rowVals.length) return false;
-        for (let col = 0; col < rowVals.length; col++) {
-          const val = rowVals[col];
-          if (val === null || val === undefined || val === '') continue;
-          const valStr = String(val).trim();
-          const valLower = valStr.toLowerCase();
-          const valDigits = valStr.replace(/\D/g, '');
-
-          // 1. Exact ID match (case-insensitive)
-          if (patientId && (valStr === patientId || valLower === patientId.toLowerCase())) {
-            return true;
-          }
-
-          // 2. Name match (case-insensitive)
-          if (patientNameLower && (valLower === patientNameLower || valLower.includes(patientNameLower))) {
-            return true;
-          }
-
-          // 3. IC match (digits comparison, min 6 digits)
-          if (patientIc && patientIc.length >= 6 && valDigits === patientIc) {
-            return true;
-          }
-
-          // 4. Phone match (exact digits or 8-digit suffix match)
-          if (patientPhoneClean && patientPhoneClean.length >= 7) {
-            if (valDigits === patientPhoneClean) return true;
-            if (patientPhoneClean.length >= 8 && valDigits.length >= 8) {
-              if (valDigits.endsWith(patientPhoneClean.slice(-8)) || patientPhoneClean.endsWith(valDigits.slice(-8))) {
-                return true;
-              }
-            }
-          }
-        }
-        return false;
-      }
-
-      function processTabDeletion(tabNameList) {
-        tabNameList.forEach(tName => {
-          try {
-            const sheet = ss.getSheetByName(tName);
-            if (!sheet || sheet.getLastRow() <= 1) return;
-
-            const data = sheet.getDataRange().getValues();
-            let countForTab = 0;
-
-            for (let r = data.length - 1; r >= 1; r--) {
-              const row = data[r];
-              if (rowMatchesPatient(row)) {
-                sheet.deleteRow(r + 1);
-                countForTab++;
-                totalDeletedRows++;
-              }
-            }
-            if (countForTab > 0) {
-              tabDetails[tName] = countForTab;
-            }
-          } catch (tErr) {
-            tabErrors.push({ tab: tName, error: tErr.message });
-          }
-        });
-      }
-
-      // 1. 'Patients' (Master Directory)
-      const patientDirTabs = ['Patients', 'Patients_Master', 'PatientsMaster', 'PatientProfiles', 'Patient Directory', 'Patient_Master'];
-      processTabDeletion(patientDirTabs);
-
-      // 2. 'Overdue_Refills' & 'Appointments' (Active & Missed refills)
-      const overdueRefillTabs = [
-        'Overdue & Missed Refills', 'Overdue_Refills', 'OverdueRefills',
-        'Missed_Refills', 'Missed Refills', 'Refills', 'Active & Missed refills',
-        'Overdue_Missed_Refills', 'Overdue Refills'
-      ];
-      processTabDeletion(overdueRefillTabs);
-
-      const appointmentTabs = ['Patient_Appointments', 'Appointments', 'Patient Appointments'];
-      processTabDeletion(appointmentTabs);
-
-      // 3. 'SOAP_Encounters' / 'Consultation_History'
-      const clinicalTabs = [
-        'SOAP_Encounters', 'SOAP Encounters', 'SOAP',
-        'Consultation_History', 'Consultation History', 'Consultations',
-        'Encounters', 'Patient_Encounters'
-      ];
-      processTabDeletion(clinicalTabs);
-
-      // 4. Remove bookings from PharmacistSchedule tab
-      try {
-        const schedSheet = ss.getSheetByName('PharmacistSchedule');
-        if (schedSheet && schedSheet.getLastRow() > 1) {
-          const sData = schedSheet.getDataRange().getValues();
-          for (let r = 1; r < sData.length; r++) {
-            const rowBranch = String(sData[r][0] || '').trim();
-            if (rowBranch.toLowerCase() === branch.toLowerCase() || branch.toLowerCase() === 'all') {
-              try {
-                const sched = JSON.parse(sData[r][2]);
-                if (sched && Array.isArray(sched.onlineBookings)) {
-                  const prevLen = sched.onlineBookings.length;
-                  sched.onlineBookings = sched.onlineBookings.filter(b => {
-                    const bPatId = String(b.patientId || b.id || '').trim();
-                    const bIc = String(b.patientIc || b.ic || '').replace(/\D/g, '');
-                    const bName = String(b.patientName || b.name || '').trim().toLowerCase();
-                    const bPhone = String(b.patientPhone || b.phone || '').replace(/\D/g, '');
-                    if (patientId && bPatId === patientId) return false;
-                    if (patientNameLower && bName === patientNameLower) return false;
-                    if (patientIc && bIc && bIc === patientIc) return false;
-                    if (patientPhoneClean && bPhone && bPhone === patientPhoneClean) return false;
-                    return true;
-                  });
-                  if (sched.onlineBookings.length !== prevLen) {
-                    schedSheet.getRange(r + 1, 3).setValue(JSON.stringify(sched));
-                    schedSheet.getRange(r + 1, 4).setValue(now);
-                    schedSheet.getRange(r + 1, 5).setValue(updatedBy);
-                  }
-                }
-              } catch (_) {}
-            }
-          }
-        }
-      } catch (sErr) {
-        tabErrors.push({ tab: 'PharmacistSchedule', error: sErr.message });
-      }
-
-      SpreadsheetApp.flush();
-
-      return buildResponse({
-        success: true,
-        patientId: patientId,
-        patientName: patientName,
-        deletedRowsCount: totalDeletedRows,
-        tabDetails: tabDetails,
-        tabErrors: tabErrors,
-        message: 'Patient profile cascade deletion committed to Google Sheet successfully.'
-      });
-    }
-
-    return buildResponse({ success: false, error: 'Unrecognized action or invalid rowId' });
-  } catch (err) {
-    return buildResponse({ success: false, error: err.message });
+    } catch (_) {}
   }
+  const map = {};
+  try {
+    const regSs = SpreadsheetApp.openById(PMG_DB_REGISTRY_ID);
+    const sh = regSs.getSheetByName('Registry');
+    if (sh && sh.getLastRow() > 1) {
+      const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 8).getValues();
+      for (let i = 0; i < rows.length; i++) {
+        const key = String(rows[i][0] || '').trim();
+        const id = String(rows[i][2] || '').trim();
+        if (key && id) map[key] = id;
+      }
+    }
+    if (cache && Object.keys(map).length > 0) {
+      cache.put(REGISTRY_CACHE_KEY, JSON.stringify(map), REGISTRY_CACHE_TTL);
+    }
+  } catch (err) {
+    console.warn('Registry read fallback:', err);
+  }
+  return map;
 }
 
-function distributeToMonthlyTabs(ss) {
-  const master = ss.getSheetByName(MASTER_TAB);
-  if (!master || master.getLastRow() <= 1) return;
+function openExpiryActiveSs_() {
+  const reg = getRegistryMap_(false);
+  if (reg.EXPIRY_ACTIVE) return SpreadsheetApp.openById(reg.EXPIRY_ACTIVE);
+  return SpreadsheetApp.getActiveSpreadsheet();
+}
 
-  const data = master.getDataRange().getValues();
-  const rows = data.slice(1).filter(r => String(r[7]).trim() !== 'Cleared' && parseFloat(r[5]) > 0);
-  const grouped = {};
-
-  rows.forEach(r => {
-    const expStr = formatDate(r[4]);
-    const tab = getMonthYearTab(expStr);
-    if (!grouped[tab]) grouped[tab] = [];
-    grouped[tab].push([r[1], r[2], r[3], expStr, r[5], r[6], r[0]]);
-  });
-
-  for (const [tabName, tabRows] of Object.entries(grouped)) {
-    if (tabName === 'UNSCHEDULED') continue;
-    let tSheet = ss.getSheetByName(tabName);
-    if (!tSheet) {
-      tSheet = ss.insertSheet(tabName);
-    }
-    tSheet.clear();
-    tSheet.appendRow(MONTHLY_HEADERS);
-    tSheet.getRange(1, 1, 1, MONTHLY_HEADERS.length).setFontWeight('bold');
-    if (tabRows.length > 0) {
-      tSheet.getRange(2, 1, tabRows.length, MONTHLY_HEADERS.length).setValues(tabRows);
-      tSheet.getRange(2, 4, tabRows.length, 1).setNumberFormat("@");
-    }
+function getActiveExpirySheet_(ss) {
+  let sh = ss.getSheetByName(ACTIVE_EXPIRY_TAB) || ss.getSheetByName(LEGACY_MASTER_TAB);
+  if (!sh) {
+    sh = ss.insertSheet(ACTIVE_EXPIRY_TAB);
+    sh.getRange(1, 1, 1, ACTIVE_HEADERS.length).setValues([ACTIVE_HEADERS]).setFontWeight('bold');
   }
+  return sh;
+}
+
+function getOrCreateTab_(ss, tabName, headers) {
+  let sh = ss.getSheetByName(tabName);
+  if (!sh) {
+    sh = ss.insertSheet(tabName);
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+  }
+  return sh;
+}
+
+function getArchiveSsForYear_(year) {
+  const y = String(year || new Date().getFullYear()).trim();
+  const key = `EXPIRY_ARCHIVE_${y}`;
+  const reg = getRegistryMap_(false);
+  if (reg[key]) return SpreadsheetApp.openById(reg[key]);
+  // Auto-create & register archive spreadsheet if a new year begins
+  const fresh = SpreadsheetApp.create(`PMG_DB_Stock_Expiry_Archive_${y}`);
+  const sh = fresh.getSheets()[0];
+  sh.setName(ARCHIVED_EXPIRY_TAB);
+  sh.getRange(1, 1, 1, ARCHIVED_HEADERS.length).setValues([ARCHIVED_HEADERS]).setFontWeight('bold');
+  try {
+    const regSs = SpreadsheetApp.openById(PMG_DB_REGISTRY_ID);
+    const regSh = regSs.getSheetByName('Registry');
+    if (regSh) {
+      regSh.appendRow([key, 'SPREADSHEET', fresh.getId(), `PMG_DB_Stock_Expiry_Archive_${y}`, y, 'ACTIVE', new Date().toISOString(), 'Auto-provisioned on year rollover']);
+      clearRegistryCache_();
+    }
+  } catch (_) {}
+  return fresh;
+}
+
+// ── CANONICAL HELPERS ──
+function normBranch_(b) {
+  const raw = String(b || 'Kota Sentosa').trim();
+  const u = raw.toUpperCase();
+  if (!raw || u === 'KS01' || u === 'KS' || u.indexOf('SENTOSA') !== -1) return 'Kota Sentosa';
+  return raw;
+}
+
+function normCode_(code) {
+  let c = String(code || '').trim().toUpperCase();
+  if (!c || c === 'N/A' || c === 'NONE' || c === '-') return '';
+  c = c.replace(/\s*[-–—]\s*(BOX|BOT|BT|BTL|PACK|PKT|STRIP|STR|TAB|TABS|CAP|CAPS|UNIT|PCS|PC|EA|TUBE|JAR|TIN|CAN|SET|SACHET|SAC|VIAL|AMP|SYR|BAG|PAIR|ROLL)\d*$/i, '');
+  c = c.replace(/\s+/g, '');
+  if (/^\d+$/.test(c)) c = c.replace(/^0+(?=\d)/, '');
+  return c;
+}
+
+function normBatch_(bt) {
+  const s = String(bt || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!s || s === 'NA' || s === 'NONE' || s === 'NOBATCH') return 'NO_BATCH';
+  return s;
 }
 
 function formatDate(val) {
-  if (!val || val === 'N/A') return 'N/A';
-  if (val instanceof Date) {
-    const d = String(val.getDate()).padStart(2, '0');
-    const m = String(val.getMonth() + 1).padStart(2, '0');
-    const y = val.getFullYear();
-    return `${d}/${m}/${y}`;
+  if (!val) return '';
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    const d = ('0' + val.getDate()).slice(-2);
+    const m = ('0' + (val.getMonth() + 1)).slice(-2);
+    return `${d}/${m}/${val.getFullYear()}`;
   }
-  return String(val).trim();
+  const s = String(val).trim();
+  const iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (iso) return `${('0' + iso[3]).slice(-2)}/${('0' + iso[2]).slice(-2)}/${iso[1]}`;
+  const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (dmy) return `${('0' + dmy[1]).slice(-2)}/${('0' + dmy[2]).slice(-2)}/${dmy[3]}`;
+  return s;
 }
 
-function getMonthYearTab(dateStr) {
-  if (!dateStr || dateStr === 'N/A') return 'UNSCHEDULED';
-  const parts = String(dateStr).split('/');
-  if (parts.length === 3) {
-    const m = parseInt(parts[1], 10) - 1;
-    let y = parseInt(parts[2], 10);
-    if (y < 100) y += 2000;
-    if (m >= 0 && m <= 11) return `${MONTH_NAMES[m]} ${y}`;
+function buildItemKey_(branch, itemCode, batchNumber, expiryDate) {
+  return `${normBranch_(branch).toUpperCase()}|${normCode_(itemCode) || 'NO_CODE'}|${normBatch_(batchNumber)}|${formatDate(expiryDate).toUpperCase()}`;
+}
+
+function isClearedStatus_(status, qty) {
+  const u = String(status || '').trim().toUpperCase();
+  if (u === 'DONE' || u === 'CLEARED' || u === 'COMPLETED' || u === 'WRITTEN-OFF' || u === 'ARCHIVED') return true;
+  const n = Number(qty);
+  return qty === 0 || (qty !== '' && qty !== null && !isNaN(n) && n <= 0);
+}
+
+function parseIsoMs_(v) {
+  if (!v) return 0;
+  if (v instanceof Date) return v.getTime() || 0;
+  const ms = new Date(String(v)).getTime();
+  return isNaN(ms) ? 0 : ms;
+}
+
+function readMetaMap_(ss) {
+  const out = {};
+  try {
+    const sh = ss.getSheetByName(EDITS_META_TAB);
+    if (!sh || sh.getLastRow() <= 1) return out;
+    const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues();
+    for (let i = 0; i < rows.length; i++) {
+      const k = String(rows[i][0] || '').trim();
+      if (!k) continue;
+      let val = rows[i][1];
+      try { val = JSON.parse(String(val)); } catch (_) {}
+      out[k] = val;
+    }
+  } catch (_) {}
+  return out;
+}
+
+function upsertMeta_(ss, key, valueObj, updatedBy) {
+  const sh = getOrCreateTab_(ss, EDITS_META_TAB, EDITS_META_HEADERS);
+  const nowIso = new Date().toISOString();
+  const str = typeof valueObj === 'string' ? valueObj : JSON.stringify(valueObj);
+  const lastRow = sh.getLastRow();
+  if (lastRow > 1) {
+    const keys = sh.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < keys.length; i++) {
+      if (String(keys[i][0] || '').trim() === key) {
+        sh.getRange(i + 2, 1, 1, 4).setValues([[key, str, nowIso, updatedBy || 'System']]);
+        return;
+      }
+    }
   }
-  return 'UNSCHEDULED';
+  sh.appendRow([key, str, nowIso, updatedBy || 'System']);
+}
+
+function upsertDelta_(ss, rowObj) {
+  const sh = getOrCreateTab_(ss, EDITS_DELTA_TAB, EDITS_DELTA_HEADERS);
+  const itemKey = String(rowObj.itemKey || '').trim().toUpperCase();
+  if (!itemKey) return;
+  const rowVals = [
+    itemKey,
+    normBranch_(rowObj.branch),
+    String(rowObj.itemCode || ''),
+    String(rowObj.batchNumber || ''),
+    formatDate(rowObj.expiryDate),
+    rowObj.actionPlan !== undefined && rowObj.actionPlan !== null ? String(rowObj.actionPlan) : '',
+    rowObj.actionPlanUpdatedAt || '',
+    rowObj.offeredPrice !== undefined && rowObj.offeredPrice !== null ? rowObj.offeredPrice : '',
+    rowObj.quantity !== undefined && rowObj.quantity !== null ? rowObj.quantity : '',
+    String(rowObj.status || 'Active'),
+    rowObj.cleared ? 'TRUE' : 'FALSE',
+    rowObj.lastUpdated || new Date().toISOString(),
+    String(rowObj.updatedBy || 'Pharmacist')
+  ];
+  const lastRow = sh.getLastRow();
+  if (lastRow > 1) {
+    const keys = sh.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < keys.length; i++) {
+      if (String(keys[i][0] || '').trim().toUpperCase() === itemKey) {
+        const cur = sh.getRange(i + 2, 1, 1, 13).getValues()[0];
+        // Preserve strictly newer independent ActionPlanUpdatedAt
+        const curPlanTs = parseIsoMs_(cur[6]);
+        const newPlanTs = parseIsoMs_(rowVals[6]);
+        if (curPlanTs > newPlanTs) {
+          rowVals[5] = cur[5];
+          rowVals[6] = cur[6];
+        }
+        const curTs = parseIsoMs_(cur[11]);
+        const newTs = parseIsoMs_(rowVals[11]);
+        if (curTs > newTs) {
+          rowVals[8] = cur[8];
+          rowVals[9] = cur[9];
+          rowVals[10] = cur[10];
+          rowVals[11] = cur[11];
+        }
+        sh.getRange(i + 2, 1, 1, 13).setValues([rowVals]);
+        return;
+      }
+    }
+  }
+  sh.appendRow(rowVals);
+}
+
+function recordRegistryWatermark_(domainKey, archiveWatermarkIso, count, updatedBy) {
+  try {
+    const regSs = SpreadsheetApp.openById(PMG_DB_REGISTRY_ID);
+    const sh = regSs.getSheetByName('Watermarks');
+    if (!sh) return;
+    const nowIso = new Date().toISOString();
+    const lastRow = sh.getLastRow();
+    if (lastRow > 1) {
+      const keys = sh.getRange(2, 1, lastRow - 1, 1).getValues();
+      for (let i = 0; i < keys.length; i++) {
+        if (String(keys[i][0] || '').trim() === domainKey) {
+          sh.getRange(i + 2, 1, 1, 6).setValues([[domainKey, archiveWatermarkIso, SCHEMA_VERSION, nowIso, count, updatedBy || 'System']]);
+          return;
+        }
+      }
+    }
+    sh.appendRow([domainKey, archiveWatermarkIso, SCHEMA_VERSION, nowIso, count, updatedBy || 'System']);
+  } catch (_) {}
+}
+
+function readTombstones_(domainKey) {
+  const out = [];
+  try {
+    const regSs = SpreadsheetApp.openById(PMG_DB_REGISTRY_ID);
+    const sh = regSs.getSheetByName('Tombstones');
+    if (!sh || sh.getLastRow() <= 1) return out;
+    const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 6).getValues();
+    for (let i = 0; i < rows.length; i++) {
+      if (!domainKey || String(rows[i][0] || '').trim() === domainKey) {
+        out.push({ domain: rows[i][0], key: String(rows[i][1] || ''), action: rows[i][2], deletedAt: rows[i][3], deletedBy: rows[i][4], reason: rows[i][5] });
+      }
+    }
+  } catch (_) {}
+  return out;
+}
+
+function appendTombstones_(domainKey, keys, action, updatedBy, reason) {
+  if (!keys || !keys.length) return;
+  try {
+    const regSs = SpreadsheetApp.openById(PMG_DB_REGISTRY_ID);
+    const sh = regSs.getSheetByName('Tombstones');
+    if (!sh) return;
+    const nowIso = new Date().toISOString();
+    const rows = keys.map((k) => [domainKey, String(k), action || 'ARCHIVED', nowIso, updatedBy || 'System', reason || '']);
+    sh.getRange(sh.getLastRow() + 1, 1, rows.length, 6).setValues(rows);
+  } catch (_) {}
 }
 
 function buildResponse(obj) {
-  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+  return ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+// ── GET ROUTER (ACTIVE-ONLY BOUNDED READS + PAGINATION) ──
+function doGet(e) {
+  try {
+    const p = (e && e.parameter) || {};
+    const action = String(p.action || 'getExpiry').trim();
+
+    if (action === 'proxyTeda') {
+      const targetUrl = String(p.url || '').trim();
+      if (!targetUrl || targetUrl.indexOf('ajaolz.com') === -1) {
+        return buildResponse({ success: false, error: 'Invalid URL' });
+      }
+      const resp = UrlFetchApp.fetch(targetUrl, { muteHttpExceptions: true });
+      return ContentService.createTextOutput(resp.getContentText()).setMimeType(ContentService.MimeType.TEXT);
+    }
+
+    const ss = openExpiryActiveSs_();
+
+    // 1. GET EXPIRY EDITS DELTA (fast lightweight sync for Action Plans & Prices)
+    if (action === 'getExpiryEditsDelta') {
+      const sinceMs = parseIsoMs_(p.since);
+      const branch = String(p.branch || '').trim().toLowerCase();
+      const meta = readMetaMap_(ss);
+      const deltaSh = ss.getSheetByName(EDITS_DELTA_TAB);
+      const edits = {};
+      const clearedKeys = [];
+      const archivedKeys = [];
+      if (deltaSh && deltaSh.getLastRow() > 1) {
+        const rows = deltaSh.getRange(2, 1, deltaSh.getLastRow() - 1, 13).getValues();
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i];
+          const key = String(r[0] || '').trim().toUpperCase();
+          if (!key) continue;
+          const rBranch = normBranch_(r[1]).toLowerCase();
+          if (branch && branch !== 'all' && rBranch !== branch) continue;
+          const rowTs = Math.max(parseIsoMs_(r[11]), parseIsoMs_(r[6]));
+          if (sinceMs && rowTs && rowTs <= sinceMs) continue;
+          const cleared = String(r[10]).toUpperCase() === 'TRUE' || isClearedStatus_(r[9], r[8]);
+          edits[key] = {
+            itemKey: key,
+            branch: normBranch_(r[1]),
+            itemCode: String(r[2] || ''),
+            batchNumber: String(r[3] || ''),
+            expiryDate: formatDate(r[4]),
+            actionPlan: String(r[5] || ''),
+            actionPlanUpdatedAt: r[6] ? String(r[6]) : '',
+            offeredPrice: r[7] !== '' && r[7] !== null && !isNaN(parseFloat(r[7])) ? parseFloat(r[7]) : undefined,
+            quantity: r[8] !== '' && r[8] !== null && !isNaN(parseFloat(r[8])) ? parseFloat(r[8]) : undefined,
+            status: String(r[9] || 'Active'),
+            cleared,
+            lastUpdated: r[11] ? String(r[11]) : ''
+          };
+          if (cleared) clearedKeys.push(key);
+          if (String(r[9] || '').toUpperCase() === 'ARCHIVED') archivedKeys.push(key);
+        }
+      }
+      const tombs = readTombstones_('EXPIRY').filter((t) => t.action === 'ARCHIVED').map((t) => t.key);
+      return buildResponse({
+        success: true,
+        schemaVersion: SCHEMA_VERSION,
+        serverNow: new Date().toISOString(),
+        masterPublishedAt: (meta.masterPublishedAt && String(meta.masterPublishedAt)) || '',
+        archiveWatermark: (meta.archiveWatermark && String(meta.archiveWatermark)) || '',
+        edits,
+        clearedKeys,
+        archivedKeys: Array.from(new Set(archivedKeys.concat(tombs)))
+      });
+    }
+
+    // 2. GET EXPIRY ARCHIVE (on-demand only, paginated)
+    if (action === 'getExpiryArchive') {
+      const year = String(p.year || new Date().getFullYear()).trim();
+      const branch = String(p.branch || '').trim().toLowerCase();
+      const offset = Math.max(0, parseInt(p.offset, 10) || 0);
+      const limit = Math.min(500, Math.max(1, parseInt(p.limit, 10) || 200));
+      const archSs = getArchiveSsForYear_(year);
+      const sh = archSs.getSheetByName(ARCHIVED_EXPIRY_TAB);
+      if (!sh || sh.getLastRow() <= 1) {
+        return buildResponse({ success: true, year, total: 0, offset, limit, hasMore: false, items: [] });
+      }
+      const rows = sh.getRange(2, 1, sh.getLastRow() - 1, ARCHIVED_HEADERS.length).getValues();
+      const matched = [];
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        const rBranch = normBranch_(r[0]);
+        if (branch && branch !== 'all' && rBranch.toLowerCase() !== branch) continue;
+        matched.push({
+          rowId: i + 2,
+          branch: rBranch,
+          batchNumber: String(r[1] || 'N/A'),
+          itemCode: String(r[2] || 'N/A'),
+          itemDescription: String(r[3] || ''),
+          expiryDate: formatDate(r[4]),
+          quantity: parseFloat(r[5]) || 0,
+          sourceFile: String(r[6] || ''),
+          status: String(r[7] || 'DONE'),
+          lastUpdated: r[8] ? String(r[8]) : '',
+          updatedBy: String(r[9] || ''),
+          actionPlan: String(r[10] || '').trim(),
+          offeredPrice: r[11] !== '' && r[11] !== null && !isNaN(parseFloat(r[11])) ? parseFloat(r[11]) : undefined,
+          actionPlanUpdatedAt: r[12] ? String(r[12]) : '',
+          itemKey: String(r[13] || buildItemKey_(rBranch, r[2], r[1], r[4])),
+          archivedAt: r[14] ? String(r[14]) : '',
+          archivedBy: String(r[15] || '')
+        });
+      }
+      const page = matched.slice(offset, offset + limit);
+      return buildResponse({
+        success: true,
+        year,
+        total: matched.length,
+        offset,
+        limit,
+        hasMore: offset + limit < matched.length,
+        items: page
+      });
+    }
+
+    // 3. DEFAULT: GET ACTIVE EXPIRY (server-side Active-only filter + bounded getRange + pagination)
+    const branch = String(p.branch || '').trim().toLowerCase();
+    const statusParam = String(p.status || 'Active').trim().toLowerCase();
+    const includeCleared = String(p.includeCleared || '').toLowerCase() === 'true' || statusParam === 'all';
+    const offset = Math.max(0, parseInt(p.offset, 10) || 0);
+    const limit = Math.min(2000, Math.max(1, parseInt(p.limit, 10) || 500));
+
+    const sh = getActiveExpirySheet_(ss);
+    const meta = readMetaMap_(ss);
+    const lastRow = sh.getLastRow();
+    if (lastRow <= 1) {
+      return buildResponse({
+        success: true, schemaVersion: SCHEMA_VERSION, serverNow: new Date().toISOString(),
+        masterPublishedAt: meta.masterPublishedAt || '', archiveWatermark: meta.archiveWatermark || '',
+        total: 0, totalActive: 0, offset, limit, hasMore: false, count: 0, items: [], tombstones: []
+      });
+    }
+
+    const numCols = Math.max(ACTIVE_HEADERS.length, Math.min(sh.getLastColumn(), 14));
+    const rows = sh.getRange(2, 1, lastRow - 1, numCols).getValues();
+    const filtered = [];
+    let totalActive = 0;
+
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const rBranch = normBranch_(r[0]);
+      if (branch && branch !== 'all' && rBranch.toLowerCase() !== branch) continue;
+      const rStatus = String(r[7] || 'Active').trim();
+      const rQty = parseFloat(r[5]) || 0;
+      const cleared = isClearedStatus_(rStatus, rQty);
+      if (!cleared) totalActive++;
+      if (!includeCleared && statusParam === 'active' && cleared) continue;
+      if (statusParam === 'cleared' && !cleared) continue;
+
+      const expStr = formatDate(r[4]);
+      const itemKey = String(r[13] || '').trim().toUpperCase() || buildItemKey_(rBranch, r[2], r[1], expStr);
+      filtered.push({
+        rowId: i + 2,
+        itemKey,
+        recordKey: itemKey,
+        branch: rBranch,
+        batchNumber: String(r[1] !== undefined ? r[1] : 'N/A'),
+        itemCode: String(r[2] !== undefined ? r[2] : 'N/A'),
+        itemDescription: String(r[3] || ''),
+        expiryDate: expStr,
+        quantity: rQty,
+        sourceFile: String(r[6] || ''),
+        status: rStatus || 'Active',
+        lastUpdated: r[8] ? String(r[8]) : '',
+        updatedBy: String(r[9] || ''),
+        actionPlan: r[10] ? String(r[10]).trim() : '',
+        offeredPrice: (r[11] !== undefined && r[11] !== '' && r[11] !== null && !isNaN(parseFloat(r[11]))) ? parseFloat(r[11]) : undefined,
+        actionPlanUpdatedAt: r[12] ? String(r[12]) : ''
+      });
+    }
+
+    const pageItems = filtered.slice(offset, offset + limit);
+    return buildResponse({
+      success: true,
+      schemaVersion: SCHEMA_VERSION,
+      serverNow: new Date().toISOString(),
+      masterPublishedAt: (meta.masterPublishedAt && String(meta.masterPublishedAt)) || '',
+      archiveWatermark: (meta.archiveWatermark && String(meta.archiveWatermark)) || '',
+      total: filtered.length,
+      totalActive,
+      offset,
+      limit,
+      hasMore: offset + limit < filtered.length,
+      count: pageItems.length,
+      tombstones: readTombstones_('EXPIRY').slice(-300),
+      items: pageItems
+    });
+  } catch (err) {
+    return buildResponse({ success: false, error: err.message });
+  }
+}
+
+// ── STRICT WRITE -> VERIFY -> REMOVE ARCHIVER ──
+function archiveClearedExpiry_(opts) {
+  const maxRows = Math.min(200, Math.max(1, Number(opts.maxRows) || 200));
+  const branchFilter = String(opts.branch || 'all').trim().toLowerCase();
+  const updatedBy = String(opts.updatedBy || 'Archiver');
+  const year = String(new Date().getFullYear());
+  const nowIso = new Date().toISOString();
+  const batchToken = `EXP_ARCH_${Date.now()}`;
+
+  const ss = openExpiryActiveSs_();
+  const activeSh = getActiveExpirySheet_(ss);
+  const lastRow = activeSh.getLastRow();
+  if (lastRow <= 1) {
+    return { success: true, archivedCount: 0, verifiedCount: 0, remainingEligible: 0, archiveWatermark: nowIso, archivedKeys: [] };
+  }
+
+  const rows = activeSh.getRange(2, 1, lastRow - 1, ACTIVE_HEADERS.length).getValues();
+  const eligible = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const rBranch = normBranch_(r[0]);
+    if (branchFilter && branchFilter !== 'all' && rBranch.toLowerCase() !== branchFilter) continue;
+    if (isClearedStatus_(r[7], r[5])) {
+      const expStr = formatDate(r[4]);
+      const itemKey = String(r[13] || '').trim().toUpperCase() || buildItemKey_(rBranch, r[2], r[1], expStr);
+      eligible.push({ sheetRow: i + 2, itemKey, row: r.slice(0, ACTIVE_HEADERS.length) });
+    }
+  }
+
+  const batch = eligible.slice(0, maxRows);
+  if (batch.length === 0) {
+    return { success: true, archivedCount: 0, verifiedCount: 0, remainingEligible: 0, archiveWatermark: nowIso, archivedKeys: [] };
+  }
+
+  const archSs = getArchiveSsForYear_(year);
+  const archSh = getOrCreateTab_(archSs, ARCHIVED_EXPIRY_TAB, ARCHIVED_HEADERS);
+
+  // STEP 1: WRITE to Archive_YYYY
+  const toAppend = batch.map((b) => {
+    const vals = b.row.slice();
+    while (vals.length < ACTIVE_HEADERS.length) vals.push('');
+    vals[13] = b.itemKey;
+    vals.push(nowIso, `${updatedBy} [${batchToken}]`);
+    return vals;
+  });
+  const archStart = archSh.getLastRow() + 1;
+  archSh.getRange(archStart, 1, toAppend.length, ARCHIVED_HEADERS.length).setValues(toAppend);
+  SpreadsheetApp.flush();
+
+  // STEP 2: VERIFY 100% presence in Archive_YYYY before touching Active
+  const verifyRows = archSh.getRange(archStart, 14, toAppend.length, 3).getValues(); // cols N..P (ItemKey, ArchivedAt, ArchivedBy)
+  const verifiedSet = {};
+  for (let i = 0; i < verifyRows.length; i++) {
+    if (String(verifyRows[i][2] || '').indexOf(batchToken) !== -1) {
+      verifiedSet[String(verifyRows[i][0] || '').trim().toUpperCase()] = true;
+    }
+  }
+  const missing = batch.filter((b) => !verifiedSet[b.itemKey]);
+  if (missing.length > 0) {
+    return {
+      success: false,
+      error: `ARCHIVE_VERIFY_FAILED: ${missing.length}/${batch.length} rows not verified in archive. Active sheet untouched.`,
+      archivedCount: 0,
+      verifiedCount: batch.length - missing.length
+    };
+  }
+
+  // STEP 3: Record watermarks & tombstones, THEN REMOVE verified rows bottom-up in contiguous blocks
+  const archivedKeys = batch.map((b) => b.itemKey);
+  appendTombstones_('EXPIRY', archivedKeys, 'ARCHIVED', updatedBy, batchToken);
+  upsertMeta_(ss, 'archiveWatermark', nowIso, updatedBy);
+  recordRegistryWatermark_('EXPIRY_ACTIVE', nowIso, batch.length, updatedBy);
+
+  const rowNums = batch.map((b) => b.sheetRow).sort((a, b) => a - b);
+  const blocks = [];
+  let start = rowNums[0], len = 1;
+  for (let i = 1; i < rowNums.length; i++) {
+    if (rowNums[i] === start + len) len++;
+    else { blocks.push([start, len]); start = rowNums[i]; len = 1; }
+  }
+  blocks.push([start, len]);
+  for (let b = blocks.length - 1; b >= 0; b--) {
+    activeSh.deleteRows(blocks[b][0], blocks[b][1]);
+  }
+  SpreadsheetApp.flush();
+
+  return {
+    success: true,
+    archivedCount: batch.length,
+    verifiedCount: batch.length,
+    remainingEligible: Math.max(0, eligible.length - batch.length),
+    archiveWatermark: nowIso,
+    archivedKeys
+  };
+}
+
+// ── POST ROUTER (LOCKSERVICE + MONOTONIC TIMESTAMPS + KEY-VERIFIED UPDATES) ──
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  const hasLock = lock.tryLock(15000);
+  if (!hasLock) {
+    return buildResponse({ success: false, error: 'BUSY_RETRY: Another update is in progress. Please retry in a moment.' });
+  }
+  try {
+    const payload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    const action = String(payload.action || 'batch_insert').trim();
+    const nowIso = new Date().toISOString();
+    const updatedBy = String(payload.updatedBy || 'Pharmacist');
+    const ss = openExpiryActiveSs_();
+    const sh = getActiveExpirySheet_(ss);
+
+    // 1. ARCHIVE CLEARED EXPIRY
+    if (action === 'archiveClearedExpiry' || (action === 'archiveDomain' && String(payload.domain || '').toLowerCase() === 'expiry')) {
+      return buildResponse(archiveClearedExpiry_({
+        branch: payload.branch || 'all',
+        updatedBy,
+        maxRows: payload.maxRows || 200
+      }));
+    }
+
+    // 2. CLEAR ALL (Publish PC as Sheet Master)
+    if (action === 'clear_all') {
+      const last = sh.getLastRow();
+      if (last > 1) sh.deleteRows(2, last - 1);
+      sh.getRange(1, 1, 1, ACTIVE_HEADERS.length).setValues([ACTIVE_HEADERS]).setFontWeight('bold');
+      upsertMeta_(ss, 'masterPublishedAt', nowIso, updatedBy);
+      SpreadsheetApp.flush();
+      return buildResponse({ success: true, message: 'Active_Expiry cleared', masterPublishedAt: nowIso });
+    }
+
+    // 3. NO-OP REBUILD TABS (50+ monthly tabs retired for performance)
+    if (action === 'rebuild_tabs') {
+      return buildResponse({ success: true, message: 'Monthly tabs retired under Sharded DB v3 — Active_Expiry is single source of truth.' });
+    }
+
+    // 4. BATCH INSERT
+    if (action === 'batch_insert') {
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      if (items.length === 0) return buildResponse({ success: true, count: 0 });
+      const rowsToInsert = items.map((it) => {
+        const br = normBranch_(it.branch || payload.branch || 'Kota Sentosa');
+        const exp = formatDate(it.expiryDate);
+        const key = String(it.itemKey || '').trim().toUpperCase() || buildItemKey_(br, it.itemCode, it.batchNumber, exp);
+        return [
+          br,
+          String(it.batchNumber || 'N/A'),
+          String(it.itemCode || 'N/A'),
+          String(it.itemDescription || ''),
+          exp,
+          parseFloat(it.quantity) || 0,
+          String(it.sourceFile || 'Batch Upload'),
+          String(it.status || 'Active'),
+          String(it.lastUpdated || nowIso),
+          String(it.updatedBy || updatedBy),
+          String(it.actionPlan || ''),
+          (it.offeredPrice !== undefined && it.offeredPrice !== null && it.offeredPrice !== '') ? parseFloat(it.offeredPrice) : '',
+          String(it.actionPlanUpdatedAt || (it.actionPlan ? nowIso : '')),
+          key
+        ];
+      });
+      const startRow = sh.getLastRow() + 1;
+      sh.getRange(startRow, 1, rowsToInsert.length, ACTIVE_HEADERS.length).setValues(rowsToInsert);
+      if (payload.masterPublishedAt) upsertMeta_(ss, 'masterPublishedAt', payload.masterPublishedAt, updatedBy);
+      SpreadsheetApp.flush();
+      return buildResponse({ success: true, count: rowsToInsert.length, startRowId: startRow, serverNow: nowIso });
+    }
+
+    // 5. UPDATE QTY / ACTION PLAN / EXPIRY / MARK CLEARED / ADJUST BY KEY (Monotonic Timestamp Safe!)
+    if (
+      action === 'update_qty' ||
+      action === 'mark_cleared' ||
+      action === 'update_expiry' ||
+      action === 'update_item' ||
+      action === 'updateExpiryItem' ||
+      action === 'update_action_plan' ||
+      action === 'adjustExpiryByKey'
+    ) {
+      const isMarkCleared = action === 'mark_cleared' ||
+        payload.subAction === 'mark_cleared' ||
+        ['DONE', 'CLEARED', 'COMPLETED', 'WRITTEN-OFF'].indexOf(String(payload.status || '').toUpperCase()) !== -1;
+
+      const branch = normBranch_(payload.branch || 'Kota Sentosa');
+      const expStr = payload.expiryDate ? formatDate(payload.expiryDate) : '';
+      const targetKey = String(payload.itemKey || '').trim().toUpperCase() ||
+        buildItemKey_(branch, payload.itemCode, payload.batchNumber, expStr);
+      const targetCodeNorm = normCode_(payload.itemCode);
+      const targetBatchNorm = normBatch_(payload.batchNumber);
+
+      let targetRow = 0;
+      const lastRow = sh.getLastRow();
+      if (lastRow > 1) {
+        const keyRows = sh.getRange(2, 1, lastRow - 1, ACTIVE_HEADERS.length).getValues();
+        // Priority 1: Exact ItemKey match (col N)
+        if (targetKey) {
+          for (let i = 0; i < keyRows.length; i++) {
+            const rKey = String(keyRows[i][13] || '').trim().toUpperCase() ||
+              buildItemKey_(keyRows[i][0], keyRows[i][2], keyRows[i][1], keyRows[i][4]);
+            if (rKey === targetKey) { targetRow = i + 2; break; }
+          }
+        }
+        // Priority 2: Verified Branch + ItemCode + Batch + Expiry
+        if (!targetRow && targetCodeNorm) {
+          for (let i = 0; i < keyRows.length; i++) {
+            if (normBranch_(keyRows[i][0]).toLowerCase() !== branch.toLowerCase()) continue;
+            if (normCode_(keyRows[i][2]) !== targetCodeNorm) continue;
+            if (targetBatchNorm !== 'NO_BATCH' && normBatch_(keyRows[i][1]) !== targetBatchNorm) continue;
+            if (expStr && formatDate(keyRows[i][4]) !== expStr) continue;
+            targetRow = i + 2;
+            break;
+          }
+        }
+        // Priority 3: rowId fallback ONLY if code/itemKey verifies
+        const hintId = parseInt(payload.rowId, 10);
+        if (!targetRow && hintId > 1 && hintId <= lastRow) {
+          const cand = keyRows[hintId - 2];
+          if (!targetCodeNorm || normCode_(cand[2]) === targetCodeNorm) {
+            targetRow = hintId;
+          }
+        }
+
+        if (targetRow > 1) {
+          const cur = keyRows[targetRow - 2].slice();
+          while (cur.length < ACTIVE_HEADERS.length) cur.push('');
+          const curLastTs = parseIsoMs_(cur[8]);
+          const inLastTs = parseIsoMs_(payload.lastUpdated) || parseIsoMs_(nowIso);
+          const curPlanTs = parseIsoMs_(cur[12]);
+          const inPlanTs = parseIsoMs_(payload.actionPlanUpdatedAt) || (payload.actionPlan !== undefined ? inLastTs : 0);
+
+          let staleIgnored = false;
+          let updatedAny = false;
+
+          // Independent Action Plan monotonic update (allows reverting back to "Closely monitor" when newer!)
+          if (payload.actionPlan !== undefined) {
+            if (!curPlanTs || inPlanTs >= curPlanTs) {
+              cur[10] = String(payload.actionPlan === null ? '' : payload.actionPlan).trim();
+              cur[12] = payload.actionPlanUpdatedAt || payload.lastUpdated || nowIso;
+              updatedAny = true;
+            } else {
+              staleIgnored = true;
+            }
+          }
+
+          if (payload.offeredPrice !== undefined || payload.clearancePrice !== undefined) {
+            const offP = payload.offeredPrice !== undefined ? payload.offeredPrice : payload.clearancePrice;
+            if (!curPlanTs || inPlanTs >= curPlanTs || !curLastTs || inLastTs >= curLastTs) {
+              cur[11] = (offP === null || offP === '') ? '' : parseFloat(offP);
+              updatedAny = true;
+            }
+          }
+
+          // Quantity / Status / Expiry monotonic update
+          if (action !== 'update_action_plan') {
+            if (!curLastTs || inLastTs >= curLastTs) {
+              if (payload.itemCode) cur[2] = String(payload.itemCode).trim();
+              if (payload.itemDescription) cur[3] = String(payload.itemDescription).trim();
+              if (payload.batchNumber) cur[1] = String(payload.batchNumber).trim();
+              if (expStr) cur[4] = expStr;
+              if (action === 'adjustExpiryByKey' && payload.deltaQty !== undefined) {
+                const nextQty = Math.max(0, (parseFloat(cur[5]) || 0) + (parseFloat(payload.deltaQty) || 0));
+                cur[5] = nextQty;
+                cur[7] = nextQty <= 0 ? 'DONE' : 'Active';
+              } else if (isMarkCleared) {
+                cur[5] = 0;
+                cur[7] = payload.status || 'DONE';
+              } else if (payload.quantity !== undefined && payload.quantity !== null && !isNaN(parseFloat(payload.quantity))) {
+                const nextQty = Math.max(0, parseFloat(payload.quantity));
+                cur[5] = nextQty;
+                cur[7] = nextQty <= 0 ? 'DONE' : (payload.status || 'Active');
+              } else if (payload.status) {
+                cur[7] = String(payload.status);
+              }
+              cur[8] = payload.lastUpdated || nowIso;
+              cur[9] = updatedBy;
+              updatedAny = true;
+            } else {
+              staleIgnored = true;
+            }
+          } else if (updatedAny) {
+            cur[9] = updatedBy;
+          }
+
+          cur[13] = buildItemKey_(cur[0], cur[2], cur[1], cur[4]);
+          if (updatedAny) {
+            sh.getRange(targetRow, 1, 1, ACTIVE_HEADERS.length).setValues([cur]);
+            upsertDelta_(ss, {
+              itemKey: cur[13],
+              branch: cur[0],
+              itemCode: cur[2],
+              batchNumber: cur[1],
+              expiryDate: cur[4],
+              actionPlan: cur[10],
+              actionPlanUpdatedAt: cur[12],
+              offeredPrice: cur[11],
+              quantity: cur[5],
+              status: cur[7],
+              cleared: isClearedStatus_(cur[7], cur[5]),
+              lastUpdated: cur[8] || nowIso,
+              updatedBy: cur[9] || updatedBy
+            });
+            SpreadsheetApp.flush();
+          }
+
+          return buildResponse({
+            success: true,
+            rowId: targetRow,
+            itemKey: cur[13],
+            staleIgnored,
+            serverNow: nowIso,
+            item: {
+              rowId: targetRow,
+              itemKey: cur[13],
+              branch: normBranch_(cur[0]),
+              batchNumber: String(cur[1] || ''),
+              itemCode: String(cur[2] || ''),
+              itemDescription: String(cur[3] || ''),
+              expiryDate: formatDate(cur[4]),
+              quantity: parseFloat(cur[5]) || 0,
+              sourceFile: String(cur[6] || ''),
+              status: String(cur[7] || 'Active'),
+              lastUpdated: String(cur[8] || ''),
+              updatedBy: String(cur[9] || ''),
+              actionPlan: String(cur[10] || ''),
+              offeredPrice: cur[11] !== '' && cur[11] !== null && !isNaN(parseFloat(cur[11])) ? parseFloat(cur[11]) : undefined,
+              actionPlanUpdatedAt: String(cur[12] || '')
+            }
+          });
+        }
+      }
+
+      // Not found in Active_Expiry — record in Edits_Delta (and append row if creating/clearing)
+      const upsertKey = targetKey || buildItemKey_(branch, payload.itemCode, payload.batchNumber, expStr);
+      const newStatus = isMarkCleared ? (payload.status || 'DONE') : (payload.status || 'Active');
+      const newQty = isMarkCleared ? 0 : (payload.quantity !== undefined && payload.quantity !== null ? parseFloat(payload.quantity) || 0 : 0);
+      if (action === 'update_action_plan') {
+        upsertDelta_(ss, {
+          itemKey: upsertKey, branch, itemCode: payload.itemCode, batchNumber: payload.batchNumber, expiryDate: expStr,
+          actionPlan: payload.actionPlan || '', actionPlanUpdatedAt: payload.actionPlanUpdatedAt || nowIso,
+          offeredPrice: payload.offeredPrice !== undefined ? payload.offeredPrice : payload.clearancePrice,
+          status: 'Active', cleared: false, lastUpdated: payload.lastUpdated || nowIso, updatedBy
+        });
+        SpreadsheetApp.flush();
+        return buildResponse({ success: true, rowId: 0, itemKey: upsertKey, deltaOnly: true, serverNow: nowIso });
+      }
+      if (payload.itemCode || payload.itemDescription) {
+        const newRow = [
+          branch, String(payload.batchNumber || 'N/A'), String(payload.itemCode || 'N/A'),
+          String(payload.itemDescription || ''), expStr, newQty, String(payload.sourceFile || 'Direct Update'),
+          newStatus, payload.lastUpdated || nowIso, updatedBy, String(payload.actionPlan || ''),
+          (payload.offeredPrice !== undefined && payload.offeredPrice !== null && payload.offeredPrice !== '') ? parseFloat(payload.offeredPrice) : '',
+          payload.actionPlanUpdatedAt || (payload.actionPlan ? nowIso : ''), upsertKey
+        ];
+        const insertedRow = sh.getLastRow() + 1;
+        sh.getRange(insertedRow, 1, 1, ACTIVE_HEADERS.length).setValues([newRow]);
+        upsertDelta_(ss, {
+          itemKey: upsertKey, branch, itemCode: newRow[2], batchNumber: newRow[1], expiryDate: expStr,
+          actionPlan: newRow[10], actionPlanUpdatedAt: newRow[12], offeredPrice: newRow[11],
+          quantity: newQty, status: newStatus, cleared: isClearedStatus_(newStatus, newQty),
+          lastUpdated: newRow[8], updatedBy
+        });
+        SpreadsheetApp.flush();
+        return buildResponse({ success: true, rowId: insertedRow, itemKey: upsertKey, serverNow: nowIso });
+      }
+      return buildResponse({ success: false, error: 'Item not found and insufficient data to create.' });
+    }
+
+    return buildResponse({ success: false, error: 'Unrecognized expiry action: ' + action });
+  } catch (err) {
+    return buildResponse({ success: false, error: err.message });
+  } finally {
+    try { lock.releaseLock(); } catch (_) {}
+  }
 }

@@ -15,6 +15,8 @@
     'https://script.google.com/macros/s/AKfycbwhxfd5OQrDJw3bYPuzCd8DQqhWfOmtkQpQUTu7ke9s2bE_egFmvWeubaEtjMvBzADS/exec';
 
   const RECEIVING_CLOUD_VAULT_KEY = 'PMG_SSJ_RECEIVING_VAULT_KS01';
+  const RECEIVING_CLIENT_VERSION = 105;
+  const RECEIVING_ARCHIVE_CACHE_KEY = 'pmg_ssj_archived_ids_v105';
   const RECEIVING_LOCAL_STORAGE_KEY = 'pmg_ssj_receiving_vault_v1';
   const RECEIVING_PENDING_OPS_KEY = 'pmg_ssj_pending_phone_ops_v1';
   const RECEIVING_SESSION_KEY = 'pmg_receiving_session';
@@ -904,9 +906,61 @@
   }
 
   // ─── GOOGLE CLOUD VAULT READ / WRITE (CHUNKED >38KB SAFE) ────────────────────
+  function recordArchivedBatchIds(ids) {
+    if (!Array.isArray(ids) || !ids.length) return;
+    try {
+      const cur = new Set(JSON.parse(localStorage.getItem(RECEIVING_ARCHIVE_CACHE_KEY) || '[]'));
+      ids.forEach(id => { if (id) cur.add(String(id)); });
+      localStorage.setItem(RECEIVING_ARCHIVE_CACHE_KEY, JSON.stringify(Array.from(cur)));
+    } catch (_) {}
+  }
+
+  function purgeArchivedFromLocalVault(vaultObj, archivedIds, deletedBatchesObj) {
+    if (!vaultObj || !vaultObj.batches) return vaultObj;
+    const archSet = new Set(Array.isArray(archivedIds) ? archivedIds.map(String) : []);
+    try {
+      const stored = JSON.parse(localStorage.getItem(RECEIVING_ARCHIVE_CACHE_KEY) || '[]');
+      if (Array.isArray(stored)) stored.forEach(id => archSet.add(String(id)));
+    } catch (_) {}
+    if (deletedBatchesObj && typeof deletedBatchesObj === 'object') {
+      Object.keys(deletedBatchesObj).forEach(id => archSet.add(String(id)));
+    }
+    Object.keys(vaultObj.batches).forEach(bId => {
+      if (archSet.has(String(bId)) && String(vaultObj.batches[bId]?.status || '').toUpperCase() !== 'OPEN') {
+        delete vaultObj.batches[bId];
+      }
+    });
+    vaultObj.activeBatchId = computeOpenBatchIdFromMap(vaultObj.batches);
+    return vaultObj;
+  }
+
   async function readReceivingCloudVault() {
     if (!RECEIVING_CLOUD_API_URL || typeof fetch !== 'function') return null;
     try {
+      // v105: Try sharded active-only endpoint first (fast row-level reads, zero Applicant_Documents dependency)
+      try {
+        const v3Res = await fetch(
+          `${RECEIVING_CLOUD_API_URL}?action=getSsjReceivingActive&branch=KS01&_t=${Date.now()}`,
+          { method: 'GET' }
+        );
+        if (v3Res && v3Res.ok) {
+          const v3Json = await v3Res.json().catch(() => null);
+          if (v3Json && v3Json.success === true && v3Json.batches && typeof v3Json.batches === 'object') {
+            if (Array.isArray(v3Json.archivedBatchIds)) recordArchivedBatchIds(v3Json.archivedBatchIds);
+            return migrateAndNormalizeVault({
+              version: v3Json.version || 3,
+              branch: v3Json.branch || 'Kota Sentosa',
+              activeBatchId: v3Json.activeBatchId || '',
+              updatedAt: v3Json.updatedAt || v3Json.serverNow || new Date().toISOString(),
+              deletedBatches: v3Json.deletedBatches || {},
+              archivedBatchIds: v3Json.archivedBatchIds || [],
+              openHqIssues: v3Json.openHqIssues || [],
+              batches: v3Json.batches
+            });
+          }
+        }
+      } catch (_) {}
+
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
       const res = await fetch(
@@ -1090,10 +1144,40 @@
           saveLocalVault(merged);
         }
 
+        if (remote) {
+          if (Array.isArray(remote.archivedBatchIds)) recordArchivedBatchIds(remote.archivedBatchIds);
+          purgeArchivedFromLocalVault(merged, remote.archivedBatchIds, remote.deletedBatches);
+          saveLocalVault(merged);
+        }
         const pendingOps = loadPendingOpsQueue();
-        const shouldWrite = pushChanges || pendingOps.length > 0 || (!remote && Object.keys(merged.batches || {}).length > 0);
+        // v105 ANTI-CLOBBER: NEVER overwrite cloud when remote read failed (!remote)!
+        const shouldWrite = pushChanges || pendingOps.length > 0;
         if (shouldWrite) {
-          const ok = await writeReceivingCloudVault(merged);
+          // Push active shipment lines atomically to Sharded DB v3 when available
+          let v3Pushed = false;
+          try {
+            const openB = merged.activeBatchId && merged.batches ? merged.batches[merged.activeBatchId] : null;
+            if (openB && Array.isArray(openB.items) && openB.items.length > 0) {
+              const r = await fetch(RECEIVING_CLOUD_API_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({
+                  action: 'ingestSsjShipment',
+                  clientVersion: RECEIVING_CLIENT_VERSION,
+                  batch: openB,
+                  updatedBy: getReceivingSession()?.displayName || 'Kota Sentosa Receiving'
+                }),
+                redirect: 'follow'
+              });
+              const j = r && r.ok ? await r.json().catch(() => null) : null;
+              if (j && j.error === 'CLIENT_OUTDATED') {
+                _lastSyncStatus = { state: 'outdated', pendingOps: pendingOps.length, lastSyncedAt: _lastSyncStatus.lastSyncedAt, error: 'Please refresh app to v105!' };
+                return merged;
+              }
+              v3Pushed = Boolean(j && j.success === true && j.shardedV3 === true);
+            }
+          } catch (_) {}
+          const ok = v3Pushed || await writeReceivingCloudVault(merged);
           if (ok) {
             savePendingOpsQueue([]);
             _lastSyncStatus = {
@@ -2960,6 +3044,12 @@
             <button type="button" onclick="window.pmgSsjReceiving.exportHqStockProblemExcel({ batchId: '${escHtml(stats.batchId)}' })" class="px-3 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold rounded-lg shadow transition flex items-center gap-1.5 cursor-pointer" title="Download official HQ STOCK PROBLEM - DD.MM.YYYY.xlsx (auto-closes shipment if 100% checked)">
               <i class="fa-solid fa-file-excel"></i> HQ STOCK PROBLEM (.xlsx)
             </button>
+            <button type="button" onclick="window.pmgSsjReceiving.exportXilnexBarcodePrintCsv('${escHtml(stats.batchId)}')" class="px-3 py-2 bg-teal-600 hover:bg-teal-500 text-white text-xs font-extrabold rounded-lg shadow transition flex items-center gap-1.5 cursor-pointer" title="Export accumulated teammate barcode toggles in exact Xilnex CSV format">
+              <i class="fa-solid fa-barcode"></i> Barcode CSV (${getBarcodePrintQueue(stats.batchId).length})
+            </button>
+            <button type="button" onclick="window.pmgSsjReceiving.loadReceivingArchiveFromCloud()" class="px-2.5 py-2 bg-slate-700 hover:bg-slate-600 text-slate-100 border border-white/20 text-xs font-bold rounded-lg transition flex items-center gap-1 cursor-pointer" title="Load closed SSJ shipments from Archive on demand">
+              <i class="fa-solid fa-box-archive text-amber-300"></i> Archive
+            </button>
             <button type="button" onclick="window.pmgSsjReceiving.closeShipmentFromHubPrompt('${escHtml(stats.batchId)}')" class="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-white/20 text-xs font-extrabold rounded-lg transition flex items-center gap-1.5 cursor-pointer" title="Close this shipment so phones clear & next upload starts a new shipment">
               <i class="fa-solid fa-lock text-amber-300"></i> Close Shipment
             </button>
@@ -3664,6 +3754,174 @@
     }
   }
 
+
+  // ─── v105: BARCODE PRINT TOGGLE (ITEM CODE + UOM), SHARED QUEUE & XILNEX CSV EXPORT ───
+  function findBarcodeLineInVault(vaultObj, lineId) {
+    if (!vaultObj || !vaultObj.batches || !lineId) return null;
+    for (const bId of Object.keys(vaultObj.batches)) {
+      const b = vaultObj.batches[bId];
+      if (!b || !Array.isArray(b.items)) continue;
+      const it = b.items.find(x => x && x.lineId === lineId);
+      if (it) return { batch: b, line: it };
+    }
+    return null;
+  }
+
+  async function postSingleSsjLineV3(line, batchId) {
+    if (!RECEIVING_CLOUD_API_URL || typeof fetch !== 'function' || !line) return false;
+    try {
+      const sess = getReceivingSession();
+      const res = await fetch(RECEIVING_CLOUD_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'upsertSsjLine',
+          clientVersion: RECEIVING_CLIENT_VERSION,
+          batchId: batchId || line.batchId,
+          line,
+          updatedBy: sess?.displayName || 'Staff'
+        }),
+        redirect: 'follow'
+      });
+      const json = res && res.ok ? await res.json().catch(() => null) : null;
+      return Boolean(json && json.success === true);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function toggleBarcodePrint(lineId, enabled, uomCode, printQty) {
+    const vault = loadLocalVault();
+    const hit = findBarcodeLineInVault(vault, lineId);
+    if (!hit) return { success: false, error: 'Line not found' };
+    const { batch, line } = hit;
+    const sess = getReceivingSession();
+    const nowIso = new Date().toISOString();
+    const on = Boolean(enabled);
+
+    let chosenUom = String(uomCode !== undefined ? uomCode : (line.barcodePrintUom || line.itemCode || '')).trim();
+    const cat = typeof window !== 'undefined' ? window.PmgBarcodeCatalog : null;
+    if (cat && chosenUom && !chosenUom.includes('-')) {
+      const uomOpts = cat.getUomOptionsForItem(line.itemCode, line.itemDescription);
+      if (uomOpts.length) chosenUom = uomOpts[0].code;
+    }
+
+    let computedQty = printQty;
+    if (on && (computedQty === undefined || computedQty === null)) {
+      const baseQty = Number(line.physicalQty) > 0 ? Number(line.physicalQty) : Number(line.invoicedQty) || 0;
+      if (cat && typeof cat.parsePmgItemCode === 'function' && typeof cat.calculatePrintQty === 'function') {
+        const billedParsed = cat.parsePmgItemCode(line.itemCode);
+        const targetParsed = cat.parsePmgItemCode(chosenUom);
+        if (billedParsed.normalizedCode === targetParsed.normalizedCode) {
+          computedQty = baseQty > 0 ? baseQty : '';
+        } else {
+          computedQty = cat.calculatePrintQty(baseQty, billedParsed.packSize, targetParsed.packSize);
+        }
+      } else {
+        computedQty = '';
+      }
+    }
+
+    line.barcodePrintEnabled = on;
+    line.barcodePrintUom = on ? chosenUom : '';
+    line.barcodePrintQty = on ? (computedQty === '' || computedQty === null || computedQty === undefined ? '' : Math.max(0, Number(computedQty) || 0)) : '';
+    line.barcodePrintToggledBy = sess?.displayName || 'Staff';
+    line.barcodePrintUpdatedAt = nowIso;
+    line.updatedAt = nowIso;
+    batch.updatedAt = nowIso;
+    vault.updatedAt = nowIso;
+    saveLocalVault(vault);
+    notifyListeners();
+
+    const ok = await postSingleSsjLineV3(line, batch.batchId);
+    if (!ok) {
+      enqueuePendingOp({ type: 'barcode_toggle', lineId, updatedAt: nowIso });
+      syncWithCloud({ push: true }).catch(() => {});
+    }
+    return { success: true, line };
+  }
+
+  function getBarcodePrintQueue(batchId) {
+    const vault = loadLocalVault();
+    const targetId = batchId || vault.activeBatchId || computeOpenBatchIdFromMap(vault.batches);
+    const batch = targetId && vault.batches ? vault.batches[targetId] : null;
+    if (!batch || !Array.isArray(batch.items)) return [];
+    return batch.items
+      .filter(it => it && it.barcodePrintEnabled)
+      .map(it => ({
+        lineId: it.lineId,
+        invoiceNo: it.invoiceNo,
+        itemCodeWithUom: it.barcodePrintUom || it.itemCode,
+        printQty: it.barcodePrintQty,
+        itemDescription: it.itemDescription,
+        toggledBy: it.barcodePrintToggledBy || ''
+      }));
+  }
+
+  function exportXilnexBarcodePrintCsv(batchId) {
+    const queue = getBarcodePrintQueue(batchId);
+    if (!queue.length) {
+      if (typeof alert === 'function') alert('No SKUs toggled for barcode printing in the current shipment yet.');
+      return { exported: 0, csv: '' };
+    }
+    const missingQty = queue.filter(q => q.printQty === '' || q.printQty === null || q.printQty === undefined || Number(q.printQty) <= 0);
+    if (missingQty.length > 0 && typeof prompt === 'function') {
+      for (const q of missingQty) {
+        const entered = prompt(`Enter label print quantity for:\n${q.itemCodeWithUom}\n${q.itemDescription}`, '');
+        if (entered !== null && String(entered).trim() !== '' && !isNaN(Number(entered)) && Number(entered) > 0) {
+          q.printQty = Math.round(Number(entered));
+          toggleBarcodePrint(q.lineId, true, q.itemCodeWithUom, q.printQty);
+        }
+      }
+    }
+    const cat = typeof window !== 'undefined' ? window.PmgBarcodeCatalog : null;
+    if (cat && typeof cat.downloadXilnexBarcodeCsv === 'function') {
+      const res = cat.downloadXilnexBarcodeCsv(queue);
+      return { exported: queue.length, ...res };
+    }
+    const lines = queue.map(q => `,,${q.itemCodeWithUom},${q.printQty === '' ? '' : q.printQty}`);
+    const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
+    return { exported: queue.length, csv };
+  }
+
+  async function loadReceivingArchiveFromCloud(year) {
+    const y = String(year || new Date().getFullYear());
+    const res = await fetch(`${RECEIVING_CLOUD_API_URL}?action=getSsjReceivingArchive&branch=KS01&year=${encodeURIComponent(y)}&offset=0&limit=100&_t=${Date.now()}`);
+    if (!res || !res.ok) return { success: false, batches: [], lines: [] };
+    const json = await res.json().catch(() => null);
+    if (!json || !json.success) return { success: false, batches: [], lines: [] };
+    if (typeof alert === 'function') {
+      const summary = (json.batches || []).map(b => `• ${b.title || b.batchId} (${b.status}, closed ${String(b.closedAt || '').slice(0, 10)})`).join('\n');
+      alert(`Archived SSJ Shipments (${y}): ${(json.batches || []).length}\n\n${summary || 'None yet.'}`);
+    }
+    return json;
+  }
+
+  async function closeAndArchiveShipmentV3(batchId) {
+    if (!batchId) return { success: false };
+    const res = await fetch(RECEIVING_CLOUD_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'closeAndArchiveSsjShipment',
+        clientVersion: RECEIVING_CLIENT_VERSION,
+        batchId,
+        closeReason: 'MANUAL_ARCHIVE',
+        updatedBy: getReceivingSession()?.displayName || 'Manager'
+      }),
+      redirect: 'follow'
+    });
+    const json = res && res.ok ? await res.json().catch(() => null) : null;
+    if (json && json.success) {
+      recordArchivedBatchIds([batchId]);
+      const vault = loadLocalVault();
+      purgeArchivedFromLocalVault(vault, [batchId]);
+      saveLocalVault(vault);
+      renderHubSummaryBanner();
+    }
+    return json || { success: false };
+  }
+
   const api = {
     RECEIVING_CLOUD_VAULT_KEY,
     RECEIVING_SESSION_KEY,
@@ -3697,6 +3955,12 @@
     readReceivingCloudVault,
     writeReceivingCloudVault,
     syncWithCloud,
+    toggleBarcodePrint,
+    getBarcodePrintQueue,
+    exportXilnexBarcodePrintCsv,
+    loadReceivingArchiveFromCloud,
+    closeAndArchiveShipmentV3,
+    RECEIVING_CLIENT_VERSION,
     ingestFromExpiryUpload,
     markItemTallied,
     addBoxQuantity,

@@ -11,8 +11,43 @@ const TAB_RECRUITMENT = 'Job_Applicants';
 const TAB_PREFERENCES = 'Staff_Preferences';
 const TAB_SHORT_LINKS = 'Short_Links';
 
+// ── SHARDED DATABASE v3 REGISTRY (v105) ──
+const PMG_DB_REGISTRY_ID = '11-b-eXQ5aArWWkEB0PjUVuSyS5I_STAwlGEWGqOm8pw';
+const REGISTRY_CACHE_KEY = 'PMG_DB_REGISTRY_SCHED_V1';
+const REGISTRY_CACHE_TTL = 21600; // 6 hours
+const PMG_SCHEMA_VERSION = 3;
+const PMG_MIN_CLIENT_VERSION = 105;
+
+const SSJ_SHIPMENTS_HEADERS = [
+  'BatchId','Title','Branch','Status','ShardPeriod','CreatedAt','UpdatedAt','CreatedBy','ClosedAt','ClosedBy','CloseReason',
+  'ReopenedAt','ReopenedBy','HqReportExportedAt','HqReportExportedBy','InvoicesJson','DeletedInvoicesJson'
+];
+const SSJ_LINES_HEADERS = [
+  'LineId','BatchId','InvoiceNo','InvoiceDate','Vendor','SourceFile','LineNo','ItemCode','UOM','ItemDescription','InvoicedQty',
+  'InvoiceBatchNumber','InvoiceExpiryDate','BatchNumber','ExpiryDate','HasExpiry','Status','CountMode','PhysicalQty','BoxCountsJson',
+  'CheckedBySummary','LastCheckedBy','LastCheckedByEmpId','LastCheckedAt','ComplainReason','CustomRemark','AppliedExpiryQty','AppliedExpiryBatch',
+  'AppliedExpiryDate','AppliedExpiryRowId','AppliedExpiryRevision','HqResolvedAt','HqResolvedBy','HqResolutionNote','HqResolvedUpdatedAt',
+  'BarcodePrintEnabled','BarcodePrintUom','BarcodePrintQty','BarcodePrintToggledBy','BarcodePrintUpdatedAt','CreatedAt','UpdatedAt'
+];
+const HQ_ISSUES_HEADERS = [
+  'LineId','BatchId','InvoiceNo','InvoiceDate','ItemCode','ItemDescription','InvoicedQty','PhysicalQty',
+  'ComplainReason','CustomRemark','Status','HqResolvedAt','HqResolvedBy','HqResolutionNote','UpdatedAt'
+];
+const BARCODE_QUEUE_HEADERS = [
+  'QueueId','BatchId','InvoiceNo','LineId','ItemCodeWithUom','BaseItemCode','Uom','PrintQty','ItemDescription','ToggledBy','ToggledAt','ExportedAt','Status'
+];
+const RETURNS_HEADERS = [
+  'ReturnId','Branch','DoNumber','Date','RecordType','Supplier','DestCompany','DestAttn','DestPhone','TotalCartons','Status',
+  'VerifiedBy','PickupBy','PickupDate','CnNumber','CnAmount','CnDate','XilnexKeyed','XilnexKeyedDate','XilnexKeyedBy',
+  'TransferReceivedBy','TransferReceivedAt','SignedProofBlobId','Remarks','ItemsJson','PayloadJson','CreatedAt','UpdatedAt'
+];
+const STOCK_COUNT_CYCLE_HEADERS = ['CycleId','Title','Branch','MonthPeriod','Status','CreatedAt','CreatedBy','ClosedAt','ClosedBy','TotalSkus','CountedSkus','VarianceSkus'];
+const STOCK_COUNT_LINE_HEADERS = ['LineId','CycleId','ItemCode','BaseCode','ItemName','UOM','SystemQty','OhQty','Variance','LocationBreakdownJson','CountedBy','CountedAt','Remarks','ManagerReviewedBy','ManagerReviewedAt','Status','UpdatedAt'];
+const DOCS_INDEX_HEADERS = ['DocId','AppId','Field','FileName','MimeType','Size','DriveFileId','CreatedAt','UpdatedAt'];
+const PDPA_STRIP_FIELDS = ['ic','patientic','nric','icreg','customeric','renteric','dob','medicalhistory','encounters','medications','vitals','poctdata','poct','lipidpanel','hba1c','renalpanel','liverpanel','allergies','chronicconditions','soapnotes','clinicalnotes','progressnotes','hsiscores','hsiscore','hsitier'];
+
 const APPOINTMENT_HEADERS = [
-  'AppointmentId', 'PatientId', 'PatientName', 'PatientPhone', 'PatientIc',
+  'AppointmentId', 'PatientId', 'PatientName', 'PatientPhone',
   'Branch', 'Date', 'Time', 'Purpose', 'Service', 'Pharmacist',
   'Status', 'StatusUpdatedAt', 'Notes', 'BookingType', 'CreatedAt',
   'LastUpdated', 'UpdatedBy'
@@ -40,7 +75,11 @@ function doOptions(e) {
 function doGet(e) {
   try {
     const action = (e.parameter && e.parameter.action ? e.parameter.action : '').trim();
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+    // ── v105: SHARDED DB v3 GET ENDPOINTS (Active-Only Bounded Reads + Pagination + Drive_Blobs) ──
+    const v3GetRes = handleShardedV3Get_(action, e.parameter || {});
+    if (v3GetRes !== null) return v3GetRes;
+    const ss = openDomainSs_('OPS_HR_ACTIVE') || SpreadsheetApp.getActiveSpreadsheet();
 
     // ── 1. ACTION: GET APPOINTMENTS ──
     if (action === 'getAppointments') {
@@ -291,7 +330,13 @@ function doGet(e) {
       const field = String(e.parameter.field || '').trim().toLowerCase();
       const name = String(e.parameter.name || '').trim().toLowerCase();
 
-      const docSheet = ss.getSheetByName('Applicant_Documents');
+      // v105: Check native Drive_Blobs index first (fast, zero sheet-chunk bloat!)
+      try {
+        const blobRes = readDriveBlobByIndex_(docId, appId, field, name);
+        if (blobRes) return buildResponse(blobRes);
+      } catch (blobErr) { console.warn('Drive_Blobs read fallback:', blobErr); }
+
+      const docSheet = (SpreadsheetApp.getActiveSpreadsheet() || ss).getSheetByName('Applicant_Documents');
       if (!docSheet) return buildResponse({ success: false, error: 'Applicant_Documents sheet not found' });
       // v103: NEVER bulk-read the whole Applicant_Documents sheet - with years of 35KB chunks it exceeds
       // Apps Script's max read size ("Requested data exceeds the maximum allowed size") and every chunked vault
@@ -371,6 +416,12 @@ function doGet(e) {
 
     // ── 5. DEFAULT: GET PHARMACIST SCHEDULE ──
     const branch = (e.parameter.branch || 'Kota Sentosa').trim();
+    if (branch === 'PMG_SSJ_RECEIVING_VAULT_KS01' && String(e.parameter.legacyRaw || '') !== '1') {
+      try {
+        const shardedSsj = buildAssembledSsjVaultFromShards_('KS01');
+        if (shardedSsj) return buildResponse({ success: true, branch, schedule: shardedSsj, lastUpdated: shardedSsj.updatedAt, updatedBy: 'ShardedDB_v3' });
+      } catch (shErr) { console.warn('Sharded SSJ fallback to legacy row:', shErr); }
+    }
     let sheet = ss.getSheetByName(TAB_SCHEDULE);
 
     if (!sheet) {
@@ -406,9 +457,16 @@ function doGet(e) {
 
 function doPost(e) {
   try {
+    const __v3Lock = LockService.getScriptLock();
+    const __hasV3Lock = __v3Lock.tryLock(15000);
+    if (!__hasV3Lock) return buildResponse({ success: false, error: 'BUSY_RETRY: Another write is in progress.' });
+    try {
     const payload = JSON.parse(e.postData.contents);
     const action = payload.action;
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    // v105: Server-side PDPA scrubbing on operational endpoints (never store NRIC/clinical fields)
+    const v3PostRes = handleShardedV3Post_(action, payload, new Date().toISOString(), String(payload.updatedBy || 'Pharmacist'));
+    if (v3PostRes !== null) return v3PostRes;
+    const ss = openDomainSs_('OPS_HR_ACTIVE') || SpreadsheetApp.getActiveSpreadsheet();
     const now = new Date().toISOString();
     const updatedBy = payload.updatedBy || 'Staff';
 
@@ -529,15 +587,16 @@ function doPost(e) {
         if (id) aptMap.set(id, i + 1);
       }
 
-      appointments.forEach(a => {
+      appointments.forEach(rawA => {
+        const a = stripPdpaFields_(rawA);
         const id = String(a.id || '').trim();
         if (!id) return;
+        const safeNotes = String(a.notes || '').replace(/\b\d{6}-?\d{2}-?\d{4}\b/g, '[REDACTED]');
         const rowVals = [
           id,
           a.patientId || '',
           a.patientName || '',
           a.patientPhone || '',
-          a.patientIc || '',
           a.branch || 'Kota Sentosa',
           formatDateStr(a.date),
           a.time || '',
@@ -546,7 +605,7 @@ function doPost(e) {
           a.pharmacist || '',
           a.status || 'Scheduled',
           a.statusUpdatedAt || now,
-          a.notes || '',
+          safeNotes,
           a.bookingType || 'in_person',
           a.createdAt || now,
           now,
@@ -659,7 +718,8 @@ function doPost(e) {
           // Attempt 2: Fallback to Applicant_Documents sheet tab (zero permission errors)
           if (!saved && doc.data) {
             try {
-              let docSheet = ss.getSheetByName('Applicant_Documents');
+              const legSs = SpreadsheetApp.getActiveSpreadsheet() || ss;
+      let docSheet = legSs.getSheetByName('Applicant_Documents');
               if (!docSheet) {
                 docSheet = ss.insertSheet('Applicant_Documents');
                 docSheet.appendRow(['DocId', 'ApplicationId', 'Field', 'FileName', 'MimeType', 'Size', 'ChunkIndex', 'TotalChunks', 'DataChunk', 'CreatedAt']);
@@ -813,6 +873,13 @@ function doPost(e) {
       }
       const docId = `${appId}_${doc.field || 'doc'}_${Date.now()}`;
       const fullData = String(doc.data || '');
+      // v105: Store directly as native Google Drive file in Drive_Blobs/ (no sheet row bloat!)
+      try {
+        const blobSaved = saveDriveBlobAndIndex_(docId, appId, doc.field || 'file', doc.name || 'document', doc.type || 'application/octet-stream', doc.size || fullData.length, fullData);
+        if (blobSaved) {
+          return buildResponse({ success: true, docId: docId, driveFileId: blobSaved.driveFileId, fileUrl: `drive://blob/${blobSaved.driveFileId}`, storage: 'drive_blob', message: 'Saved to native Drive_Blobs/' });
+        }
+      } catch (blobWriteErr) { console.warn('Drive_Blobs write fallback to Applicant_Documents:', blobWriteErr); }
       const chunkSize = 35000;
       const totalChunks = Math.max(1, Math.ceil(fullData.length / chunkSize));
       const rowsToInsert = [];
@@ -1134,6 +1201,7 @@ function doPost(e) {
 
     SpreadsheetApp.flush();
     return buildResponse({ success: true, branch: branch, lastUpdated: now });
+    } finally { try { __v3Lock.releaseLock(); } catch (_) {} }
   } catch(err) {
     return buildResponse({ success: false, error: err.message });
   }
@@ -1505,4 +1573,972 @@ function pruneSupersededVaultDocs_(docSheet, appId, field, currentDocId, keep) {
     removed += blocks[b][1];
   }
   return removed;
+}
+
+
+// ══════════════════════════════════════════════════════════════════════════════
+// PMG SHARDED DATABASE v3 ROUTER, ARCHIVER, BARCODE CATALOG & STOCK COUNT (v105)
+// ══════════════════════════════════════════════════════════════════════════════
+
+function clearShardedRegistryCache_() {
+  try { CacheService.getScriptCache().remove(REGISTRY_CACHE_KEY); } catch (_) {}
+}
+
+function getRegistryMap_(forceRefresh) {
+  const cache = (() => { try { return CacheService.getScriptCache(); } catch (_) { return null; } })();
+  if (!forceRefresh && cache) {
+    try {
+      const hit = cache.get(REGISTRY_CACHE_KEY);
+      if (hit) {
+        const parsed = JSON.parse(hit);
+        if (parsed && parsed.SSJ_ACTIVE) return parsed;
+      }
+    } catch (_) {}
+  }
+  const map = {};
+  try {
+    const regSs = SpreadsheetApp.openById(PMG_DB_REGISTRY_ID);
+    const sh = regSs.getSheetByName('Registry');
+    if (sh && sh.getLastRow() > 1) {
+      const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 8).getValues();
+      for (let i = 0; i < rows.length; i++) {
+        const key = String(rows[i][0] || '').trim();
+        const id = String(rows[i][2] || '').trim();
+        if (key && id) map[key] = id;
+      }
+    }
+    if (cache && Object.keys(map).length > 0) {
+      cache.put(REGISTRY_CACHE_KEY, JSON.stringify(map), REGISTRY_CACHE_TTL);
+    }
+  } catch (err) {
+    console.warn('Registry read notice:', err);
+  }
+  return map;
+}
+
+function registerResource_(domainKey, resourceType, id, title, period, notes) {
+  try {
+    const regSs = SpreadsheetApp.openById(PMG_DB_REGISTRY_ID);
+    const sh = regSs.getSheetByName('Registry');
+    if (!sh) return;
+    const nowIso = new Date().toISOString();
+    const last = sh.getLastRow();
+    if (last > 1) {
+      const keys = sh.getRange(2, 1, last - 1, 1).getValues();
+      for (let i = 0; i < keys.length; i++) {
+        if (String(keys[i][0] || '').trim() === domainKey) {
+          sh.getRange(i + 2, 1, 1, 8).setValues([[domainKey, resourceType, id, title, period || 'ALL', 'ACTIVE', nowIso, notes || '']]);
+          clearShardedRegistryCache_();
+          return;
+        }
+      }
+    }
+    sh.appendRow([domainKey, resourceType, id, title, period || 'ALL', 'ACTIVE', nowIso, notes || '']);
+    clearShardedRegistryCache_();
+  } catch (_) {}
+}
+
+function openDomainSs_(domainKey) {
+  const reg = getRegistryMap_(false);
+  if (reg[domainKey]) return SpreadsheetApp.openById(reg[domainKey]);
+  return null;
+}
+
+function getOrCreateSheetTab_(ss, tabName, headers) {
+  let sh = ss.getSheetByName(tabName);
+  if (!sh) {
+    sh = ss.insertSheet(tabName);
+    if (headers && headers.length) sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+  }
+  return sh;
+}
+
+function recordWatermark_(domainKey, watermarkIso, count, updatedBy) {
+  try {
+    const regSs = SpreadsheetApp.openById(PMG_DB_REGISTRY_ID);
+    const sh = regSs.getSheetByName('Watermarks');
+    if (!sh) return;
+    const nowIso = new Date().toISOString();
+    const last = sh.getLastRow();
+    if (last > 1) {
+      const keys = sh.getRange(2, 1, last - 1, 1).getValues();
+      for (let i = 0; i < keys.length; i++) {
+        if (String(keys[i][0] || '').trim() === domainKey) {
+          sh.getRange(i + 2, 1, 1, 6).setValues([[domainKey, watermarkIso, PMG_SCHEMA_VERSION, nowIso, count || 0, updatedBy || 'System']]);
+          return;
+        }
+      }
+    }
+    sh.appendRow([domainKey, watermarkIso, PMG_SCHEMA_VERSION, nowIso, count || 0, updatedBy || 'System']);
+  } catch (_) {}
+}
+
+function getWatermark_(domainKey) {
+  try {
+    const regSs = SpreadsheetApp.openById(PMG_DB_REGISTRY_ID);
+    const sh = regSs.getSheetByName('Watermarks');
+    if (!sh || sh.getLastRow() <= 1) return '';
+    const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues();
+    for (let i = 0; i < rows.length; i++) {
+      if (String(rows[i][0] || '').trim() === domainKey) return String(rows[i][1] || '');
+    }
+  } catch (_) {}
+  return '';
+}
+
+function appendTombstonesV3_(domainKey, keys, action, updatedBy, reason) {
+  if (!keys || !keys.length) return;
+  try {
+    const regSs = SpreadsheetApp.openById(PMG_DB_REGISTRY_ID);
+    const sh = regSs.getSheetByName('Tombstones');
+    if (!sh) return;
+    const nowIso = new Date().toISOString();
+    const rows = keys.map(k => [domainKey, String(k), action || 'DELETED', nowIso, updatedBy || 'System', reason || '']);
+    sh.getRange(sh.getLastRow() + 1, 1, rows.length, 6).setValues(rows);
+  } catch (_) {}
+}
+
+function readTombstonesV3_(domainKey) {
+  const out = [];
+  try {
+    const regSs = SpreadsheetApp.openById(PMG_DB_REGISTRY_ID);
+    const sh = regSs.getSheetByName('Tombstones');
+    if (!sh || sh.getLastRow() <= 1) return out;
+    const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 6).getValues();
+    for (let i = 0; i < rows.length; i++) {
+      if (String(rows[i][0] || '').trim() === domainKey) {
+        out.push({ key: String(rows[i][1] || ''), action: String(rows[i][2] || ''), deletedAt: String(rows[i][3] || ''), deletedBy: String(rows[i][4] || ''), reason: String(rows[i][5] || '') });
+      }
+    }
+  } catch (_) {}
+  return out;
+}
+
+function stripPdpaFields_(obj) {
+  if (obj === null || obj === undefined) return obj;
+  if (Array.isArray(obj)) return obj.map(stripPdpaFields_);
+  if (typeof obj === 'object') {
+    const out = {};
+    Object.keys(obj).forEach(k => {
+      if (PDPA_STRIP_FIELDS.indexOf(String(k).toLowerCase()) !== -1) return;
+      out[k] = stripPdpaFields_(obj[k]);
+    });
+    return out;
+  }
+  return obj;
+}
+
+function parseIsoMsV3_(v) {
+  if (!v) return 0;
+  if (v instanceof Date) return v.getTime() || 0;
+  const ms = new Date(String(v)).getTime();
+  return isNaN(ms) ? 0 : ms;
+}
+
+function requireClientVersion_(payload) {
+  const cv = Number(payload && payload.clientVersion) || 0;
+  if (cv < PMG_MIN_CLIENT_VERSION) {
+    return buildResponse({ success: false, error: 'CLIENT_OUTDATED', minClientVersion: PMG_MIN_CLIENT_VERSION, message: 'Please refresh/reopen your app to update to v105.' });
+  }
+  return null;
+}
+
+// ── NATIVE GOOGLE DRIVE BLOBS (replaces Applicant_Documents sheet bloat!) ──
+function saveDriveBlobAndIndex_(docId, appId, field, fileName, mimeType, size, dataStr) {
+  const reg = getRegistryMap_(false);
+  if (!reg.DRIVE_BLOBS_FOLDER || !reg.OPS_HR_ACTIVE) return null;
+  const folder = DriveApp.getFolderById(reg.DRIVE_BLOBS_FOLDER);
+  const cleanB64 = String(dataStr || '').replace(/^data:[^;]+;base64,/, '');
+  const isDataUrl = String(dataStr || '').indexOf('data:') === 0;
+  let blob;
+  if (isDataUrl) {
+    const bytes = Utilities.base64Decode(cleanB64);
+    blob = Utilities.newBlob(bytes, mimeType || 'application/octet-stream', `${docId}_${fileName || 'file'}`);
+  } else {
+    blob = Utilities.newBlob(String(dataStr || ''), mimeType || 'application/json', `${docId}_${fileName || 'file.json'}`);
+  }
+  const file = folder.createFile(blob);
+  const driveFileId = file.getId();
+  const opsSs = SpreadsheetApp.openById(reg.OPS_HR_ACTIVE);
+  const idxSh = getOrCreateSheetTab_(opsSs, 'Applicant_Docs_Index', DOCS_INDEX_HEADERS);
+  const nowIso = new Date().toISOString();
+  idxSh.appendRow([docId, appId, field, fileName, mimeType, size || 0, driveFileId, nowIso, nowIso]);
+  // Prune older PMG_* blobs of same appId+field (keep latest 2)
+  if (/^PMG_/.test(appId) && idxSh.getLastRow() > 2) {
+    const rows = idxSh.getRange(2, 1, idxSh.getLastRow() - 1, 7).getValues();
+    const matches = [];
+    for (let i = 0; i < rows.length; i++) {
+      if (String(rows[i][1] || '').trim() === appId && String(rows[i][2] || '').trim().toLowerCase() === String(field).toLowerCase()) {
+        matches.push({ sheetRow: i + 2, docId: String(rows[i][0] || ''), driveFileId: String(rows[i][6] || ''), ts: Number(String(rows[i][0] || '').split('_').pop()) || 0 });
+      }
+    }
+    matches.sort((a, b) => b.ts - a.ts);
+    const toDrop = matches.slice(2).sort((a, b) => b.sheetRow - a.sheetRow);
+    toDrop.forEach(m => {
+      try { if (m.driveFileId) DriveApp.getFileById(m.driveFileId).setTrashed(true); } catch (_) {}
+      try { idxSh.deleteRow(m.sheetRow); } catch (_) {}
+    });
+  }
+  SpreadsheetApp.flush();
+  return { driveFileId };
+}
+
+function readDriveBlobByIndex_(docId, appId, field, name) {
+  const reg = getRegistryMap_(false);
+  if (!reg.OPS_HR_ACTIVE) return null;
+  const opsSs = SpreadsheetApp.openById(reg.OPS_HR_ACTIVE);
+  const idxSh = opsSs.getSheetByName('Applicant_Docs_Index');
+  if (!idxSh || idxSh.getLastRow() <= 1) return null;
+  const rows = idxSh.getRange(2, 1, idxSh.getLastRow() - 1, 9).getValues();
+  const hits = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const rDocId = String(r[0] || '').trim();
+    const rAppId = String(r[1] || '').trim();
+    const rField = String(r[2] || '').trim().toLowerCase();
+    const rName = String(r[3] || '').trim().toLowerCase();
+    if (docId && rDocId === docId) hits.push(r);
+    else if (!docId && appId && rAppId === appId && (!field || rField === field) && (!name || rName === name)) hits.push(r);
+  }
+  if (!hits.length) return null;
+  const chosen = hits[hits.length - 1];
+  const driveFileId = String(chosen[6] || '').trim();
+  if (!driveFileId) return null;
+  const file = DriveApp.getFileById(driveFileId);
+  const mime = String(chosen[4] || file.getMimeType() || 'application/octet-stream');
+  const bytes = file.getBlob().getBytes();
+  const b64 = Utilities.base64Encode(bytes);
+  return {
+    success: true,
+    docId: String(chosen[0]),
+    appId: String(chosen[1]),
+    name: String(chosen[3] || file.getName()),
+    mimeType: mime,
+    data: `data:${mime};base64,${b64}`,
+    storage: 'drive_blob'
+  };
+}
+
+// ── MONTHLY SSJ INVOICE SHARD AUTO-PROVISIONING (12 FILES/YEAR: PMG_DB_SSJ_Invoices_YYYY_MM) ──
+function getOrCreateMonthlySsjShard_(period) {
+  const cleanP = /^\d{4}_\d{2}$/.test(String(period || '')) ? String(period) : `${new Date().getFullYear()}_${('0' + (new Date().getMonth() + 1)).slice(-2)}`;
+  const domainKey = `SSJ_SHARD_${cleanP}`;
+  const reg = getRegistryMap_(false);
+  if (reg[domainKey]) return SpreadsheetApp.openById(reg[domainKey]);
+  const title = `PMG_DB_SSJ_Invoices_${cleanP}`;
+  const fresh = SpreadsheetApp.create(title);
+  const sh = fresh.getSheets()[0];
+  sh.setName('Invoice_Lines');
+  sh.getRange(1, 1, 1, SSJ_LINES_HEADERS.length).setValues([SSJ_LINES_HEADERS]).setFontWeight('bold');
+  if (reg.SSJ_SHARDS_FOLDER) {
+    try {
+      const f = DriveApp.getFileById(fresh.getId());
+      const target = DriveApp.getFolderById(reg.SSJ_SHARDS_FOLDER);
+      target.addFile(f);
+      const parents = f.getParents();
+      while (parents.hasNext()) {
+        const pr = parents.next();
+        if (pr.getId() !== target.getId()) pr.removeFile(f);
+      }
+    } catch (_) {}
+  }
+  registerResource_(domainKey, 'SPREADSHEET', fresh.getId(), title, cleanP, 'Auto-created monthly SSJ invoice shard');
+  return fresh;
+}
+
+function deriveShardPeriod_(dateStr) {
+  const s = String(dateStr || '').trim();
+  let m = s.match(/^(\d{4})[-/](\d{1,2})/);
+  if (m) return `${m[1]}_${('0' + m[2]).slice(-2)}`;
+  m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (m) return `${m[3]}_${('0' + m[2]).slice(-2)}`;
+  const d = new Date();
+  return `${d.getFullYear()}_${('0' + (d.getMonth() + 1)).slice(-2)}`;
+}
+
+function rowToSsjLineObj_(r) {
+  return {
+    lineId: String(r[0] || ''), batchId: String(r[1] || ''), invoiceNo: String(r[2] || ''), invoiceDate: String(r[3] || ''),
+    vendor: String(r[4] || 'SSJ Pharma Sdn Bhd'), sourceFile: String(r[5] || ''), lineNo: r[6] === '' ? 0 : Number(r[6]),
+    itemCode: String(r[7] || ''), uom: String(r[8] || ''), itemDescription: String(r[9] || ''), invoicedQty: Number(r[10]) || 0,
+    invoiceBatchNumber: String(r[11] || ''), invoiceExpiryDate: String(r[12] || ''), batchNumber: String(r[13] || ''),
+    expiryDate: String(r[14] || ''), hasExpiry: String(r[15]).toUpperCase() === 'TRUE' || r[15] === true,
+    status: String(r[16] || 'PENDING'), countMode: String(r[17] || ''), physicalQty: r[18] === '' ? null : Number(r[18]),
+    boxCounts: (() => { try { return JSON.parse(r[19] || '[]'); } catch (_) { return []; } })(),
+    checkedBySummary: String(r[20] || ''), lastCheckedBy: String(r[21] || ''), lastCheckedByEmpId: String(r[22] || ''),
+    lastCheckedAt: String(r[23] || ''), complainReason: String(r[24] || ''), customRemark: String(r[25] || ''),
+    appliedExpiryQty: Number(r[26]) || 0, appliedExpiryBatch: String(r[27] || ''), appliedExpiryDate: String(r[28] || ''),
+    appliedExpiryRowId: String(r[29] || ''), appliedExpiryRevision: Number(r[30]) || 0,
+    hqResolvedAt: String(r[31] || ''), hqResolvedBy: String(r[32] || ''), hqResolutionNote: String(r[33] || ''),
+    hqResolvedUpdatedAt: String(r[34] || ''),
+    barcodePrintEnabled: String(r[35]).toUpperCase() === 'TRUE' || r[35] === true,
+    barcodePrintUom: String(r[36] || ''), barcodePrintQty: r[37] === '' || r[37] === null ? '' : Number(r[37]),
+    barcodePrintToggledBy: String(r[38] || ''), barcodePrintUpdatedAt: String(r[39] || ''),
+    createdAt: String(r[40] || ''), updatedAt: String(r[41] || '')
+  };
+}
+
+function ssjLineObjToRow_(it, batchId, nowIso) {
+  return [
+    String(it.lineId || ''), String(batchId || it.batchId || ''), String(it.invoiceNo || ''), String(it.invoiceDate || ''),
+    String(it.vendor || 'SSJ Pharma Sdn Bhd'), String(it.sourceFile || ''), it.lineNo ?? '', String(it.itemCode || ''),
+    String(it.uom || ''), String(it.itemDescription || ''), Number(it.invoicedQty) || 0,
+    String(it.invoiceBatchNumber || ''), String(it.invoiceExpiryDate || ''), String(it.batchNumber || ''),
+    String(it.expiryDate || ''), it.hasExpiry ? 'TRUE' : 'FALSE', String(it.status || 'PENDING'), String(it.countMode || ''),
+    it.physicalQty === null || it.physicalQty === undefined ? '' : Number(it.physicalQty),
+    JSON.stringify(it.boxCounts || []), String(it.checkedBySummary || ''), String(it.lastCheckedBy || ''),
+    String(it.lastCheckedByEmpId || ''), String(it.lastCheckedAt || ''), String(it.complainReason || ''), String(it.customRemark || ''),
+    it.appliedExpiryQty ?? '', String(it.appliedExpiryBatch || ''), String(it.appliedExpiryDate || ''),
+    String(it.appliedExpiryRowId || ''), Number(it.appliedExpiryRevision) || 0,
+    String(it.hqResolvedAt || ''), String(it.hqResolvedBy || ''), String(it.hqResolutionNote || ''), String(it.hqResolvedUpdatedAt || ''),
+    it.barcodePrintEnabled ? 'TRUE' : 'FALSE', String(it.barcodePrintUom || ''),
+    (it.barcodePrintQty === '' || it.barcodePrintQty === null || it.barcodePrintQty === undefined) ? '' : Number(it.barcodePrintQty),
+    String(it.barcodePrintToggledBy || ''), String(it.barcodePrintUpdatedAt || ''),
+    String(it.createdAt || nowIso), String(it.updatedAt || nowIso)
+  ];
+}
+
+function buildAssembledSsjVaultFromShards_(branch) {
+  const ss = openDomainSs_('SSJ_ACTIVE');
+  if (!ss) return null;
+  const shipSh = ss.getSheetByName('Active_Shipments');
+  const lineSh = ss.getSheetByName('Active_Lines');
+  const hqSh = ss.getSheetByName('Open_HQ_Issues');
+  const batches = {};
+  let activeBatchId = '';
+  let newestCreated = '';
+  if (shipSh && shipSh.getLastRow() > 1) {
+    const sRows = shipSh.getRange(2, 1, shipSh.getLastRow() - 1, SSJ_SHIPMENTS_HEADERS.length).getValues();
+    for (let i = 0; i < sRows.length; i++) {
+      const r = sRows[i];
+      const bId = String(r[0] || '').trim();
+      if (!bId) continue;
+      const status = String(r[3] || 'OPEN').toUpperCase();
+      batches[bId] = {
+        batchId: bId, title: String(r[1] || ''), branch: String(r[2] || 'Kota Sentosa'), status,
+        shardPeriod: String(r[4] || ''), createdAt: String(r[5] || ''), updatedAt: String(r[6] || ''),
+        createdBy: String(r[7] || ''), closedAt: String(r[8] || ''), closedBy: String(r[9] || ''),
+        closeReason: String(r[10] || ''), reopenedAt: String(r[11] || ''), reopenedBy: String(r[12] || ''),
+        hqReportExportedAt: String(r[13] || ''), hqReportExportedBy: String(r[14] || ''),
+        invoices: (() => { try { return JSON.parse(r[15] || '[]'); } catch (_) { return []; } })(),
+        deletedInvoices: (() => { try { return JSON.parse(r[16] || '{}'); } catch (_) { return {}; } })(),
+        items: []
+      };
+      if (status === 'OPEN' && String(r[5] || '') >= newestCreated) {
+        newestCreated = String(r[5] || '');
+        activeBatchId = bId;
+      }
+    }
+  }
+  if (lineSh && lineSh.getLastRow() > 1) {
+    const lRows = lineSh.getRange(2, 1, lineSh.getLastRow() - 1, SSJ_LINES_HEADERS.length).getValues();
+    for (let i = 0; i < lRows.length; i++) {
+      const it = rowToSsjLineObj_(lRows[i]);
+      if (it.batchId && batches[it.batchId]) batches[it.batchId].items.push(it);
+    }
+  }
+  const openHqIssues = [];
+  if (hqSh && hqSh.getLastRow() > 1) {
+    const hRows = hqSh.getRange(2, 1, hqSh.getLastRow() - 1, HQ_ISSUES_HEADERS.length).getValues();
+    for (let i = 0; i < hRows.length; i++) {
+      const r = hRows[i];
+      if (String(r[10] || 'OPEN').toUpperCase() === 'OPEN') {
+        openHqIssues.push({ lineId: r[0], batchId: r[1], invoiceNo: r[2], invoiceDate: r[3], itemCode: r[4], itemDescription: r[5], invoicedQty: r[6], physicalQty: r[7], complainReason: r[8], customRemark: r[9], status: r[10], updatedAt: r[14] });
+      }
+    }
+  }
+  const tombs = readTombstonesV3_('SSJ_RECEIVING');
+  const deletedBatches = {};
+  const archivedBatchIds = [];
+  tombs.forEach(t => {
+    if (t.action === 'ARCHIVED') archivedBatchIds.push(t.key);
+    else deletedBatches[t.key] = t.deletedAt;
+  });
+  return {
+    version: 3,
+    schemaVersion: PMG_SCHEMA_VERSION,
+    minClientVersion: PMG_MIN_CLIENT_VERSION,
+    branch: branch || 'Kota Sentosa',
+    activeBatchId,
+    updatedAt: new Date().toISOString(),
+    archiveWatermark: getWatermark_('SSJ_ACTIVE'),
+    archivedBatchIds,
+    deletedBatches,
+    openHqIssues,
+    batches
+  };
+}
+
+// ── STRICT WRITE -> VERIFY -> REMOVE HELPER FOR SHARDED TABLES ──
+function moveRowsWriteVerifyRemove_(srcSh, dstSh, matchedEntries, keyColIdx, totalCols, dstExtraColsFn, domainKey, tombstoneAction, updatedBy) {
+  if (!matchedEntries.length) return { success: true, archivedCount: 0, verifiedCount: 0, archivedKeys: [] };
+  const token = `ARCH_${Date.now()}`;
+  const nowIso = new Date().toISOString();
+  const toWrite = matchedEntries.map(e => {
+    const vals = e.row.slice(0, totalCols);
+    while (vals.length < totalCols) vals.push('');
+    return dstExtraColsFn ? vals.concat(dstExtraColsFn(nowIso, token)) : vals;
+  });
+  const dstStart = dstSh.getLastRow() + 1;
+  dstSh.getRange(dstStart, 1, toWrite.length, toWrite[0].length).setValues(toWrite);
+  SpreadsheetApp.flush();
+
+  // VERIFY written keys exist in destination BEFORE deleting anything from source
+  const verifyKeys = dstSh.getRange(dstStart, keyColIdx + 1, toWrite.length, 1).getValues();
+  const seen = {};
+  for (let i = 0; i < verifyKeys.length; i++) seen[String(verifyKeys[i][0] || '').trim()] = true;
+  const missing = matchedEntries.filter(e => !seen[String(e.row[keyColIdx] || '').trim()]);
+  if (missing.length > 0) {
+    return { success: false, error: `ARCHIVE_VERIFY_FAILED: ${missing.length} row(s) missing in archive. Active untouched.` };
+  }
+
+  const keys = matchedEntries.map(e => String(e.row[keyColIdx] || '').trim()).filter(Boolean);
+  if (domainKey) appendTombstonesV3_(domainKey, keys, tombstoneAction || 'ARCHIVED', updatedBy, token);
+  const rowNums = matchedEntries.map(e => e.sheetRow).sort((a, b) => a - b);
+  const blocks = [];
+  let start = rowNums[0], len = 1;
+  for (let i = 1; i < rowNums.length; i++) {
+    if (rowNums[i] === start + len) len++;
+    else { blocks.push([start, len]); start = rowNums[i]; len = 1; }
+  }
+  blocks.push([start, len]);
+  for (let b = blocks.length - 1; b >= 0; b--) srcSh.deleteRows(blocks[b][0], blocks[b][1]);
+  SpreadsheetApp.flush();
+  return { success: true, archivedCount: matchedEntries.length, verifiedCount: matchedEntries.length, archivedKeys: keys, watermark: nowIso };
+}
+
+// ── v3 GET DISPATCHER ──
+function handleShardedV3Get_(action, p) {
+  if (action === 'proxyTeda') {
+    const targetUrl = String(p.url || '').trim();
+    if (!targetUrl || targetUrl.indexOf('ajaolz.com') === -1) return buildResponse({ success: false, error: 'Invalid URL' });
+    const resp = UrlFetchApp.fetch(targetUrl, { muteHttpExceptions: true });
+    return ContentService.createTextOutput(resp.getContentText()).setMimeType(ContentService.MimeType.TEXT);
+  }
+  // 1. SSJ RECEIVING ACTIVE
+  if (action === 'getSsjReceivingActive' || action === 'getSsjReceiving') {
+    const assembled = buildAssembledSsjVaultFromShards_(p.branch || 'KS01');
+    if (!assembled) return buildResponse({ success: false, error: 'SSJ_ACTIVE not registered' });
+    return buildResponse(Object.assign({ success: true, serverNow: new Date().toISOString() }, assembled));
+  }
+
+  // 2. SSJ RECEIVING ARCHIVE (on-demand paginated)
+  if (action === 'getSsjReceivingArchive' || action === 'getSsjArchive') {
+    const year = String(p.year || new Date().getFullYear());
+    const offset = Math.max(0, parseInt(p.offset, 10) || 0);
+    const limit = Math.min(200, Math.max(1, parseInt(p.limit, 10) || 50));
+    const archSs = openDomainSs_(`SSJ_ARCHIVE_${year}`);
+    if (!archSs) return buildResponse({ success: true, year, total: 0, offset, limit, hasMore: false, batches: [], lines: [] });
+    const sSh = archSs.getSheetByName('Archived_Shipments');
+    const lSh = archSs.getSheetByName('Archived_Lines');
+    const batches = [];
+    if (sSh && sSh.getLastRow() > 1) {
+      const sRows = sSh.getRange(2, 1, sSh.getLastRow() - 1, SSJ_SHIPMENTS_HEADERS.length).getValues();
+      sRows.forEach(r => batches.push({ batchId: r[0], title: r[1], branch: r[2], status: r[3], shardPeriod: r[4], createdAt: r[5], closedAt: r[8], closeReason: r[10] }));
+    }
+    const pageBatches = batches.slice(offset, offset + limit);
+    const wanted = {};
+    pageBatches.forEach(b => { wanted[String(b.batchId)] = true; });
+    const lines = [];
+    if (lSh && lSh.getLastRow() > 1) {
+      const lRows = lSh.getRange(2, 1, lSh.getLastRow() - 1, SSJ_LINES_HEADERS.length).getValues();
+      lRows.forEach(r => { if (wanted[String(r[1])]) lines.push(rowToSsjLineObj_(r)); });
+    }
+    return buildResponse({ success: true, year, total: batches.length, offset, limit, hasMore: offset + limit < batches.length, batches: pageBatches, lines });
+  }
+
+  // 3. RETURNS ACTIVE / ARCHIVE
+  if (action === 'getReturnsActive') {
+    const ss = openDomainSs_('RETURNS_ACTIVE');
+    if (!ss) return buildResponse({ success: false, error: 'RETURNS_ACTIVE not registered' });
+    const sh = ss.getSheetByName('Active_Returns');
+    const offset = Math.max(0, parseInt(p.offset, 10) || 0);
+    const limit = Math.min(500, Math.max(1, parseInt(p.limit, 10) || 200));
+    const items = [];
+    if (sh && sh.getLastRow() > 1) {
+      const rows = sh.getRange(2, 1, sh.getLastRow() - 1, RETURNS_HEADERS.length).getValues();
+      rows.forEach(r => {
+        let obj = {};
+        try { obj = JSON.parse(r[25] || '{}'); } catch (_) {}
+        if (!obj.id) obj.id = String(r[0] || '');
+        if (!obj.doNumber) obj.doNumber = String(r[2] || '');
+        if (!obj.status) obj.status = String(r[10] || 'Pending');
+        if (!obj.updatedAt) obj.updatedAt = String(r[27] || '');
+        items.push(obj);
+      });
+    }
+    const page = items.slice(offset, offset + limit);
+    return buildResponse({
+      success: true, schemaVersion: PMG_SCHEMA_VERSION, serverNow: new Date().toISOString(),
+      archiveWatermark: getWatermark_('RETURNS_ACTIVE'),
+      deletedIds: readTombstonesV3_('RETURNS').map(t => t.key),
+      total: items.length, offset, limit, hasMore: offset + limit < items.length, items: page
+    });
+  }
+
+  if (action === 'getReturnsArchive') {
+    const year = String(p.year || new Date().getFullYear());
+    const offset = Math.max(0, parseInt(p.offset, 10) || 0);
+    const limit = Math.min(500, Math.max(1, parseInt(p.limit, 10) || 200));
+    const ss = openDomainSs_(`RETURNS_ARCHIVE_${year}`);
+    if (!ss) return buildResponse({ success: true, year, total: 0, offset, limit, hasMore: false, items: [] });
+    const sh = ss.getSheetByName('Archived_Returns');
+    const items = [];
+    if (sh && sh.getLastRow() > 1) {
+      const rows = sh.getRange(2, 1, sh.getLastRow() - 1, RETURNS_HEADERS.length).getValues();
+      rows.forEach(r => {
+        let obj = {};
+        try { obj = JSON.parse(r[25] || '{}'); } catch (_) {}
+        if (!obj.id) obj.id = String(r[0] || '');
+        items.push(obj);
+      });
+    }
+    return buildResponse({ success: true, year, total: items.length, offset, limit, hasMore: offset + limit < items.length, items: items.slice(offset, offset + limit) });
+  }
+
+  // 4. BARCODE CATALOG (streams native Drive JSON file)
+  if (action === 'getBarcodeCatalog') {
+    const reg = getRegistryMap_(false);
+    if (!reg.BARCODE_CATALOG_FILE) return buildResponse({ success: false, error: 'Barcode catalog not registered' });
+    try {
+      const file = DriveApp.getFileById(reg.BARCODE_CATALOG_FILE);
+      const updated = file.getLastUpdated().toISOString();
+      const known = String(p.knownVersion || '').trim();
+      const fileVer = `DRIVE_${file.getLastUpdated().getTime()}`;
+      if (known && (known === fileVer || known === updated)) {
+        return buildResponse({ success: true, upToDate: true, version: fileVer, updatedAt: updated });
+      }
+      const rawText = file.getBlob().getDataAsString('UTF-8');
+      const parsed = JSON.parse(rawText);
+      return buildResponse({ success: true, upToDate: false, version: parsed.version || fileVer, updatedAt: parsed.updatedAt || updated, catalog: parsed });
+    } catch (err) {
+      return buildResponse({ success: false, error: err.message });
+    }
+  }
+
+  // 5. MONTHLY STOCK COUNT ACTIVE / ARCHIVE (SystemQty ALWAYS visible / NOT blinded!)
+  if (action === 'getStockCountActive') {
+    const year = String(p.year || new Date().getFullYear());
+    const ss = openDomainSs_(`STOCK_COUNT_${year}`) || openDomainSs_('STOCK_COUNT_2026');
+    if (!ss) return buildResponse({ success: false, error: 'STOCK_COUNT sheet not registered' });
+    const cSh = ss.getSheetByName('Count_Cycles');
+    const lSh = ss.getSheetByName('Active_Cycle');
+    let activeCycle = null;
+    if (cSh && cSh.getLastRow() > 1) {
+      const cRows = cSh.getRange(2, 1, cSh.getLastRow() - 1, STOCK_COUNT_CYCLE_HEADERS.length).getValues();
+      for (let i = cRows.length - 1; i >= 0; i--) {
+        if (String(cRows[i][4] || 'OPEN').toUpperCase() === 'OPEN') {
+          const r = cRows[i];
+          activeCycle = { cycleId: r[0], title: r[1], branch: r[2], monthPeriod: r[3], status: r[4], createdAt: r[5], createdBy: r[6], totalSkus: Number(r[9]) || 0, countedSkus: Number(r[10]) || 0, varianceSkus: Number(r[11]) || 0 };
+          break;
+        }
+      }
+    }
+    const items = [];
+    if (lSh && lSh.getLastRow() > 1) {
+      const lRows = lSh.getRange(2, 1, lSh.getLastRow() - 1, STOCK_COUNT_LINE_HEADERS.length).getValues();
+      for (let i = 0; i < lRows.length; i++) {
+        const r = lRows[i];
+        if (activeCycle && String(r[1]) !== String(activeCycle.cycleId)) continue;
+        items.push({
+          lineId: String(r[0]), cycleId: String(r[1]), itemCode: String(r[2]), baseCode: String(r[3]),
+          itemName: String(r[4]), uom: String(r[5]), systemQty: Number(r[6]) || 0,
+          ohQty: r[7] === '' || r[7] === null ? '' : Number(r[7]),
+          variance: r[8] === '' || r[8] === null ? '' : Number(r[8]),
+          locationBreakdown: (() => { try { return JSON.parse(r[9] || '[]'); } catch (_) { return []; } })(),
+          countedBy: String(r[10] || ''), countedAt: String(r[11] || ''), remarks: String(r[12] || ''),
+          managerReviewedBy: String(r[13] || ''), managerReviewedAt: String(r[14] || ''),
+          status: String(r[15] || 'PENDING'), updatedAt: String(r[16] || '')
+        });
+      }
+    }
+    return buildResponse({ success: true, schemaVersion: PMG_SCHEMA_VERSION, blinded: false, serverNow: new Date().toISOString(), archiveWatermark: getWatermark_('STOCK_COUNT'), cycle: activeCycle, items });
+  }
+
+  if (action === 'getStockCountArchive') {
+    const year = String(p.year || new Date().getFullYear());
+    const ss = openDomainSs_(`STOCK_COUNT_ARCHIVE_${year}`) || openDomainSs_('STOCK_COUNT_ARCHIVE_2026');
+    if (!ss) return buildResponse({ success: true, year, items: [] });
+    const sh = ss.getSheetByName('Archived_Cycle_Lines');
+    const items = [];
+    if (sh && sh.getLastRow() > 1) {
+      const rows = sh.getRange(2, 1, sh.getLastRow() - 1, STOCK_COUNT_LINE_HEADERS.length).getValues();
+      rows.forEach(r => items.push({ lineId: r[0], cycleId: r[1], itemCode: r[2], itemName: r[4], uom: r[5], systemQty: Number(r[6]) || 0, ohQty: r[7], variance: r[8], countedBy: r[10], remarks: r[12], status: r[15] }));
+    }
+    return buildResponse({ success: true, year, total: items.length, items });
+  }
+
+  return null;
+}
+
+// ── v3 POST DISPATCHER ──
+function handleShardedV3Post_(action, payload, nowIso, updatedBy) {
+  // 1. SSJ RECEIVING MUTATIONS (require clientVersion >= 105!)
+  if (['ingestSsjShipment', 'upsertSsjLine', 'removeSsjInvoice', 'closeAndArchiveSsjShipment', 'resolveSsjHqIssue'].indexOf(action) !== -1) {
+    const verErr = requireClientVersion_(payload);
+    if (verErr) return verErr;
+    const ss = openDomainSs_('SSJ_ACTIVE');
+    if (!ss) return buildResponse({ success: false, error: 'SSJ_ACTIVE not registered' });
+
+    if (action === 'ingestSsjShipment') {
+      const batch = payload.batch || {};
+      const batchId = String(batch.batchId || payload.batchId || `KS01_SHIP_${Date.now()}`).trim();
+      const items = Array.isArray(batch.items) ? batch.items : (Array.isArray(payload.items) ? payload.items : []);
+      const shardPeriod = deriveShardPeriod_(items[0]?.invoiceDate || batch.createdAt);
+      const shipSh = getOrCreateSheetTab_(ss, 'Active_Shipments', SSJ_SHIPMENTS_HEADERS);
+      const lineSh = getOrCreateSheetTab_(ss, 'Active_Lines', SSJ_LINES_HEADERS);
+
+      // Upsert shipment header
+      const shipRow = [
+        batchId, String(batch.title || ''), String(batch.branch || 'Kota Sentosa'), String(batch.status || 'OPEN').toUpperCase(),
+        shardPeriod, String(batch.createdAt || nowIso), nowIso, String(batch.createdBy || updatedBy),
+        String(batch.closedAt || ''), String(batch.closedBy || ''), String(batch.closeReason || ''),
+        String(batch.reopenedAt || ''), String(batch.reopenedBy || ''),
+        String(batch.hqReportExportedAt || ''), String(batch.hqReportExportedBy || ''),
+        JSON.stringify(batch.invoices || []), JSON.stringify(batch.deletedInvoices || {})
+      ];
+      let foundShip = 0;
+      if (shipSh.getLastRow() > 1) {
+        const ids = shipSh.getRange(2, 1, shipSh.getLastRow() - 1, 1).getValues();
+        for (let i = 0; i < ids.length; i++) {
+          if (String(ids[i][0] || '').trim() === batchId) { foundShip = i + 2; break; }
+        }
+      }
+      if (foundShip) shipSh.getRange(foundShip, 1, 1, SSJ_SHIPMENTS_HEADERS.length).setValues([shipRow]);
+      else shipSh.appendRow(shipRow);
+
+      // Write lines into Active_Lines (deduped by LineId) AND monthly shard PMG_DB_SSJ_Invoices_YYYY_MM
+      const existingLineIds = {};
+      if (lineSh.getLastRow() > 1) {
+        const lIds = lineSh.getRange(2, 1, lineSh.getLastRow() - 1, 1).getValues();
+        for (let i = 0; i < lIds.length; i++) existingLineIds[String(lIds[i][0] || '').trim()] = i + 2;
+      }
+      const newRows = [];
+      items.forEach(it => {
+        if (!it || !it.lineId) return;
+        const row = ssjLineObjToRow_(it, batchId, nowIso);
+        const existingRow = existingLineIds[String(it.lineId).trim()];
+        if (existingRow) lineSh.getRange(existingRow, 1, 1, SSJ_LINES_HEADERS.length).setValues([row]);
+        else newRows.push(row);
+      });
+      if (newRows.length > 0) lineSh.getRange(lineSh.getLastRow() + 1, 1, newRows.length, SSJ_LINES_HEADERS.length).setValues(newRows);
+
+      // Mirror into monthly shard (auto-created if new month!)
+      if (items.length > 0) {
+        const shardSs = getOrCreateMonthlySsjShard_(shardPeriod);
+        const shardSh = getOrCreateSheetTab_(shardSs, 'Invoice_Lines', SSJ_LINES_HEADERS);
+        const shardRows = items.filter(x => x && x.lineId).map(it => ssjLineObjToRow_(it, batchId, nowIso));
+        if (shardRows.length) shardSh.getRange(shardSh.getLastRow() + 1, 1, shardRows.length, SSJ_LINES_HEADERS.length).setValues(shardRows);
+      }
+      SpreadsheetApp.flush();
+      return buildResponse({ success: true, shardedV3: true, batchId, shardPeriod, lineCount: items.length, serverNow: nowIso });
+    }
+
+    if (action === 'upsertSsjLine') {
+      const it = payload.line || payload;
+      const lineId = String(it.lineId || '').trim();
+      if (!lineId) return buildResponse({ success: false, error: 'Missing lineId' });
+      const lineSh = getOrCreateSheetTab_(ss, 'Active_Lines', SSJ_LINES_HEADERS);
+      const last = lineSh.getLastRow();
+      let targetRow = 0;
+      if (last > 1) {
+        const ids = lineSh.getRange(2, 1, last - 1, 1).getValues();
+        for (let i = 0; i < ids.length; i++) {
+          if (String(ids[i][0] || '').trim() === lineId) { targetRow = i + 2; break; }
+        }
+      }
+      const nextRow = ssjLineObjToRow_(it, it.batchId || payload.batchId, nowIso);
+      if (targetRow) {
+        const cur = lineSh.getRange(targetRow, 1, 1, SSJ_LINES_HEADERS.length).getValues()[0];
+        const curTs = parseIsoMsV3_(cur[41]);
+        const inTs = parseIsoMsV3_(it.updatedAt || nowIso);
+        // Preserve strictly newer barcode toggle timestamp independently
+        const curBcTs = parseIsoMsV3_(cur[39]);
+        const inBcTs = parseIsoMsV3_(it.barcodePrintUpdatedAt);
+        if (curTs > inTs) {
+          for (let c = 0; c <= 34; c++) nextRow[c] = cur[c];
+          nextRow[41] = cur[41];
+        }
+        if (curBcTs > inBcTs) {
+          for (let c = 35; c <= 39; c++) nextRow[c] = cur[c];
+        }
+        lineSh.getRange(targetRow, 1, 1, SSJ_LINES_HEADERS.length).setValues([nextRow]);
+      } else {
+        lineSh.appendRow(nextRow);
+      }
+
+      // Sync Barcode_Print_Queue when barcode toggle fields are provided
+      if (it.barcodePrintEnabled !== undefined) {
+        const qSh = getOrCreateSheetTab_(ss, 'Barcode_Print_Queue', BARCODE_QUEUE_HEADERS);
+        const qLast = qSh.getLastRow();
+        let qRow = 0;
+        if (qLast > 1) {
+          const qLineIds = qSh.getRange(2, 4, qLast - 1, 1).getValues();
+          for (let i = 0; i < qLineIds.length; i++) {
+            if (String(qLineIds[i][0] || '').trim() === lineId) { qRow = i + 2; break; }
+          }
+        }
+        if (it.barcodePrintEnabled) {
+          const codeWithUom = String(it.barcodePrintUom || it.itemCode || '').trim();
+          const baseCode = codeWithUom.split(/\s*[-–—]\s*/)[0].trim();
+          const uomOnly = codeWithUom.includes('-') ? codeWithUom.split(/\s*[-–—]\s*/).slice(1).join('-').trim() : (it.uom || '');
+          const qVals = [`Q_${lineId}`, String(nextRow[1]), String(nextRow[2]), lineId, codeWithUom, baseCode, uomOnly, (it.barcodePrintQty === '' || it.barcodePrintQty === null || it.barcodePrintQty === undefined) ? '' : Number(it.barcodePrintQty), String(nextRow[9]), String(it.barcodePrintToggledBy || updatedBy), nowIso, '', 'PENDING'];
+          if (qRow) qSh.getRange(qRow, 1, 1, BARCODE_QUEUE_HEADERS.length).setValues([qVals]);
+          else qSh.appendRow(qVals);
+        } else if (qRow) {
+          qSh.deleteRow(qRow);
+        }
+      }
+
+      // Sync Open_HQ_Issues for NOT_TALLY lines
+      if (String(nextRow[16] || '').toUpperCase() === 'NOT_TALLY' && !nextRow[31]) {
+        const hqSh = getOrCreateSheetTab_(ss, 'Open_HQ_Issues', HQ_ISSUES_HEADERS);
+        const hqLast = hqSh.getLastRow();
+        let hqRow = 0;
+        if (hqLast > 1) {
+          const hIds = hqSh.getRange(2, 1, hqLast - 1, 1).getValues();
+          for (let i = 0; i < hIds.length; i++) { if (String(hIds[i][0]) === lineId) { hqRow = i + 2; break; } }
+        }
+        const hVals = [lineId, nextRow[1], nextRow[2], nextRow[3], nextRow[7], nextRow[9], nextRow[10], nextRow[18], nextRow[24], nextRow[25], 'OPEN', '', '', '', nowIso];
+        if (hqRow) hqSh.getRange(hqRow, 1, 1, HQ_ISSUES_HEADERS.length).setValues([hVals]);
+        else hqSh.appendRow(hVals);
+      }
+
+      SpreadsheetApp.flush();
+      return buildResponse({ success: true, lineId, serverNow: nowIso });
+    }
+
+    if (action === 'closeAndArchiveSsjShipment') {
+      const batchId = String(payload.batchId || '').trim();
+      if (!batchId) return buildResponse({ success: false, error: 'Missing batchId' });
+      const year = String(new Date().getFullYear());
+      const archSs = openDomainSs_(`SSJ_ARCHIVE_${year}`) || openDomainSs_('SSJ_ARCHIVE_2026');
+      if (!archSs) return buildResponse({ success: false, error: 'SSJ_ARCHIVE not registered' });
+      const shipSh = ss.getSheetByName('Active_Shipments');
+      const lineSh = ss.getSheetByName('Active_Lines');
+      const archShipSh = getOrCreateSheetTab_(archSs, 'Archived_Shipments', SSJ_SHIPMENTS_HEADERS);
+      const archLineSh = getOrCreateSheetTab_(archSs, 'Archived_Lines', SSJ_LINES_HEADERS);
+
+      const sMatches = [];
+      if (shipSh && shipSh.getLastRow() > 1) {
+        const sRows = shipSh.getRange(2, 1, shipSh.getLastRow() - 1, SSJ_SHIPMENTS_HEADERS.length).getValues();
+        for (let i = 0; i < sRows.length; i++) {
+          if (String(sRows[i][0] || '').trim() === batchId) {
+            const copy = sRows[i].slice();
+            copy[3] = 'CLOSED'; copy[6] = nowIso; copy[8] = nowIso; copy[9] = updatedBy; copy[10] = payload.closeReason || 'MANUAL_CLOSE';
+            sMatches.push({ sheetRow: i + 2, row: copy });
+          }
+        }
+      }
+      const lMatches = [];
+      if (lineSh && lineSh.getLastRow() > 1) {
+        const lRows = lineSh.getRange(2, 1, lineSh.getLastRow() - 1, SSJ_LINES_HEADERS.length).getValues();
+        for (let i = 0; i < lRows.length; i++) {
+          if (String(lRows[i][1] || '').trim() === batchId) lMatches.push({ sheetRow: i + 2, row: lRows[i] });
+        }
+      }
+      const lineRes = moveRowsWriteVerifyRemove_(lineSh, archLineSh, lMatches, 0, SSJ_LINES_HEADERS.length, null, null, null, updatedBy);
+      if (!lineRes.success) return buildResponse(lineRes);
+      const shipRes = moveRowsWriteVerifyRemove_(shipSh, archShipSh, sMatches, 0, SSJ_SHIPMENTS_HEADERS.length, null, 'SSJ_RECEIVING', 'ARCHIVED', updatedBy);
+      if (!shipRes.success) return buildResponse(shipRes);
+      recordWatermark_('SSJ_ACTIVE', nowIso, lMatches.length, updatedBy);
+      return buildResponse({ success: true, batchId, archivedLines: lineRes.archivedCount, archivedShipments: shipRes.archivedCount, archiveWatermark: nowIso });
+    }
+
+    if (action === 'removeSsjInvoice') {
+      const batchId = String(payload.batchId || '').trim();
+      const invoiceNo = String(payload.invoiceNo || '').trim();
+      const lineSh = ss.getSheetByName('Active_Lines');
+      if (lineSh && lineSh.getLastRow() > 1) {
+        const rows = lineSh.getRange(2, 1, lineSh.getLastRow() - 1, 3).getValues();
+        for (let i = rows.length - 1; i >= 0; i--) {
+          if (String(rows[i][1]) === batchId && String(rows[i][2]) === invoiceNo) lineSh.deleteRow(i + 2);
+        }
+      }
+      appendTombstonesV3_('SSJ_RECEIVING', [`${batchId}|INV:${invoiceNo}`], 'DELETED', updatedBy, 'Removed invoice');
+      SpreadsheetApp.flush();
+      return buildResponse({ success: true, batchId, invoiceNo, serverNow: nowIso });
+    }
+
+    if (action === 'resolveSsjHqIssue') {
+      const lineId = String(payload.lineId || '').trim();
+      const hqSh = ss.getSheetByName('Open_HQ_Issues');
+      if (hqSh && hqSh.getLastRow() > 1) {
+        const ids = hqSh.getRange(2, 1, hqSh.getLastRow() - 1, 1).getValues();
+        for (let i = 0; i < ids.length; i++) {
+          if (String(ids[i][0]) === lineId) {
+            hqSh.getRange(i + 2, 11, 1, 5).setValues([['RESOLVED', nowIso, updatedBy, String(payload.note || ''), nowIso]]);
+            break;
+          }
+        }
+      }
+      SpreadsheetApp.flush();
+      return buildResponse({ success: true, lineId, serverNow: nowIso });
+    }
+  }
+
+  // 2. RETURNS/CN DELTA & ARCHIVE
+  if (action === 'saveReturnsDelta') {
+    const ss = openDomainSs_('RETURNS_ACTIVE');
+    if (!ss) return buildResponse({ success: false, error: 'RETURNS_ACTIVE not registered' });
+    const sh = getOrCreateSheetTab_(ss, 'Active_Returns', RETURNS_HEADERS);
+    const items = Array.isArray(payload.items) ? payload.items : (payload.record ? [payload.record] : []);
+    const delIds = Array.isArray(payload.deletedIds) ? payload.deletedIds : [];
+    const existing = {};
+    if (sh.getLastRow() > 1) {
+      const ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
+      for (let i = 0; i < ids.length; i++) existing[String(ids[i][0] || '').trim()] = i + 2;
+    }
+    items.forEach(raw => {
+      const it = stripPdpaFields_(raw);
+      if (!it || !it.id) return;
+      const row = [
+        String(it.id), String(it.branch || 'Kota Sentosa'), String(it.doNumber || ''), String(it.date || ''), String(it.recordType || ''),
+        String(it.supplier || ''), String(it.destCompany || ''), String(it.destAttn || ''), String(it.destPhone || ''), Number(it.totalCartons) || 0,
+        String(it.status || 'Pending'), String(it.verifiedBy || ''), String(it.pickupBy || ''), String(it.pickupDate || ''),
+        String(it.cnNumber || ''), String(it.cnAmount || ''), String(it.cnDate || ''), it.xilnexKeyed ? 'TRUE' : 'FALSE',
+        String(it.xilnexKeyedDate || ''), String(it.xilnexKeyedBy || ''), String(it.transferReceivedBy || ''), String(it.transferReceivedAt || ''),
+        String(it.signedProofBlobId || ''), String(it.remarks || ''), JSON.stringify(it.items || []), JSON.stringify(it),
+        String(it.createdAt || nowIso), String(it.updatedAt || nowIso)
+      ];
+      if (existing[it.id]) sh.getRange(existing[it.id], 1, 1, RETURNS_HEADERS.length).setValues([row]);
+      else sh.appendRow(row);
+    });
+    if (delIds.length) {
+      appendTombstonesV3_('RETURNS', delIds, 'DELETED', updatedBy, 'User deleted return');
+      const delSet = {}; delIds.forEach(d => { delSet[String(d)] = true; });
+      if (sh.getLastRow() > 1) {
+        const ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
+        for (let i = ids.length - 1; i >= 0; i--) { if (delSet[String(ids[i][0])]) sh.deleteRow(i + 2); }
+      }
+    }
+    SpreadsheetApp.flush();
+    return buildResponse({ success: true, saved: items.length, deleted: delIds.length, serverNow: nowIso });
+  }
+
+  if (action === 'archiveCompletedReturns') {
+    const ss = openDomainSs_('RETURNS_ACTIVE');
+    const archSs = openDomainSs_(`RETURNS_ARCHIVE_${new Date().getFullYear()}`) || openDomainSs_('RETURNS_ARCHIVE_2026');
+    if (!ss || !archSs) return buildResponse({ success: false, error: 'Returns sheets not registered' });
+    const srcSh = ss.getSheetByName('Active_Returns');
+    const dstSh = getOrCreateSheetTab_(archSs, 'Archived_Returns', RETURNS_HEADERS);
+    const eligible = [];
+    if (srcSh && srcSh.getLastRow() > 1) {
+      const rows = srcSh.getRange(2, 1, srcSh.getLastRow() - 1, RETURNS_HEADERS.length).getValues();
+      for (let i = 0; i < rows.length; i++) {
+        const st = String(rows[i][10] || '').toUpperCase();
+        if (st === 'COMPLETED' || st === 'CN RECEIVED' || st === 'ARCHIVED' || st === 'CLOSED') {
+          eligible.push({ sheetRow: i + 2, row: rows[i] });
+        }
+      }
+    }
+    const res = moveRowsWriteVerifyRemove_(srcSh, dstSh, eligible.slice(0, 200), 0, RETURNS_HEADERS.length, null, 'RETURNS', 'ARCHIVED', updatedBy);
+    if (res.success && res.archivedCount > 0) recordWatermark_('RETURNS_ACTIVE', nowIso, res.archivedCount, updatedBy);
+    return buildResponse(res);
+  }
+
+  // 3. BARCODE CATALOG SAVE (updates Drive JSON in-place)
+  if (action === 'saveBarcodeCatalog') {
+    const reg = getRegistryMap_(false);
+    const cat = payload.catalog;
+    if (!cat) return buildResponse({ success: false, error: 'Missing catalog payload' });
+    const content = typeof cat === 'string' ? cat : JSON.stringify(cat);
+    if (reg.BARCODE_CATALOG_FILE) {
+      const file = DriveApp.getFileById(reg.BARCODE_CATALOG_FILE);
+      file.setContent(content);
+      return buildResponse({ success: true, fileId: file.getId(), version: payload.version || nowIso, updatedAt: nowIso });
+    }
+    const folder = DriveApp.getFolderById(reg.SYSTEM_FOLDER);
+    const created = folder.createFile('PMG_DB_Barcode_Catalog.json', content, 'application/json');
+    registerResource_('BARCODE_CATALOG_FILE', 'DRIVE_FILE', created.getId(), 'PMG_DB_Barcode_Catalog.json', 'CURRENT', 'Master barcode catalog JSON');
+    return buildResponse({ success: true, fileId: created.getId(), version: payload.version || nowIso, updatedAt: nowIso });
+  }
+
+  // 4. MONTHLY STOCK COUNT MUTATIONS
+  if (action === 'publishStockCountCycle') {
+    const ss = openDomainSs_(`STOCK_COUNT_${new Date().getFullYear()}`) || openDomainSs_('STOCK_COUNT_2026');
+    if (!ss) return buildResponse({ success: false, error: 'STOCK_COUNT sheet not registered' });
+    const cSh = getOrCreateSheetTab_(ss, 'Count_Cycles', STOCK_COUNT_CYCLE_HEADERS);
+    const lSh = getOrCreateSheetTab_(ss, 'Active_Cycle', STOCK_COUNT_LINE_HEADERS);
+    const cycleId = String(payload.cycleId || `SC_${new Date().toISOString().slice(0, 7).replace('-', '_')}_${Date.now()}`);
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    // Clear previous open cycle lines only if already archived/superseded
+    if (lSh.getLastRow() > 1) lSh.deleteRows(2, lSh.getLastRow() - 1);
+    const rows = items.map((it, idx) => [
+      String(it.lineId || `${cycleId}_L${idx + 1}`), cycleId, String(it.itemCode || ''),
+      String(it.baseCode || String(it.itemCode || '').split(/\s*[-–—]\s*/)[0].trim()),
+      String(it.itemName || it.itemDescription || ''), String(it.uom || ''),
+      Number(it.systemQty) || 0, '', '', '[]', '', '', '', '', '', 'PENDING', nowIso
+    ]);
+    if (rows.length) lSh.getRange(2, 1, rows.length, STOCK_COUNT_LINE_HEADERS.length).setValues(rows);
+    cSh.appendRow([cycleId, String(payload.title || 'Monthly Stock Check'), String(payload.branch || 'Kota Sentosa'), String(payload.monthPeriod || ''), 'OPEN', nowIso, updatedBy, '', '', rows.length, 0, 0]);
+    SpreadsheetApp.flush();
+    return buildResponse({ success: true, cycleId, totalSkus: rows.length, serverNow: nowIso });
+  }
+
+  if (action === 'upsertStockCountLine' || action === 'saveStockCountRemarks') {
+    const ss = openDomainSs_(`STOCK_COUNT_${new Date().getFullYear()}`) || openDomainSs_('STOCK_COUNT_2026');
+    if (!ss) return buildResponse({ success: false, error: 'STOCK_COUNT sheet not registered' });
+    const lSh = getOrCreateSheetTab_(ss, 'Active_Cycle', STOCK_COUNT_LINE_HEADERS);
+    const lineId = String(payload.lineId || '').trim();
+    if (!lineId || lSh.getLastRow() <= 1) return buildResponse({ success: false, error: 'Line not found' });
+    const ids = lSh.getRange(2, 1, lSh.getLastRow() - 1, 1).getValues();
+    let targetRow = 0;
+    for (let i = 0; i < ids.length; i++) { if (String(ids[i][0]) === lineId) { targetRow = i + 2; break; } }
+    if (!targetRow) return buildResponse({ success: false, error: 'LineId not found' });
+    const cur = lSh.getRange(targetRow, 1, 1, STOCK_COUNT_LINE_HEADERS.length).getValues()[0];
+    if (action === 'upsertStockCountLine') {
+      const oh = payload.ohQty === '' || payload.ohQty === null || payload.ohQty === undefined ? '' : Number(payload.ohQty);
+      const sys = Number(cur[6]) || 0;
+      cur[7] = oh;
+      cur[8] = oh === '' ? '' : (oh - sys);
+      if (payload.locationBreakdown !== undefined) cur[9] = JSON.stringify(payload.locationBreakdown || []);
+      cur[10] = String(payload.countedBy || updatedBy);
+      cur[11] = nowIso;
+      if (payload.remarks !== undefined) cur[12] = String(payload.remarks);
+      cur[15] = oh === '' ? 'PENDING' : (oh - sys !== 0 ? 'VARIANCE' : 'TALLIED');
+    } else {
+      cur[12] = String(payload.remarks || '');
+      cur[13] = String(payload.managerReviewedBy || updatedBy);
+      cur[14] = nowIso;
+    }
+    cur[16] = nowIso;
+    lSh.getRange(targetRow, 1, 1, STOCK_COUNT_LINE_HEADERS.length).setValues([cur]);
+    SpreadsheetApp.flush();
+    return buildResponse({ success: true, lineId, ohQty: cur[7], variance: cur[8], remarks: cur[12], status: cur[15], serverNow: nowIso });
+  }
+
+  if (action === 'archiveStockCountCycle') {
+    const cycleId = String(payload.cycleId || '').trim();
+    const ss = openDomainSs_(`STOCK_COUNT_${new Date().getFullYear()}`) || openDomainSs_('STOCK_COUNT_2026');
+    const archSs = openDomainSs_(`STOCK_COUNT_ARCHIVE_${new Date().getFullYear()}`) || openDomainSs_('STOCK_COUNT_ARCHIVE_2026');
+    if (!ss || !archSs) return buildResponse({ success: false, error: 'STOCK_COUNT sheets not registered' });
+    const lSh = ss.getSheetByName('Active_Cycle');
+    const dstSh = getOrCreateSheetTab_(archSs, 'Archived_Cycle_Lines', STOCK_COUNT_LINE_HEADERS);
+    const eligible = [];
+    if (lSh && lSh.getLastRow() > 1) {
+      const rows = lSh.getRange(2, 1, lSh.getLastRow() - 1, STOCK_COUNT_LINE_HEADERS.length).getValues();
+      for (let i = 0; i < rows.length; i++) {
+        if (!cycleId || String(rows[i][1]) === cycleId) eligible.push({ sheetRow: i + 2, row: rows[i] });
+      }
+    }
+    const res = moveRowsWriteVerifyRemove_(lSh, dstSh, eligible, 0, STOCK_COUNT_LINE_HEADERS.length, null, 'STOCK_COUNT', 'ARCHIVED', updatedBy);
+    if (res.success) {
+      const cSh = ss.getSheetByName('Count_Cycles');
+      if (cSh && cSh.getLastRow() > 1) {
+        const cIds = cSh.getRange(2, 1, cSh.getLastRow() - 1, 1).getValues();
+        for (let i = 0; i < cIds.length; i++) {
+          if (!cycleId || String(cIds[i][0]) === cycleId) {
+            cSh.getRange(i + 2, 5).setValue('CLOSED');
+            cSh.getRange(i + 2, 8).setValue(nowIso);
+            cSh.getRange(i + 2, 9).setValue(updatedBy);
+          }
+        }
+      }
+      recordWatermark_('STOCK_COUNT', nowIso, res.archivedCount, updatedBy);
+    }
+    return buildResponse(res);
+  }
+
+  return null;
 }

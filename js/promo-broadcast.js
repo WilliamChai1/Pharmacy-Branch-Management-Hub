@@ -4978,3 +4978,25 @@ if (typeof window !== 'undefined') {
     configurable: true
   });
 }
+
+// v105: Anti-resurrection timestamped tombstones for unmark/reset/opt-out/deleted campaigns
+const PMG_PROMO_TOMBSTONES_KEY_V105 = 'pmg_promo_tombstones_v105';
+function recordPromoTombstone(bucket, key) {
+  try {
+    const map = JSON.parse(localStorage.getItem(PMG_PROMO_TOMBSTONES_KEY_V105) || '{}') || {};
+    if (!map[bucket] || typeof map[bucket] !== 'object') map[bucket] = {};
+    map[bucket][String(key)] = new Date().toISOString();
+    localStorage.setItem(PMG_PROMO_TOMBSTONES_KEY_V105, JSON.stringify(map));
+  } catch (_) {}
+}
+function getPromoTombstoneTs(bucket, key) {
+  try {
+    const map = JSON.parse(localStorage.getItem(PMG_PROMO_TOMBSTONES_KEY_V105) || '{}') || {};
+    const v = map[bucket] && map[bucket][String(key)];
+    return v ? (new Date(v).getTime() || 0) : 0;
+  } catch (_) { return 0; }
+}
+if (typeof window !== 'undefined') {
+  window.recordPromoTombstone = recordPromoTombstone;
+  window.getPromoTombstoneTs = getPromoTombstoneTs;
+}

@@ -5,6 +5,8 @@ const DB_NAME = 'PMG_HEALTH_DB';
 const DB_VERSION = 2;
 const STORE_DOCUMENTS = 'documents';
 const STORE_APP_DATA = 'app_data';
+const PATIENTS_IDB_OFFLOAD_FLAG_KEY = 'pmg_patients_idb_offloaded_v1';
+const DELETED_PATIENT_DOCS_STORAGE_KEY = 'pmg_deleted_patient_docs';
 
 let dbInstance = null;
 
@@ -237,8 +239,27 @@ async function importAllDocuments(docsList = []) {
     const store = tx.objectStore(STORE_DOCUMENTS);
     let count = 0;
 
+    let deletedDocsMap = {};
+    try {
+      const rawDel = typeof localStorage !== 'undefined' ? localStorage.getItem(DELETED_PATIENT_DOCS_STORAGE_KEY) : null;
+      if (rawDel) {
+        const parsedDel = JSON.parse(rawDel);
+        if (parsedDel && typeof parsedDel === 'object' && !Array.isArray(parsedDel)) {
+          deletedDocsMap = parsedDel;
+        }
+      }
+    } catch (_) {}
+
     for (const doc of docsList) {
       if (!doc || !doc.id) continue;
+      const deletedAtIso = deletedDocsMap[doc.id];
+      if (deletedAtIso) {
+        const docTs = new Date(doc.uploadedAt || doc.updatedAt || doc.createdAt || 0).getTime();
+        const delTs = new Date(deletedAtIso || 0).getTime();
+        if (!docTs || !delTs || docTs <= delTs) {
+          continue; // Respect synced deletion tombstone — never resurrect deleted clinical PDFs/images
+        }
+      }
       let blob = null;
       if (doc.dataUrl) {
         try {
@@ -417,6 +438,9 @@ async function safeStorageSet(key, value) {
       serialized = typeof value === 'string' ? value : JSON.stringify(value);
       if (serialized.length <= 1200000) {
         localStorage.setItem(key, serialized);
+        if (key === 'pmg_patients_data_v1') {
+          try { localStorage.removeItem(PATIENTS_IDB_OFFLOAD_FLAG_KEY); } catch (_) {}
+        }
       } else {
         isOversized = true;
       }
@@ -434,6 +458,9 @@ async function safeStorageSet(key, value) {
   // Step 3: Only clear localStorage copy AFTER IndexedDB commit succeeded
   if (isOversized && idbSaved) {
     try { localStorage.removeItem(key); } catch (_) {}
+    if (key === 'pmg_patients_data_v1') {
+      try { localStorage.setItem(PATIENTS_IDB_OFFLOAD_FLAG_KEY, 'true'); } catch (_) {}
+    }
   }
   return idbSaved || !isOversized;
 }
@@ -508,10 +535,14 @@ async function autoRelieveLocalStorageQuota() {
             const ok = await setIdbItem('pmg_patients_data_v1', parsed);
             if (ok && rawPatients.length > 1200000) {
               localStorage.removeItem('pmg_patients_data_v1');
+              try { localStorage.setItem(PATIENTS_IDB_OFFLOAD_FLAG_KEY, 'true'); } catch (_) {}
               console.log('[PMG Storage] Offloaded large patients data to IndexedDB to free localStorage quota.');
+            } else if (ok) {
+              try { localStorage.removeItem(PATIENTS_IDB_OFFLOAD_FLAG_KEY); } catch (_) {}
             }
           } else if (rawPatients.length > 1200000) {
             localStorage.removeItem('pmg_patients_data_v1');
+            try { localStorage.setItem(PATIENTS_IDB_OFFLOAD_FLAG_KEY, 'true'); } catch (_) {}
           }
         }
       } catch (_) {}
@@ -538,6 +569,7 @@ window.blobToDataURL = blobToDataURL;
 window.savePatientDocument = savePatientDocument;
 window.getPatientDocuments = getPatientDocuments;
 window.getDocumentById = getDocumentById;
+window.deletePatientDocument = deletePatientDocument;
 window.putDocumentWithBlob = putDocumentWithBlob;
 window.getDocumentsTotalSizeBytes = getDocumentsTotalSizeBytes;
 window.getIdbItem = getIdbItem;
