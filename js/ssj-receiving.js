@@ -2142,7 +2142,11 @@
     const matched = openBatch.items.filter(it => {
       if (!it) return false;
       if (invFilter !== 'ALL' && it.invoiceNo !== invFilter) return false;
-      if (statusFilter !== 'ALL' && it.status !== statusFilter) return false;
+      if (statusFilter === 'BARCODE') {
+        if (!it.barcodePrintEnabled) return false;
+      } else if (statusFilter !== 'ALL' && it.status !== statusFilter) {
+        return false;
+      }
       if (q) {
         const hay = `${it.itemCode} ${it.itemDescription} ${it.invoiceNo} ${it.batchNumber || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -3079,9 +3083,14 @@
             <button type="button" onclick="window.pmgSsjReceiving.exportHqStockProblemExcel({ batchId: '${escHtml(stats.batchId)}' })" class="px-3 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold rounded-lg shadow transition flex items-center gap-1.5 cursor-pointer" title="Download official HQ STOCK PROBLEM - DD.MM.YYYY.xlsx (auto-closes shipment if 100% checked)">
               <i class="fa-solid fa-file-excel"></i> HQ STOCK PROBLEM (.xlsx)
             </button>
-            <button type="button" onclick="window.pmgSsjReceiving.exportXilnexBarcodePrintCsv('${escHtml(stats.batchId)}')" class="px-3 py-2 bg-teal-600 hover:bg-teal-500 text-white text-xs font-extrabold rounded-lg shadow transition flex items-center gap-1.5 cursor-pointer" title="Export accumulated teammate barcode toggles in exact Xilnex CSV format">
-              <i class="fa-solid fa-barcode"></i> Barcode CSV (${getBarcodePrintQueue(stats.batchId).length})
-            </button>
+            <div class="inline-flex items-center rounded-lg overflow-hidden shadow border border-teal-400/40">
+              <button type="button" onclick="window.pmgSsjReceiving.openHubReportModal('barcode_queue', '${escHtml(stats.batchId)}')" class="px-3 py-2 bg-teal-600 hover:bg-teal-500 text-white text-xs font-extrabold transition flex items-center gap-1.5 cursor-pointer" title="View, edit qty, or untoggle all SKUs queued for Xilnex Barcode Printing">
+                <i class="fa-solid fa-barcode"></i> Barcode List (${getBarcodePrintQueue(stats.batchId).length})
+              </button>
+              <button type="button" onclick="window.pmgSsjReceiving.exportXilnexBarcodePrintCsv('${escHtml(stats.batchId)}')" class="px-2.5 py-2 bg-teal-800 hover:bg-teal-700 text-teal-100 border-l border-teal-400/30 text-xs font-extrabold transition flex items-center gap-1 cursor-pointer" title="Download accumulated teammate barcode toggles in exact Xilnex CSV format">
+                <i class="fa-solid fa-download text-[10px]"></i> CSV
+              </button>
+            </div>
             <button type="button" onclick="window.pmgSsjReceiving.loadReceivingArchiveFromCloud()" class="px-2.5 py-2 bg-slate-700 hover:bg-slate-600 text-slate-100 border border-white/20 text-xs font-bold rounded-lg transition flex items-center gap-1 cursor-pointer" title="Load closed SSJ shipments from Archive on demand">
               <i class="fa-solid fa-box-archive text-amber-300"></i> Archive
             </button>
@@ -3156,7 +3165,7 @@
   function openHubReportModal(initialTab, batchId) {
     const modal = typeof document !== 'undefined' ? document.getElementById('ssjReceivingHubReportModal') : null;
     if (!modal) return;
-    if (initialTab === 'hq_issues' || initialTab === 'shipment') {
+    if (initialTab === 'hq_issues' || initialTab === 'shipment' || initialTab === 'barcode_queue') {
       _hubModalActiveTab = initialTab;
     }
     if (batchId) {
@@ -3175,7 +3184,7 @@
   }
 
   function setHubModalTab(tabName) {
-    _hubModalActiveTab = tabName === 'hq_issues' ? 'hq_issues' : 'shipment';
+    _hubModalActiveTab = (tabName === 'hq_issues' || tabName === 'barcode_queue') ? tabName : 'shipment';
     renderHubReportModalBody();
   }
 
@@ -3417,6 +3426,106 @@
     };
   }
 
+  async function hubToggleBarcodeOff(lineId) {
+    await toggleBarcodePrint(lineId, false);
+    renderHubSummaryBanner();
+    renderHubReportModalBody();
+  }
+
+  async function hubUpdateBarcodeQty(lineId, qtyVal) {
+    const q = String(qtyVal === null || qtyVal === undefined ? '' : qtyVal).trim();
+    await toggleBarcodePrint(lineId, true, undefined, q === '' ? '' : Number(q));
+    renderHubSummaryBanner();
+    renderHubReportModalBody();
+  }
+
+  function renderHubBarcodeQueueView(batch, searchQRaw = '') {
+    const targetBatch = batch || getOpenBatch();
+    if (!targetBatch || !Array.isArray(targetBatch.items)) {
+      return `<div class="text-center py-12 text-slate-400 text-sm">No active SSJ shipment loaded yet.</div>`;
+    }
+    const allQueued = targetBatch.items.filter(it => it && it.barcodePrintEnabled);
+    const normQ = String(searchQRaw || '').trim().toLowerCase();
+    const queued = !normQ ? allQueued : allQueued.filter(it => {
+      const code = String(it.barcodePrintUom || getBilledItemCodeWithUom(it) || '').toLowerCase();
+      const hay = `${it.invoiceNo || ''} ${it.itemCode || ''} ${code} ${it.itemDescription || ''} ${it.barcodePrintToggledBy || ''}`.toLowerCase();
+      return hay.includes(normQ);
+    });
+
+    const rowsHtml = queued.map(it => {
+      const printCode = (it.barcodePrintUom && String(it.barcodePrintUom).includes('-'))
+        ? String(it.barcodePrintUom).trim()
+        : getBilledItemCodeWithUom(it);
+      const printQty = (it.barcodePrintQty !== undefined && it.barcodePrintQty !== null) ? it.barcodePrintQty : '';
+      const invDate = formatCleanDisplayDate(it.invoiceDate);
+      return `
+        <tr class="border-b border-slate-100 hover:bg-teal-50/40">
+          <td class="py-2.5 px-3 font-mono text-[11px] font-bold text-slate-700 whitespace-nowrap">#${escHtml(it.invoiceNo)}${invDate ? `<div class="text-[10px] text-slate-400 font-normal">${escHtml(invDate)}</div>` : ''}</td>
+          <td class="py-2.5 px-3 font-mono text-xs font-extrabold text-teal-900 whitespace-nowrap">${escHtml(printCode)}</td>
+          <td class="py-2.5 px-3 text-xs font-semibold text-slate-800">${escHtml(it.itemDescription)}</td>
+          <td class="py-2.5 px-3 text-center text-xs font-bold text-slate-600 whitespace-nowrap">${escHtml(it.invoicedQty)} ${escHtml(it.uom || '')}</td>
+          <td class="py-2.5 px-3 text-center whitespace-nowrap">
+            <input type="number" min="0" inputmode="numeric" value="${escHtml(printQty)}" placeholder="Qty"
+              onchange="window.pmgSsjReceiving.hubUpdateBarcodeQty('${escHtml(it.lineId)}', this.value)"
+              class="w-16 text-center text-xs font-black px-1.5 py-1 rounded-lg border border-teal-300 bg-white text-slate-900">
+          </td>
+          <td class="py-2.5 px-3 text-[11px] text-slate-600 whitespace-nowrap">${escHtml(it.barcodePrintToggledBy || '—')}</td>
+          <td class="py-2.5 px-3 text-right whitespace-nowrap">
+            <button type="button" onclick="window.pmgSsjReceiving.hubToggleBarcodeOff('${escHtml(it.lineId)}')"
+              class="px-2 py-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer" title="Remove from barcode print queue">
+              Off
+            </button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    return `
+      <div class="space-y-3">
+        <div class="p-3.5 rounded-xl bg-teal-50 border border-teal-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div>
+            <div class="font-extrabold text-teal-950 flex items-center gap-1.5">
+              <i class="fa-solid fa-barcode text-teal-600"></i>
+              Xilnex Barcode Print Queue (${allQueued.length} SKU${allQueued.length === 1 ? '' : 's'})${normQ ? ` · Filtered: ${queued.length} match(es)` : ''}
+            </div>
+            <div class="text-[11px] text-teal-800 mt-0.5">
+              Accumulated live from teammates' phones in <b>${escHtml(targetBatch.title || targetBatch.batchId)}</b>. Edit quantities or tap <b>Off</b> to remove before exporting.
+            </div>
+          </div>
+          <button type="button" onclick="window.pmgSsjReceiving.exportXilnexBarcodePrintCsv('${escHtml(targetBatch.batchId)}')"
+            class="px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow-xs flex items-center gap-1.5 whitespace-nowrap cursor-pointer">
+            <i class="fa-solid fa-download"></i> Download Xilnex Barcode CSV (${allQueued.length})
+          </button>
+        </div>
+
+        ${queued.length === 0 ? `
+          <div class="text-center py-10 bg-white rounded-xl border border-slate-200 text-xs text-slate-500">
+            ${allQueued.length === 0
+              ? 'No SKUs are toggled ON for barcode printing in this shipment yet. Toggle <b>Print Barcode</b> on any item in the phone Receiving app!'
+              : `No queued barcode item matches <b>${escHtml(searchQRaw)}</b>.`}
+          </div>
+        ` : `
+          <div class="overflow-x-auto bg-white rounded-xl border border-slate-200 shadow-2xs">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold text-slate-500 uppercase tracking-wide">
+                  <th class="py-2 px-3">Invoice</th>
+                  <th class="py-2 px-3">Item Code + UOM (Col C)</th>
+                  <th class="py-2 px-3">Description</th>
+                  <th class="py-2 px-3 text-center">Billed</th>
+                  <th class="py-2 px-3 text-center">Print Qty (Col D)</th>
+                  <th class="py-2 px-3">Toggled By</th>
+                  <th class="py-2 px-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        `}
+      </div>
+    `;
+  }
+
   function renderHubOpenHqIssuesView(searchQRaw = '') {
     const allIssues = getOpenHqIssues({ includeResolved: _hubShowResolvedHqIssues });
     const unresolvedCount = getOpenHqIssues({ includeResolved: false }).length;
@@ -3545,18 +3654,25 @@
       else clearSearchBtn.classList.add('hidden');
     }
 
-    // Keep the search box visible on BOTH tabs; only hide shipment-specific dropdowns on Open HQ Issues tab
+    // Keep the search box visible on ALL tabs; only hide shipment-specific dropdowns on non-shipment tabs
     const filterStatusEl = document.getElementById('ssjHubReportFilterStatus');
     const filterCheckerEl = document.getElementById('ssjHubReportFilterChecker');
-    if (batchSelectEl) batchSelectEl.style.display = _hubModalActiveTab === 'hq_issues' ? 'none' : '';
-    if (filterStatusEl) filterStatusEl.style.display = _hubModalActiveTab === 'hq_issues' ? 'none' : '';
-    if (filterCheckerEl) filterCheckerEl.style.display = _hubModalActiveTab === 'hq_issues' ? 'none' : '';
+    const hideShipmentDropdowns = _hubModalActiveTab === 'hq_issues' || _hubModalActiveTab === 'barcode_queue';
+    if (batchSelectEl) batchSelectEl.style.display = hideShipmentDropdowns ? 'none' : '';
+    if (filterStatusEl) filterStatusEl.style.display = hideShipmentDropdowns ? 'none' : '';
+    if (filterCheckerEl) filterCheckerEl.style.display = hideShipmentDropdowns ? 'none' : '';
+
+    const activeQueueBatch = batch || getOpenBatch(vault);
+    const barcodeQueueCount = activeQueueBatch ? getBarcodePrintQueue(activeQueueBatch.batchId).length : 0;
 
     const tabsHtml = `
       <div class="flex items-center justify-between gap-2 flex-wrap mb-3 pb-2.5 border-b border-slate-200">
-        <div class="flex items-center gap-1.5">
+        <div class="flex items-center gap-1.5 flex-wrap">
           <button type="button" onclick="window.pmgSsjReceiving.setHubModalTab('shipment')" class="px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer ${_hubModalActiveTab === 'shipment' ? 'bg-indigo-950 text-white shadow-2xs' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}">
             <i class="fa-solid fa-boxes-packing mr-1"></i> Shipment Audit &amp; History (${sortedBatches.length})
+          </button>
+          <button type="button" onclick="window.pmgSsjReceiving.setHubModalTab('barcode_queue')" class="px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer ${_hubModalActiveTab === 'barcode_queue' ? 'bg-teal-700 text-white shadow-2xs' : 'bg-teal-50 text-teal-900 border border-teal-200 hover:bg-teal-100'}">
+            <i class="fa-solid fa-barcode mr-1"></i> Barcode Print Queue (${barcodeQueueCount})
           </button>
           <button type="button" onclick="window.pmgSsjReceiving.setHubModalTab('hq_issues')" class="px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer ${_hubModalActiveTab === 'hq_issues' ? 'bg-rose-700 text-white shadow-2xs' : 'bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100'}">
             <i class="fa-solid fa-triangle-exclamation mr-1"></i> Open HQ Issues (${openHqIssuesCount})
@@ -3585,6 +3701,11 @@
         ) : ''}
       </div>
     `;
+
+    if (_hubModalActiveTab === 'barcode_queue') {
+      body.innerHTML = tabsHtml + renderHubBarcodeQueueView(activeQueueBatch, searchQRaw);
+      return;
+    }
 
     if (_hubModalActiveTab === 'hq_issues') {
       body.innerHTML = tabsHtml + renderHubOpenHqIssuesView(searchQRaw);
@@ -4010,6 +4131,8 @@
     syncWithCloud,
     toggleBarcodePrint,
     getBarcodePrintQueue,
+    hubToggleBarcodeOff,
+    hubUpdateBarcodeQty,
     getBilledItemCodeWithUom,
     formatCleanDisplayDate,
     exportXilnexBarcodePrintCsv,

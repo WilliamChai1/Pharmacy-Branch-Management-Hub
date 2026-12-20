@@ -6588,7 +6588,7 @@ function createBrowserSandbox(fetchImpl) {
     assert(inv.includes('pmg_inv_local_updated_at'), 'js/inventory.js must guard stale cloud params with pmg_inv_local_updated_at');
   });
 
-  test('v105 SSJ Receiving enforces anti-clobber guard, v106 cache & barcode print queue', () => {
+  test('v105 SSJ Receiving enforces anti-clobber guard, v107 cache & barcode print queue', () => {
     const rec = fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8');
     const recHtml = fs.readFileSync(path.join(ROOT, 'receiving', 'index.html'), 'utf8');
     const recSw = fs.readFileSync(path.join(ROOT, 'receiving', 'sw.js'), 'utf8');
@@ -6596,9 +6596,11 @@ function createBrowserSandbox(fetchImpl) {
     assert(rec.includes('getSsjReceivingActive') && rec.includes('archivedBatchIds'), 'js/ssj-receiving.js must use getSsjReceivingActive and archivedBatchIds');
     assert(rec.includes('ANTI-CLOBBER') || rec.includes('!remote'), 'js/ssj-receiving.js must guard against overwriting cloud when remote read fails');
     assert(rec.includes('toggleBarcodePrint') && rec.includes('getBarcodePrintQueue') && rec.includes('exportXilnexBarcodePrintCsv'), 'js/ssj-receiving.js must expose barcode print toggle, queue, and Xilnex export');
-    assert(recHtml.includes('v106') && recHtml.includes('barcode-catalog.js'), 'receiving/index.html must load v106 and barcode-catalog.js');
-    assert(!recHtml.includes('renderList();'), 'receiving/index.html must use renderSkuList() instead of undefined renderList()');
-    assert(recSw.includes('pmg-receiving-cache-v106'), 'receiving/sw.js must be bumped to pmg-receiving-cache-v106');
+    assert(rec.includes('barcode_queue') && rec.includes('renderHubBarcodeQueueView'), 'js/ssj-receiving.js must include Hub Barcode Print Queue tab & view');
+    assert(recHtml.includes('v107') && recHtml.includes('barcode-catalog.js'), 'receiving/index.html must load v107 and barcode-catalog.js');
+    assert(recHtml.includes('recTab_BARCODE') && recHtml.includes('cnt_BARCODE'), 'receiving/index.html must include top Barcode (N) filter pill');
+    assert(!recHtml.includes('renderList();'), 'receiving/index.html must use renderSkuList()/renderAll() instead of undefined renderList()');
+    assert(recSw.includes('pmg-receiving-cache-v107'), 'receiving/sw.js must be bumped to pmg-receiving-cache-v107');
   });
 
   test('v105 Barcode Catalog skips Xilnex banner, infers STRIP<K>, calculates print qty & exports exact Xilnex CSV', () => {
@@ -6735,7 +6737,10 @@ function createBrowserSandbox(fetchImpl) {
         B1: {
           batchId: 'B1',
           status: 'OPEN',
-          items: [{ lineId: 'L22', batchId: 'B1', invoiceNo: '455746', invoiceDate: 'Wed Dec 16 2026 08:00:00 GMT+0800 (Singapore Standard Time)', itemCode: '128457', uom: 'BOX100', itemDescription: 'BIOWELL ATRIZINE 10MG TAB', invoicedQty: 19, physicalQty: null }]
+          items: [
+            { lineId: 'L22', batchId: 'B1', invoiceNo: '455746', invoiceDate: 'Wed Dec 16 2026 08:00:00 GMT+0800 (Singapore Standard Time)', itemCode: '128457', uom: 'BOX100', itemDescription: 'BIOWELL ATRIZINE 10MG TAB', invoicedQty: 19, physicalQty: null },
+            { lineId: 'L99', batchId: 'B1', invoiceNo: '455746', invoiceDate: '16/12/2026', itemCode: '116931', uom: 'BOX30', itemDescription: "VIATRIS CELEBREX 200MG CAP 10'SX3", invoicedQty: 1, physicalQty: null, barcodePrintEnabled: false }
+          ]
         }
       }
     });
@@ -6748,6 +6753,10 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(rTab.line.barcodePrintQty, 1900);
     const rMan = await win.pmgSsjReceiving.toggleBarcodePrint('L22', true, '128457 - STRIP10', 25);
     assert.strictEqual(rMan.line.barcodePrintQty, 25);
+
+    const barcodeOnly = win.pmgSsjReceiving.searchOpenShipmentItems('', { status: 'BARCODE' });
+    assert.strictEqual(barcodeOnly.length, 1, 'BARCODE filter must return only toggled-ON items');
+    assert.strictEqual(barcodeOnly[0].lineId, 'L22');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
