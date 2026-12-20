@@ -161,6 +161,38 @@
     return suggestions;
   }
 
+  const SINGLE_UNIT_UOMS = new Set([
+    'TAB', 'TABS', 'CAP', 'CAPS', 'SAC', 'SACHET', 'LOZ', 'SUPP',
+    'PATCH', 'AMP', 'VIAL', 'PCS', 'PC', 'PIECE', 'UNIT'
+  ]);
+
+  function getEffectivePackSize(parsed) {
+    if (!parsed) return 0;
+    const p = Number(parsed.packSize) || 0;
+    if (p > 0) return p;
+    const u = String(parsed.uom || '').trim().toUpperCase();
+    if (u && SINGLE_UNIT_UOMS.has(u)) return 1;
+    return 0;
+  }
+
+  function inferSingleUnitUom(text, billedUom) {
+    const s = String(text || '').toUpperCase();
+    const billed = String(billedUom || '').trim().toUpperCase();
+    if (!s) return '';
+    let match = '';
+    if (/\b(TAB|TABS|TABLET|TABLETS|CAPLET|CAPLETS|CHEWABLE)\b/.test(s)) match = 'TAB';
+    else if (/\b(CAP|CAPS|CAPSULE|CAPSULES|SOFTGEL|SOFTGELS)\b/.test(s)) match = 'CAP';
+    else if (/\b(SACHET|SACHETS|SAC)\b/.test(s)) match = 'SAC';
+    else if (/\b(LOZENGE|LOZENGES|LOZ)\b/.test(s)) match = 'LOZ';
+    else if (/\b(SUPP|SUPPOSITORY|SUPPOSITORIES)\b/.test(s)) match = 'SUPP';
+    else if (/\b(PATCH|PATCHES)\b/.test(s)) match = 'PATCH';
+    else if (/\b(AMP|AMPOULE|AMPOULES)\b/.test(s)) match = 'AMP';
+    else if (/\b(VIAL|VIALS)\b/.test(s)) match = 'VIAL';
+    else if (/\b(PC|PCS|PIECE|PIECES|LANCET|LANCETS|NEEDLE|NEEDLES|SWAB|SWABS|MASK|MASKS|PLASTER|PLASTERS)\b/.test(s)) match = 'PCS';
+    if (!match || match === billed) return '';
+    return match;
+  }
+
   function calculatePrintQty(receivedQty, billedPackSize, targetPackSize) {
     const qty = Number(receivedQty);
     if (!Number.isFinite(qty) || qty <= 0) return '';
@@ -388,6 +420,39 @@
     }
   }
 
+  function getBaseEntry(baseCode, catalogOverride) {
+    const cat = catalogOverride || memCatalog;
+    const base = String(baseCode || '').trim();
+    if (!cat || !base) return null;
+    if (cat.byBase && cat.byBase[base]) {
+      return cat.byBase[base];
+    }
+    if (cat.items && Array.isArray(cat.items[base])) {
+      const tuple = cat.items[base];
+      const name = String(tuple[0] || '').trim();
+      const brand = String(tuple[1] || '').trim();
+      const catName = String(tuple[2] || '').trim();
+      const rawUoms = Array.isArray(tuple[3]) ? tuple[3] : [];
+      const uoms = rawUoms.map((u) => {
+        if (!Array.isArray(u)) return null;
+        const uomLabel = String(u[0] || '').trim();
+        const rawFull = u[3] ? String(u[3]).trim() : (uomLabel ? `${base} - ${uomLabel}` : base);
+        const p = parsePmgItemCode(rawFull);
+        const explicitPack = Number(u[1]) || 0;
+        const barcodes = Array.isArray(u[2]) ? u[2] : (u[2] ? [String(u[2])] : []);
+        return {
+          code: p.normalizedCode || rawFull,
+          uom: p.uom || uomLabel.replace(/\d+$/, '').toUpperCase(),
+          packSize: explicitPack > 0 ? explicitPack : getEffectivePackSize(p),
+          barcode: barcodes[0] ? String(barcodes[0]).trim() : '',
+          inferred: false
+        };
+      }).filter(Boolean);
+      return { name, brand, cat: catName, type: '', desc: '', uoms };
+    }
+    return null;
+  }
+
   // ── Lookup helpers ──
   function lookupBarcode(rawBarcode, catalogOverride) {
     const cat = catalogOverride || memCatalog;
@@ -401,7 +466,7 @@
       if (match) {
         const codes = Array.isArray(match) ? match : [match];
         const firstParsed = parsePmgItemCode(codes[0]);
-        const baseInfo = (cat.byBase && firstParsed.baseCode) ? cat.byBase[firstParsed.baseCode] : null;
+        const baseInfo = firstParsed.baseCode ? getBaseEntry(firstParsed.baseCode, cat) : null;
         return {
           barcode: clean,
           itemCodes: codes,
@@ -434,10 +499,15 @@
     return null;
   }
 
-  function getUomOptionsForItem(itemCodeOrBase, description, catalogOverride) {
+  function getUomOptionsForItem(itemCodeOrBase, description, catalogOverride, billedUomHint) {
     const cat = catalogOverride || memCatalog;
-    const parsed = parsePmgItemCode(itemCodeOrBase);
-    const base = parsed.baseCode || String(itemCodeOrBase || '').trim();
+    const rawStr = String(itemCodeOrBase || '').trim();
+    const hintStr = String(billedUomHint || '').trim().toUpperCase();
+    const effectiveInput = (!rawStr.includes('-') && !rawStr.includes('–') && !rawStr.includes('—') && hintStr)
+      ? `${rawStr} - ${hintStr}`
+      : rawStr;
+    const parsed = parsePmgItemCode(effectiveInput);
+    const base = parsed.baseCode || rawStr;
     const opts = [];
     const seen = new Set();
     const pushOpt = (o) => {
@@ -445,23 +515,29 @@
       const key = String(o.code).trim().toUpperCase();
       if (seen.has(key)) return;
       seen.add(key);
-      opts.push(o);
+      const op = parsePmgItemCode(o.code);
+      opts.push({
+        ...o,
+        code: op.normalizedCode || o.code,
+        uom: o.uom || op.uom,
+        packSize: (Number(o.packSize) > 0) ? Number(o.packSize) : getEffectivePackSize(op)
+      });
     };
 
-    // Always include current billed/item code first
-    if (parsed.normalizedCode) {
+    // Only push billed code first if it includes a UOM suffix ("128457 - BOX100"), never pollute with bare "128457"
+    if (parsed.normalizedCode && parsed.normalizedCode.includes('-')) {
       pushOpt({
         code: parsed.normalizedCode,
         uom: parsed.uom,
-        packSize: parsed.packSize,
+        packSize: getEffectivePackSize(parsed),
         barcode: '',
         inferred: false,
         isBilled: true
       });
     }
 
-    // Known CSV UOMs
-    const baseEntry = (cat && cat.byBase && base) ? cat.byBase[base] : null;
+    // Known CSV / Drive JSON UOMs
+    const baseEntry = base ? getBaseEntry(base, cat) : null;
     if (baseEntry && Array.isArray(baseEntry.uoms)) {
       baseEntry.uoms.forEach((u) => pushOpt({ ...u }));
     }
@@ -471,11 +547,13 @@
       getUserCustomUoms(base).forEach((u) => pushOpt({ ...u }));
     }
 
-    // Suggest missing STRIP<K> options for BOX<N> items without any STRIP option yet
+    const fullText = `${description || ''} ${baseEntry?.name || ''} ${baseEntry?.desc || ''}`;
+
+    // Suggest missing STRIP<K> options for BOX/PACK<N> items without any STRIP option yet
     const hasStrip = opts.some((o) => /^STRIP/i.test(o.uom));
-    const boxOpt = opts.find((o) => /^BOX$/i.test(o.uom) && o.packSize > 1) || (parsed.uom === 'BOX' && parsed.packSize > 1 ? parsed : null);
+    const boxOpt = opts.find((o) => /^(BOX|PACK)$/i.test(o.uom) && (o.packSize || 0) > 1) || (parsed.packSize > 1 ? parsed : null);
     if (!hasStrip && boxOpt && boxOpt.packSize > 1) {
-      const suggs = inferStripPackSize(`${description || ''} ${baseEntry?.name || ''} ${baseEntry?.desc || ''}`, boxOpt.packSize);
+      const suggs = inferStripPackSize(fullText, boxOpt.packSize);
       suggs.forEach((sg) => {
         pushOpt({
           code: `${base} - STRIP${sg.packSize}`,
@@ -485,6 +563,34 @@
           inferred: true,
           inferredSource: sg.source
         });
+      });
+    }
+
+    // Suggest loose single-unit UOM (TAB, CAP, SAC, PCS, etc.) for multi-unit packs (packSize > 1)
+    const multiOpt = opts.find((o) => /^(BOX|PACK|BOT|CTN)$/i.test(o.uom) && (o.packSize || 0) > 1) || (parsed.packSize > 1 ? parsed : null);
+    if (multiOpt && multiOpt.packSize > 1) {
+      const singleUom = inferSingleUnitUom(fullText, multiOpt.uom);
+      if (singleUom && !opts.some((o) => String(o.uom || '').toUpperCase() === singleUom && (o.packSize || 0) <= 1)) {
+        pushOpt({
+          code: `${base} - ${singleUom}`,
+          uom: singleUom,
+          packSize: 1,
+          barcode: '',
+          inferred: true,
+          inferredSource: 'single_unit_rule'
+        });
+      }
+    }
+
+    // Final fallback if zero UOM-suffixed options exist
+    if (opts.length === 0 && parsed.normalizedCode) {
+      pushOpt({
+        code: parsed.normalizedCode,
+        uom: parsed.uom,
+        packSize: getEffectivePackSize(parsed),
+        barcode: '',
+        inferred: false,
+        isBilled: true
       });
     }
 
@@ -615,6 +721,9 @@
     parseCsvRows,
     parsePmgItemCode,
     inferStripPackSize,
+    getEffectivePackSize,
+    inferSingleUnitUom,
+    getBaseEntry,
     calculatePrintQty,
     parseFullBarcodeListCsv,
     exportXilnexBarcodeCsv,

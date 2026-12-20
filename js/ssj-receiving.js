@@ -456,6 +456,34 @@
     return openBatch ? openBatch.batchId : '';
   }
 
+  function getBilledItemCodeWithUom(line) {
+    if (!line) return '';
+    const code = String(line.itemCode || '').trim();
+    if (!code) return '';
+    if (code.includes('-') || code.includes('–') || code.includes('—')) return code;
+    const uom = String(line.uom || '').trim().toUpperCase();
+    return uom ? `${code} - ${uom}` : code;
+  }
+
+  function formatCleanDisplayDate(val) {
+    if (val === null || val === undefined) return '';
+    const s = String(val).trim();
+    if (!s) return '';
+    if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(s)) return s;
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s].*)?$/);
+    if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+    if (/GMT|UTC|\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b/i.test(s)) {
+      const dt = new Date(s);
+      if (!isNaN(dt.getTime())) {
+        const dd = String(dt.getDate()).padStart(2, '0');
+        const mm = String(dt.getMonth() + 1).padStart(2, '0');
+        const yyyy = dt.getFullYear();
+        return `${dd}/${mm}/${yyyy}`;
+      }
+    }
+    return s;
+  }
+
   function migrateAndNormalizeVault(vault) {
     if (!vault || typeof vault !== 'object') return createEmptyVault();
     if (!vault.batches || typeof vault.batches !== 'object') vault.batches = {};
@@ -467,6 +495,13 @@
 
     allBatches.forEach(b => {
       if (!Array.isArray(b.items)) b.items = [];
+      b.items.forEach(it => {
+        if (!it || typeof it !== 'object') return;
+        if (it.invoiceDate) it.invoiceDate = formatCleanDisplayDate(it.invoiceDate);
+        if (it.expiryDate) it.expiryDate = formatCleanDisplayDate(it.expiryDate);
+        if (it.invoiceExpiryDate) it.invoiceExpiryDate = formatCleanDisplayDate(it.invoiceExpiryDate);
+        if (it.appliedExpiryDate) it.appliedExpiryDate = formatCleanDisplayDate(it.appliedExpiryDate);
+      });
       if (!b.invoices || typeof b.invoices !== 'object') b.invoices = {};
       if (!b.deletedInvoices || typeof b.deletedInvoices !== 'object') b.deletedInvoices = {};
       if (b.status !== 'OPEN' && b.status !== 'CLOSED') {
@@ -3799,23 +3834,35 @@
     const nowIso = new Date().toISOString();
     const on = Boolean(enabled);
 
-    let chosenUom = String(uomCode !== undefined ? uomCode : (line.barcodePrintUom || line.itemCode || '')).trim();
+    const billedFullCode = getBilledItemCodeWithUom(line);
     const cat = typeof window !== 'undefined' ? window.PmgBarcodeCatalog : null;
-    if (cat && chosenUom && !chosenUom.includes('-')) {
-      const uomOpts = cat.getUomOptionsForItem(line.itemCode, line.itemDescription);
-      if (uomOpts.length) chosenUom = uomOpts[0].code;
+    let chosenUom = '';
+    if (uomCode !== undefined && String(uomCode).trim()) {
+      chosenUom = String(uomCode).trim();
+    } else if (line.barcodePrintUom && String(line.barcodePrintUom).includes('-')) {
+      chosenUom = String(line.barcodePrintUom).trim();
+    } else {
+      chosenUom = billedFullCode;
+    }
+    if (cat && (!chosenUom || !chosenUom.includes('-'))) {
+      const uomOpts = cat.getUomOptionsForItem(billedFullCode, line.itemDescription, null, line.uom);
+      if (uomOpts.length && uomOpts[0].code) chosenUom = uomOpts[0].code;
     }
 
     let computedQty = printQty;
     if (on && (computedQty === undefined || computedQty === null)) {
       const baseQty = Number(line.physicalQty) > 0 ? Number(line.physicalQty) : Number(line.invoicedQty) || 0;
       if (cat && typeof cat.parsePmgItemCode === 'function' && typeof cat.calculatePrintQty === 'function') {
-        const billedParsed = cat.parsePmgItemCode(line.itemCode);
+        const billedParsed = cat.parsePmgItemCode(billedFullCode);
         const targetParsed = cat.parsePmgItemCode(chosenUom);
+        const bp = typeof cat.getEffectivePackSize === 'function' ? cat.getEffectivePackSize(billedParsed) : billedParsed.packSize;
+        const tp = typeof cat.getEffectivePackSize === 'function' ? cat.getEffectivePackSize(targetParsed) : targetParsed.packSize;
         if (billedParsed.normalizedCode === targetParsed.normalizedCode) {
           computedQty = baseQty > 0 ? baseQty : '';
+        } else if (bp > 0 && tp > 0) {
+          computedQty = cat.calculatePrintQty(baseQty, bp, tp);
         } else {
-          computedQty = cat.calculatePrintQty(baseQty, billedParsed.packSize, targetParsed.packSize);
+          computedQty = '';
         }
       } else {
         computedQty = '';
@@ -3848,14 +3895,20 @@
     if (!batch || !Array.isArray(batch.items)) return [];
     return batch.items
       .filter(it => it && it.barcodePrintEnabled)
-      .map(it => ({
-        lineId: it.lineId,
-        invoiceNo: it.invoiceNo,
-        itemCodeWithUom: it.barcodePrintUom || it.itemCode,
-        printQty: it.barcodePrintQty,
-        itemDescription: it.itemDescription,
-        toggledBy: it.barcodePrintToggledBy || ''
-      }));
+      .map(it => {
+        const storedUom = String(it.barcodePrintUom || '').trim();
+        const itemCodeWithUom = storedUom && storedUom.includes('-')
+          ? storedUom
+          : getBilledItemCodeWithUom(it);
+        return {
+          lineId: it.lineId,
+          invoiceNo: it.invoiceNo,
+          itemCodeWithUom,
+          printQty: it.barcodePrintQty,
+          itemDescription: it.itemDescription,
+          toggledBy: it.barcodePrintToggledBy || ''
+        };
+      });
   }
 
   function exportXilnexBarcodePrintCsv(batchId) {
@@ -3957,6 +4010,8 @@
     syncWithCloud,
     toggleBarcodePrint,
     getBarcodePrintQueue,
+    getBilledItemCodeWithUom,
+    formatCleanDisplayDate,
     exportXilnexBarcodePrintCsv,
     loadReceivingArchiveFromCloud,
     closeAndArchiveShipmentV3,

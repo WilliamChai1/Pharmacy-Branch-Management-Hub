@@ -6582,13 +6582,13 @@ function createBrowserSandbox(fetchImpl) {
     assert(!exp.includes("removeClearedExpiryKey('151766')") && !exp.includes("KOTA SENTOSA|151766|26001|15/04/2028"), 'js/expiry.js must not hard-unblock 151766');
     assert(mob.includes('update_action_plan') && mob.includes('getExpiryEditsDelta') && mob.includes('loadExpiryArchiveFromCloud'), 'expiry/expiry-mobile.js must support 2-way action plan sync & archive');
     assert(!mob.includes("'151766'") && !mob.includes("KOTA SENTOSA|151766|26001|15/04/2028"), 'expiry/expiry-mobile.js must not hard-unblock 151766');
-    assert(expSw.includes('pmg-expiry-cache-v105'), 'expiry/sw.js must be bumped to pmg-expiry-cache-v105');
+    assert(expSw.includes('pmg-expiry-cache-v106'), 'expiry/sw.js must be bumped to pmg-expiry-cache-v106');
 
     const inv = fs.readFileSync(path.join(ROOT, 'js', 'inventory.js'), 'utf8');
     assert(inv.includes('pmg_inv_local_updated_at'), 'js/inventory.js must guard stale cloud params with pmg_inv_local_updated_at');
   });
 
-  test('v105 SSJ Receiving enforces anti-clobber guard, v105 cache & barcode print queue', () => {
+  test('v105 SSJ Receiving enforces anti-clobber guard, v106 cache & barcode print queue', () => {
     const rec = fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8');
     const recHtml = fs.readFileSync(path.join(ROOT, 'receiving', 'index.html'), 'utf8');
     const recSw = fs.readFileSync(path.join(ROOT, 'receiving', 'sw.js'), 'utf8');
@@ -6596,8 +6596,9 @@ function createBrowserSandbox(fetchImpl) {
     assert(rec.includes('getSsjReceivingActive') && rec.includes('archivedBatchIds'), 'js/ssj-receiving.js must use getSsjReceivingActive and archivedBatchIds');
     assert(rec.includes('ANTI-CLOBBER') || rec.includes('!remote'), 'js/ssj-receiving.js must guard against overwriting cloud when remote read fails');
     assert(rec.includes('toggleBarcodePrint') && rec.includes('getBarcodePrintQueue') && rec.includes('exportXilnexBarcodePrintCsv'), 'js/ssj-receiving.js must expose barcode print toggle, queue, and Xilnex export');
-    assert(recHtml.includes('v105') && recHtml.includes('barcode-catalog.js'), 'receiving/index.html must load v105 and barcode-catalog.js');
-    assert(recSw.includes('pmg-receiving-cache-v105'), 'receiving/sw.js must be bumped to pmg-receiving-cache-v105');
+    assert(recHtml.includes('v106') && recHtml.includes('barcode-catalog.js'), 'receiving/index.html must load v106 and barcode-catalog.js');
+    assert(!recHtml.includes('renderList();'), 'receiving/index.html must use renderSkuList() instead of undefined renderList()');
+    assert(recSw.includes('pmg-receiving-cache-v106'), 'receiving/sw.js must be bumped to pmg-receiving-cache-v106');
   });
 
   test('v105 Barcode Catalog skips Xilnex banner, infers STRIP<K>, calculates print qty & exports exact Xilnex CSV', () => {
@@ -6644,7 +6645,7 @@ function createBrowserSandbox(fetchImpl) {
     const scMob = fs.readFileSync(path.join(ROOT, 'stock-count', 'stock-count-mobile.js'), 'utf8');
     const scSw = fs.readFileSync(path.join(ROOT, 'stock-count', 'sw.js'), 'utf8');
     assert(scMob.includes('blinded: false') && scMob.includes('System Qty'), 'Mobile Stock Count must keep System Qty visible (blinded: false)');
-    assert(scSw.includes('pmg-stock-count-cache-v105'), 'stock-count/sw.js must be bumped to pmg-stock-count-cache-v105');
+    assert(scSw.includes('pmg-stock-count-cache-v106'), 'stock-count/sw.js must be bumped to pmg-stock-count-cache-v106');
 
     // Zero ../ references in standalone expiry/ and stock-count/ directories
     for (const dirName of ['expiry', 'stock-count']) {
@@ -6660,6 +6661,8 @@ function createBrowserSandbox(fetchImpl) {
     assert(fs.readFileSync(path.join(ROOT, 'js', 'data.js')).equals(fs.readFileSync(path.join(ROOT, 'expiry', 'data.js'))), 'expiry/data.js mirror mismatch');
     assert(fs.readFileSync(path.join(ROOT, 'js', 'data.js')).equals(fs.readFileSync(path.join(ROOT, 'stock-count', 'data.js'))), 'stock-count/data.js mirror mismatch');
     assert(fs.readFileSync(path.join(ROOT, 'js', 'promo-broadcast.js')).equals(fs.readFileSync(path.join(ROOT, 'promo', 'promo.js'))), 'promo/promo.js mirror mismatch');
+    assert(fs.readFileSync(path.join(ROOT, 'js', 'barcode-catalog.js')).equals(fs.readFileSync(path.join(ROOT, 'expiry', 'barcode-catalog.js'))), 'expiry/barcode-catalog.js mirror mismatch');
+    assert(fs.readFileSync(path.join(ROOT, 'js', 'barcode-catalog.js')).equals(fs.readFileSync(path.join(ROOT, 'stock-count', 'barcode-catalog.js'))), 'stock-count/barcode-catalog.js mirror mismatch');
   });
 
   test('v105b Schedule GAS live-audit fixes: 17-col Appointments, DRIVE_JSON raw read, Vault_Index & Kota Sentosa routing, authorizeDriveAndSheets', () => {
@@ -6684,6 +6687,67 @@ function createBrowserSandbox(fetchImpl) {
     for (const sym of ['isPerfPromoVaultKey_', 'readPerfPromoVaultRow_', 'writePerfPromoVaultRow_', 'assembleExpiryEditsVaultFromShard_', 'assembleReturnsVaultFromShard_', 'matchBranchScheduleRow_']) {
       assert(schedGas.includes(`function ${sym}(`), `Missing helper ${sym}`);
     }
+  });
+
+  await testAsync('v106 Drive compact tuple catalog supports Atrizine 3 UOMs (BOX100/STRIP10/TAB), Celebrex (BOX30/STRIP10/CAP), manual override & clean DD/MM/YYYY dates', async () => {
+    const bc = require(path.join(ROOT, 'js', 'barcode-catalog.js'));
+    const driveCat = {
+      byBarcode: { '9556100109828': '128457 - BOX100', '9999999116931': '116931 - BOX30' },
+      items: {
+        '128457': ['BIOWELL ATRIZINE 10MG TAB', 'BIOWELL', 'NON-SCHE', [['BOX100', 100, ['9556100109828']]]],
+        '116931': ["VIATRIS CELEBREX 200MG CAP 10'SX3", '', 'SCHE-DRU', [['BOX30', 30, ['9999999116931']]]]
+      }
+    };
+
+    const hit = bc.lookupBarcode('9556100109828', driveCat);
+    assert(hit && hit.name === 'BIOWELL ATRIZINE 10MG TAB' && hit.brand === 'BIOWELL', 'lookupBarcode must resolve Drive tuple metadata');
+
+    const atrOpts = bc.getUomOptionsForItem('128457', 'BIOWELL ATRIZINE 10MG TAB', driveCat, 'BOX100');
+    assert.deepStrictEqual(atrOpts.map(o => o.code), ['128457 - BOX100', '128457 - STRIP10', '128457 - TAB'], 'Atrizine must show BOX100, STRIP10, TAB with zero bare 128457');
+    assert.deepStrictEqual(atrOpts.map(o => o.packSize), [100, 10, 1]);
+    assert.strictEqual(bc.calculatePrintQty(19, 100, 100), 19);
+    assert.strictEqual(bc.calculatePrintQty(19, 100, 10), 190);
+    assert.strictEqual(bc.calculatePrintQty(19, 100, 1), 1900);
+    assert.strictEqual(bc.calculatePrintQty(19, 100, 14), '');
+
+    const celOpts = bc.getUomOptionsForItem('116931', "VIATRIS CELEBREX 200MG CAP 10'SX3", driveCat, 'BOX30');
+    assert.deepStrictEqual(celOpts.map(o => o.code), ['116931 - BOX30', '116931 - STRIP10', '116931 - CAP']);
+    assert.strictEqual(bc.calculatePrintQty(1, 30, 30), 1);
+    assert.strictEqual(bc.calculatePrintQty(1, 30, 10), 3);
+    assert.strictEqual(bc.calculatePrintQty(1, 30, 1), 30);
+
+    // Sandbox test of ssj-receiving.js toggleBarcodePrint auto-calc, manual override, and formatCleanDisplayDate
+    const { ctx, win } = createBrowserSandbox();
+    ctx.window.PmgBarcodeCatalog = bc;
+    ctx.PmgBarcodeCatalog = bc;
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8'), ctx);
+    assert.strictEqual(
+      win.pmgSsjReceiving.formatCleanDisplayDate('Wed Dec 16 2026 08:00:00 GMT+0800 (Singapore Standard Time)'),
+      '16/12/2026',
+      'Must convert GMT JS Date strings into DD/MM/YYYY'
+    );
+    assert.strictEqual(win.pmgSsjReceiving.formatCleanDisplayDate('16/12/2026'), '16/12/2026');
+
+    win.pmgSsjReceiving.saveLocalVault({
+      version: 2,
+      activeBatchId: 'B1',
+      batches: {
+        B1: {
+          batchId: 'B1',
+          status: 'OPEN',
+          items: [{ lineId: 'L22', batchId: 'B1', invoiceNo: '455746', invoiceDate: 'Wed Dec 16 2026 08:00:00 GMT+0800 (Singapore Standard Time)', itemCode: '128457', uom: 'BOX100', itemDescription: 'BIOWELL ATRIZINE 10MG TAB', invoicedQty: 19, physicalQty: null }]
+        }
+      }
+    });
+    const rBox = await win.pmgSsjReceiving.toggleBarcodePrint('L22', true);
+    assert.strictEqual(rBox.line.barcodePrintUom, '128457 - BOX100');
+    assert.strictEqual(rBox.line.barcodePrintQty, 19);
+    const rStrip = await win.pmgSsjReceiving.toggleBarcodePrint('L22', true, '128457 - STRIP10');
+    assert.strictEqual(rStrip.line.barcodePrintQty, 190);
+    const rTab = await win.pmgSsjReceiving.toggleBarcodePrint('L22', true, '128457 - TAB');
+    assert.strictEqual(rTab.line.barcodePrintQty, 1900);
+    const rMan = await win.pmgSsjReceiving.toggleBarcodePrint('L22', true, '128457 - STRIP10', 25);
+    assert.strictEqual(rMan.line.barcodePrintQty, 25);
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
