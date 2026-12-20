@@ -6662,6 +6662,30 @@ function createBrowserSandbox(fetchImpl) {
     assert(fs.readFileSync(path.join(ROOT, 'js', 'promo-broadcast.js')).equals(fs.readFileSync(path.join(ROOT, 'promo', 'promo.js'))), 'promo/promo.js mirror mismatch');
   });
 
+  test('v105b Schedule GAS live-audit fixes: 17-col Appointments, DRIVE_JSON raw read, Vault_Index & Kota Sentosa routing, authorizeDriveAndSheets', () => {
+    const schedGas = fs.readFileSync(path.join(ROOT, 'google_apps_script_schedule_appointments_pricing.js'), 'utf8');
+    assert(schedGas.includes('function authorizeDriveAndSheets()'), 'GAS must define authorizeDriveAndSheets()');
+    assert(schedGas.includes("'StorageType'") && schedGas.includes("storageType === 'DRIVE_JSON'"), 'Drive_Blobs must store StorageType and return raw UTF-8 JSON for DRIVE_JSON');
+
+    // getAppointments & updateAppointmentStatus must align to 17-col PDPA schema without emitting/writing patientIc
+    const getAptBlock = schedGas.slice(schedGas.indexOf("if (action === 'getAppointments')"), schedGas.indexOf("if (action === 'getPricingMatrix')"));
+    assert(getAptBlock.includes('hasLegacyIcCol') && !getAptBlock.includes('patientIc:'), 'getAppointments must detect legacy offset and never emit patientIc');
+
+    const updAptBlock = schedGas.slice(schedGas.indexOf("if (action === 'updateAppointmentStatus')"), schedGas.indexOf("if (action === 'saveAppointments')"));
+    assert(updAptBlock.includes('hasLegacyIcCol') && updAptBlock.includes('stripPdpaFields_') && !updAptBlock.includes('a.patientIc'), 'updateAppointmentStatus must align 17 cols and strip PDPA fields');
+
+    // Staff_Preferences must route via OPS_HR_ACTIVE / Vault_Index
+    const getPrefBlock = schedGas.slice(schedGas.indexOf('function handleGetStaffPreferences('), schedGas.indexOf('function handleSaveStaffPreferences('));
+    const savePrefBlock = schedGas.slice(schedGas.indexOf('function handleSaveStaffPreferences('), schedGas.indexOf('function handleShortenUrlsBatch('));
+    assert(getPrefBlock.includes("openDomainSs_('OPS_HR_ACTIVE')") && getPrefBlock.includes('readPerfPromoVaultRow_'), 'handleGetStaffPreferences must use OPS_HR_ACTIVE and Vault_Index');
+    assert(savePrefBlock.includes("openDomainSs_('OPS_HR_ACTIVE')") && savePrefBlock.includes('writePerfPromoVaultRow_'), 'handleSaveStaffPreferences must use OPS_HR_ACTIVE and Vault_Index');
+
+    // Vault helpers & Kota Sentosa matching
+    for (const sym of ['isPerfPromoVaultKey_', 'readPerfPromoVaultRow_', 'writePerfPromoVaultRow_', 'assembleExpiryEditsVaultFromShard_', 'assembleReturnsVaultFromShard_', 'matchBranchScheduleRow_']) {
+      assert(schedGas.includes(`function ${sym}(`), `Missing helper ${sym}`);
+    }
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

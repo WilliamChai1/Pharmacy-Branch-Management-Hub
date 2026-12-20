@@ -43,7 +43,7 @@ const RETURNS_HEADERS = [
 ];
 const STOCK_COUNT_CYCLE_HEADERS = ['CycleId','Title','Branch','MonthPeriod','Status','CreatedAt','CreatedBy','ClosedAt','ClosedBy','TotalSkus','CountedSkus','VarianceSkus'];
 const STOCK_COUNT_LINE_HEADERS = ['LineId','CycleId','ItemCode','BaseCode','ItemName','UOM','SystemQty','OhQty','Variance','LocationBreakdownJson','CountedBy','CountedAt','Remarks','ManagerReviewedBy','ManagerReviewedAt','Status','UpdatedAt'];
-const DOCS_INDEX_HEADERS = ['DocId','AppId','Field','FileName','MimeType','Size','DriveFileId','CreatedAt','UpdatedAt'];
+const DOCS_INDEX_HEADERS = ['DocId','ApplicationId','Field','FileName','MimeType','Size','DriveFileId','StorageType','CreatedAt'];
 const PDPA_STRIP_FIELDS = ['ic','patientic','nric','icreg','customeric','renteric','dob','medicalhistory','encounters','medications','vitals','poctdata','poct','lipidpanel','hba1c','renalpanel','liverpanel','allergies','chronicconditions','soapnotes','clinicalnotes','progressnotes','hsiscores','hsiscore','hsitier'];
 
 const APPOINTMENT_HEADERS = [
@@ -66,6 +66,14 @@ const RECRUITMENT_HEADERS = [
   'Status', 'AIScore', 'AIVerdict', 'SPM', 'Education',
   'WorkHistory', 'Languages', 'Smoking', 'Resume_URL', 'PayloadJSON', 'LastUpdated'
 ];
+
+function authorizeDriveAndSheets() {
+  const reg = getRegistryMap_(true);
+  if (reg.DRIVE_BLOBS_FOLDER) DriveApp.getFolderById(reg.DRIVE_BLOBS_FOLDER).getName();
+  if (reg.BARCODE_CATALOG_FILE) DriveApp.getFileById(reg.BARCODE_CATALOG_FILE).getName();
+  Logger.log('Authorized Drive & Sheets OK. Domains: ' + Object.keys(reg).length);
+  return true;
+}
 
 function doOptions(e) {
   return ContentService.createTextOutput('')
@@ -90,16 +98,18 @@ function doGet(e) {
       const data = aptSheet.getDataRange().getValues();
       if (data.length <= 1) return buildResponse({ success: true, count: 0, appointments: [] });
 
+      const hasLegacyIcCol = String(data[0][4] || '').trim().toLowerCase() === 'patientic';
+      const off = hasLegacyIcCol ? 1 : 0;
       const branchParam = (e.parameter.branch || '').trim().toLowerCase();
       const appointments = [];
 
       for (let i = 1; i < data.length; i++) {
         const row = data[i];
         if (!row || !row[0]) continue;
-        const aptStatus = String(row[11] || 'Scheduled').trim();
+        const aptStatus = String(row[10 + off] || 'Scheduled').trim();
         if (aptStatus.toUpperCase() === 'DELETED') continue;
 
-        const aptBranch = String(row[5] || '').trim();
+        const aptBranch = String(row[4 + off] || '').trim();
         if (branchParam && branchParam !== 'all' && aptBranch.toLowerCase() !== branchParam) {
           continue;
         }
@@ -109,20 +119,19 @@ function doGet(e) {
           patientId: String(row[1] || '').trim(),
           patientName: String(row[2] || '').trim(),
           patientPhone: String(row[3] || '').trim(),
-          patientIc: String(row[4] || '').trim(),
           branch: aptBranch || 'Kota Sentosa',
-          date: formatDateStr(row[6]),
-          time: String(row[7] || '').trim(),
-          purpose: String(row[8] || '').trim(),
-          service: String(row[9] || '').trim(),
-          pharmacist: String(row[10] || '').trim(),
-          status: String(row[11] || 'Scheduled').trim(),
-          statusUpdatedAt: String(row[12] || '').trim(),
-          notes: String(row[13] || '').trim(),
-          bookingType: String(row[14] || 'in_person').trim(),
-          createdAt: String(row[15] || '').trim(),
-          lastUpdated: String(row[16] || '').trim(),
-          updatedBy: String(row[17] || '').trim()
+          date: formatDateStr(row[5 + off]),
+          time: String(row[6 + off] || '').trim(),
+          purpose: String(row[7 + off] || '').trim(),
+          service: String(row[8 + off] || '').trim(),
+          pharmacist: String(row[9 + off] || '').trim(),
+          status: aptStatus,
+          statusUpdatedAt: String(row[11 + off] || '').trim(),
+          notes: String(row[12 + off] || '').trim(),
+          bookingType: String(row[13 + off] || 'in_person').trim(),
+          createdAt: String(row[14 + off] || '').trim(),
+          lastUpdated: String(row[15 + off] || '').trim(),
+          updatedBy: String(row[16 + off] || '').trim()
         });
       }
       return buildResponse({ success: true, count: appointments.length, appointments: appointments });
@@ -414,13 +423,52 @@ function doGet(e) {
       });
     }
 
-    // ── 5. DEFAULT: GET PHARMACIST SCHEDULE ──
+    // ── 5. DEFAULT: GET PHARMACIST SCHEDULE / VAULTS ──
     const branch = (e.parameter.branch || 'Kota Sentosa').trim();
     if (branch === 'PMG_SSJ_RECEIVING_VAULT_KS01' && String(e.parameter.legacyRaw || '') !== '1') {
       try {
         const shardedSsj = buildAssembledSsjVaultFromShards_('KS01');
         if (shardedSsj) return buildResponse({ success: true, branch, schedule: shardedSsj, lastUpdated: shardedSsj.updatedAt, updatedBy: 'ShardedDB_v3' });
       } catch (shErr) { console.warn('Sharded SSJ fallback to legacy row:', shErr); }
+    }
+    if (/^PMG_EXPIRY_EDITS_VAULT_/i.test(branch)) {
+      const vaultRow = readPerfPromoVaultRow_(branch);
+      const shardVault = assembleExpiryEditsVaultFromShard_();
+      const baseEdits = (vaultRow && vaultRow.data && typeof vaultRow.data.edits === 'object') ? vaultRow.data.edits : {};
+      const mergedEdits = Object.assign({}, baseEdits, (shardVault && shardVault.edits) ? shardVault.edits : {});
+      const assembled = Object.assign({}, (vaultRow && vaultRow.data) || { version: '1.0' }, {
+        edits: mergedEdits,
+        lastUpdated: (shardVault && shardVault.lastUpdated) || (vaultRow && vaultRow.lastUpdated) || new Date().toISOString()
+      });
+      return buildResponse({ success: true, branch, schedule: assembled, lastUpdated: assembled.lastUpdated, updatedBy: (vaultRow && vaultRow.updatedBy) || 'ShardedDB_v3' });
+    }
+    if (/^PMG_RETURNS_VAULT_/i.test(branch)) {
+      const vaultRow = readPerfPromoVaultRow_(branch);
+      const shardVault = assembleReturnsVaultFromShard_(branch);
+      const vTs = vaultRow && vaultRow.lastUpdated ? new Date(vaultRow.lastUpdated).getTime() : 0;
+      const sTs = shardVault && shardVault.lastUpdated ? new Date(shardVault.lastUpdated).getTime() : 0;
+      const chosen = (vaultRow && vaultRow.data && vTs > sTs) ? vaultRow.data : shardVault;
+      if (chosen) {
+        return buildResponse({
+          success: true,
+          branch,
+          schedule: chosen,
+          lastUpdated: chosen.lastUpdated || (vaultRow && vaultRow.lastUpdated) || new Date().toISOString(),
+          updatedBy: (chosen === shardVault ? 'ShardedDB_v3' : (vaultRow && vaultRow.updatedBy)) || 'ShardedDB_v3'
+        });
+      }
+    }
+    if (isPerfPromoVaultKey_(branch)) {
+      const hit = readPerfPromoVaultRow_(branch);
+      if (hit) {
+        return buildResponse({
+          success: true,
+          branch: hit.vaultKey || branch,
+          schedule: hit.data,
+          lastUpdated: hit.lastUpdated,
+          updatedBy: hit.updatedBy
+        });
+      }
     }
     let sheet = ss.getSheetByName(TAB_SCHEDULE);
 
@@ -432,8 +480,8 @@ function doGet(e) {
 
     const data = sheet.getDataRange().getValues();
     for (let i = 1; i < data.length; i++) {
-      const rowBranch = String(data[i][0] || '').trim();
-      if (rowBranch.toLowerCase() === branch.toLowerCase()) {
+      if (matchBranchScheduleRow_(data[i][0], data[i][1], branch)) {
+        const rowBranch = String(data[i][1] || data[i][0] || '').trim();
         let sched;
         try { sched = JSON.parse(data[i][2]); } catch(_) { sched = null; }
         if (sched && Array.isArray(sched.onlineBookings)) {
@@ -497,6 +545,8 @@ function doPost(e) {
       const newStatus = String(payload.status || 'Completed').trim();
       const statusUpdatedAt = payload.statusUpdatedAt || now;
       const data = aptSheet.getDataRange().getValues();
+      const hasLegacyIcCol = data.length > 0 && String(data[0][4] || '').trim().toLowerCase() === 'patientic';
+      const off = hasLegacyIcCol ? 1 : 0;
 
       let foundRow = 0;
       for (let i = 1; i < data.length; i++) {
@@ -507,18 +557,18 @@ function doPost(e) {
       }
 
       if (foundRow > 1) {
-        aptSheet.getRange(foundRow, 12).setValue(newStatus); // Status
-        aptSheet.getRange(foundRow, 13).setValue(statusUpdatedAt); // StatusUpdatedAt
-        aptSheet.getRange(foundRow, 17).setValue(now); // LastUpdated
-        aptSheet.getRange(foundRow, 18).setValue(updatedBy); // UpdatedBy
+        aptSheet.getRange(foundRow, 11 + off).setValue(newStatus); // Status
+        aptSheet.getRange(foundRow, 12 + off).setValue(statusUpdatedAt); // StatusUpdatedAt
+        aptSheet.getRange(foundRow, 16 + off).setValue(now); // LastUpdated
+        aptSheet.getRange(foundRow, 17 + off).setValue(updatedBy); // UpdatedBy
       } else if (payload.appointment) {
-        const a = payload.appointment;
+        const a = stripPdpaFields_(payload.appointment);
+        const safeNotes = String(a.notes || '').replace(/\b\d{6}-?\d{2}-?\d{4}\b/g, '[REDACTED]');
         aptSheet.appendRow([
           aptId,
           a.patientId || '',
           a.patientName || '',
           a.patientPhone || '',
-          a.patientIc || '',
           a.branch || 'Kota Sentosa',
           formatDateStr(a.date),
           a.time || '',
@@ -527,7 +577,7 @@ function doPost(e) {
           a.pharmacist || '',
           newStatus,
           statusUpdatedAt,
-          a.notes || '',
+          safeNotes,
           a.bookingType || 'in_person',
           a.createdAt || now,
           now,
@@ -1171,11 +1221,17 @@ function doPost(e) {
       return buildResponse({ success: true, message: 'Expiry update processed' });
     }
 
-    // ── 8. DEFAULT: SAVE PHARMACIST SCHEDULE ──
+    // ── 8. DEFAULT: SAVE PHARMACIST SCHEDULE / VAULTS ──
     const branch = (payload.branch || 'Kota Sentosa').trim();
     const sched = payload.schedule;
 
     if (!sched) return buildResponse({ success: false, error: 'No schedule or recognized action provided.' });
+
+    if (isPerfPromoVaultKey_(branch)) {
+      writePerfPromoVaultRow_(branch, sched, updatedBy, now);
+      SpreadsheetApp.flush();
+      return buildResponse({ success: true, branch: branch, lastUpdated: now });
+    }
 
     let sheet = ss.getSheetByName(TAB_SCHEDULE);
     if (!sheet) {
@@ -1189,8 +1245,10 @@ function doPost(e) {
 
     let found = false;
     for (let i = 1; i < data.length; i++) {
-      if (String(data[i][0] || '').trim().toLowerCase() === branch.toLowerCase()) {
-        sheet.getRange(i + 1, 1, 1, 5).setValues([[branch, branchName, schedJson, now, updatedBy]]);
+      if (matchBranchScheduleRow_(data[i][0], data[i][1], branch)) {
+        const keepCode = String(data[i][0] || branch).trim();
+        const keepName = String(data[i][1] || branchName).trim();
+        sheet.getRange(i + 1, 1, 1, 5).setValues([[keepCode, keepName, schedJson, now, updatedBy]]);
         found = true;
         break;
       }
@@ -1212,7 +1270,32 @@ function doPost(e) {
  * Expected Sheet Columns: [BranchCode (Col A), DataJson (Col B), LastUpdated (Col C), UpdatedBy (Col D)]
  */
 function handleGetStaffPreferences(branchCode) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const targetBranch = String(branchCode || 'KS01').trim().toUpperCase();
+  if (isPerfPromoVaultKey_(targetBranch)) {
+    const hit = readPerfPromoVaultRow_(targetBranch);
+    if (hit) {
+      return createJsonResponse({
+        success: true,
+        status: 'success',
+        branch: targetBranch,
+        preferences: hit.data,
+        data: hit.data,
+        lastUpdated: hit.lastUpdated || null,
+        updatedBy: hit.updatedBy || 'System'
+      });
+    }
+    return createJsonResponse({
+      success: true,
+      status: 'success',
+      branch: targetBranch,
+      preferences: [],
+      data: [],
+      lastUpdated: null,
+      updatedBy: null
+    });
+  }
+
+  const ss = openDomainSs_('OPS_HR_ACTIVE') || SpreadsheetApp.getActiveSpreadsheet();
   let sheet = ss.getSheetByName(TAB_PREFERENCES) || ss.getSheetByName('StaffPreferences');
 
   if (!sheet) {
@@ -1221,7 +1304,6 @@ function handleGetStaffPreferences(branchCode) {
     sheet.getRange(1, 1, 1, 4).setFontWeight('bold');
   }
 
-  const targetBranch = String(branchCode || 'KS01').trim().toUpperCase();
   const rows = sheet.getDataRange().getValues();
   for (let i = 1; i < rows.length; i++) {
     if (String(rows[i][0]).trim().toUpperCase() === targetBranch) {
@@ -1263,7 +1345,35 @@ function handleGetStaffPreferences(branchCode) {
  * Saves staff preferences with an ISO timestamp in Column C and UpdatedBy in Column D.
  */
 function handleSaveStaffPreferences(payload) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const branchCode = String(payload.branch || 'KS01').trim().toUpperCase();
+  const prefArray = payload.preferences || payload.data || [];
+  const dataString = JSON.stringify(prefArray);
+  const timestamp = payload.lastUpdated ? new Date(payload.lastUpdated).toISOString() : new Date().toISOString();
+  const updatedBy = String(payload.updatedBy || 'Staff');
+
+  if (isPerfPromoVaultKey_(branchCode)) {
+    const existing = readPerfPromoVaultRow_(branchCode);
+    const currentCloudTs = existing && existing.lastUpdated ? String(existing.lastUpdated) : null;
+    if (currentCloudTs && new Date(currentCloudTs) > new Date(timestamp)) {
+      return createJsonResponse({
+        success: false,
+        status: 'conflict',
+        message: 'Cloud version is newer than submission.',
+        lastUpdated: currentCloudTs
+      });
+    }
+    writePerfPromoVaultRow_(branchCode, prefArray, updatedBy, timestamp);
+    SpreadsheetApp.flush();
+    return createJsonResponse({
+      success: true,
+      status: 'success',
+      branch: branchCode,
+      lastUpdated: timestamp,
+      updatedBy: updatedBy
+    });
+  }
+
+  const ss = openDomainSs_('OPS_HR_ACTIVE') || SpreadsheetApp.getActiveSpreadsheet();
   let sheet = ss.getSheetByName(TAB_PREFERENCES) || ss.getSheetByName('StaffPreferences');
 
   if (!sheet) {
@@ -1274,12 +1384,6 @@ function handleSaveStaffPreferences(payload) {
     sheet.appendRow(['Branch', 'DataJson', 'LastUpdated', 'UpdatedBy']);
     sheet.getRange(1, 1, 1, 4).setFontWeight('bold');
   }
-
-  const branchCode = String(payload.branch || 'KS01').trim().toUpperCase();
-  const prefArray = payload.preferences || payload.data || [];
-  const dataString = JSON.stringify(prefArray);
-  const timestamp = payload.lastUpdated ? new Date(payload.lastUpdated).toISOString() : new Date().toISOString();
-  const updatedBy = String(payload.updatedBy || 'Staff');
 
   const rows = sheet.getDataRange().getValues();
   let rowIndex = -1;
@@ -1759,10 +1863,11 @@ function saveDriveBlobAndIndex_(docId, appId, field, fileName, mimeType, size, d
   }
   const file = folder.createFile(blob);
   const driveFileId = file.getId();
+  const storageType = isDataUrl ? 'DRIVE_BINARY' : 'DRIVE_JSON';
   const opsSs = SpreadsheetApp.openById(reg.OPS_HR_ACTIVE);
   const idxSh = getOrCreateSheetTab_(opsSs, 'Applicant_Docs_Index', DOCS_INDEX_HEADERS);
   const nowIso = new Date().toISOString();
-  idxSh.appendRow([docId, appId, field, fileName, mimeType, size || 0, driveFileId, nowIso, nowIso]);
+  idxSh.appendRow([docId, appId, field, fileName, mimeType, size || 0, driveFileId, storageType, nowIso]);
   // Prune older PMG_* blobs of same appId+field (keep latest 2)
   if (/^PMG_/.test(appId) && idxSh.getLastRow() > 2) {
     const rows = idxSh.getRange(2, 1, idxSh.getLastRow() - 1, 7).getValues();
@@ -1806,16 +1911,19 @@ function readDriveBlobByIndex_(docId, appId, field, name) {
   if (!driveFileId) return null;
   const file = DriveApp.getFileById(driveFileId);
   const mime = String(chosen[4] || file.getMimeType() || 'application/octet-stream');
-  const bytes = file.getBlob().getBytes();
-  const b64 = Utilities.base64Encode(bytes);
+  const storageType = String(chosen[7] || '').trim().toUpperCase();
+  const blob = file.getBlob();
+  const dataOut = storageType === 'DRIVE_JSON'
+    ? blob.getDataAsString('UTF-8')
+    : `data:${mime};base64,${Utilities.base64Encode(blob.getBytes())}`;
   return {
     success: true,
     docId: String(chosen[0]),
     appId: String(chosen[1]),
     name: String(chosen[3] || file.getName()),
     mimeType: mime,
-    data: `data:${mime};base64,${b64}`,
-    storage: 'drive_blob'
+    data: dataOut,
+    storage: storageType === 'DRIVE_JSON' ? 'drive_json' : 'drive_blob'
   };
 }
 
@@ -2541,4 +2649,212 @@ function handleShardedV3Post_(action, payload, nowIso, updatedBy) {
   }
 
   return null;
+}
+
+// ── v105b: VAULT_INDEX, EDITS_DELTA, RETURNS_ACTIVE & BRANCH NAME MATCHING HELPERS ──
+const VAULT_INDEX_HEADERS = ['VaultKey', 'Module', 'BlobFileId', 'Version', 'UpdatedAt', 'UpdatedBy', 'MetaJson'];
+
+function isPerfPromoVaultKey_(key) {
+  const k = String(key || '').trim().toUpperCase();
+  if (!k) return false;
+  if (k === 'KS01_PERF_META' || k === 'KS01_PERF_ACTION_PLANS') return true;
+  return /^(PMG_PROMO_|PMG_INVENTORY_|PMG_OPS_MISC_|PMG_FY2027_|PMG_EXPIRY_EDITS_VAULT_|PMG_RETURNS_VAULT_)/.test(k);
+}
+
+function inferVaultModule_(key) {
+  const k = String(key || '').trim().toUpperCase();
+  if (k.indexOf('_PERF_') !== -1) return 'performance';
+  if (k.indexOf('PMG_PROMO_') === 0) return 'promo';
+  if (k.indexOf('PMG_INVENTORY_') === 0) return 'inventory';
+  if (k.indexOf('PMG_OPS_MISC_') === 0) return 'ops_misc';
+  if (k.indexOf('PMG_FY2027_') === 0) return 'fy2027_kpi';
+  if (k.indexOf('PMG_EXPIRY_EDITS_VAULT_') === 0) return 'expiry_edits';
+  if (k.indexOf('PMG_RETURNS_VAULT_') === 0) return 'returns';
+  return 'ops';
+}
+
+function readPerfPromoVaultRow_(vaultKey) {
+  const target = String(vaultKey || '').trim().toLowerCase();
+  if (!target) return null;
+  const ss = openDomainSs_('PERF_PROMO_ACTIVE');
+  if (!ss) return null;
+  const sh = ss.getSheetByName('Vault_Index');
+  if (!sh || sh.getLastRow() <= 1) return null;
+  const rows = sh.getRange(2, 1, sh.getLastRow() - 1, VAULT_INDEX_HEADERS.length).getValues();
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (String(r[0] || '').trim().toLowerCase() === target) {
+      let parsed = null;
+      const rawJson = String(r[6] || '').trim();
+      if (rawJson) {
+        try { parsed = JSON.parse(rawJson); } catch (_) { parsed = null; }
+      }
+      const rawTs = r[4];
+      const tsStr = rawTs ? (rawTs instanceof Date ? rawTs.toISOString() : String(rawTs)) : '';
+      return {
+        vaultKey: String(r[0] || '').trim(),
+        module: String(r[1] || '').trim(),
+        blobFileId: String(r[2] || '').trim(),
+        version: String(r[3] || '1.0').trim(),
+        lastUpdated: tsStr,
+        updatedBy: String(r[5] || 'Staff').trim(),
+        data: parsed
+      };
+    }
+  }
+  return null;
+}
+
+function writePerfPromoVaultRow_(vaultKey, dataObj, updatedBy, timestampIso) {
+  const key = String(vaultKey || '').trim();
+  const ss = openDomainSs_('PERF_PROMO_ACTIVE');
+  if (!ss || !key) return false;
+  const sh = getOrCreateSheetTab_(ss, 'Vault_Index', VAULT_INDEX_HEADERS);
+  const nowIso = timestampIso || new Date().toISOString();
+  const blobId = (dataObj && typeof dataObj === 'object' && !Array.isArray(dataObj))
+    ? String(dataObj.driveFileId || dataObj.blobFileId || '')
+    : '';
+  const version = (dataObj && typeof dataObj === 'object' && !Array.isArray(dataObj) && dataObj.version)
+    ? String(dataObj.version)
+    : '1.0';
+  const rowVals = [key, inferVaultModule_(key), blobId, version, nowIso, String(updatedBy || 'Staff'), JSON.stringify(dataObj)];
+  const last = sh.getLastRow();
+  if (last > 1) {
+    const keys = sh.getRange(2, 1, last - 1, 1).getValues();
+    for (let i = 0; i < keys.length; i++) {
+      if (String(keys[i][0] || '').trim().toLowerCase() === key.toLowerCase()) {
+        if (!blobId) {
+          const prevBlob = String(sh.getRange(i + 2, 3).getValue() || '').trim();
+          if (prevBlob) rowVals[2] = prevBlob;
+        }
+        sh.getRange(i + 2, 1, 1, VAULT_INDEX_HEADERS.length).setValues([rowVals]);
+        return true;
+      }
+    }
+  }
+  sh.appendRow(rowVals);
+  return true;
+}
+
+function assembleExpiryEditsVaultFromShard_() {
+  const ss = openDomainSs_('EXPIRY_ACTIVE');
+  if (!ss) return null;
+  const sh = ss.getSheetByName('Edits_Delta');
+  if (!sh || sh.getLastRow() <= 1) return { version: '1.0', lastUpdated: '', edits: {} };
+  const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 12).getValues();
+  const edits = {};
+  let maxTs = '';
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const itemKey = String(r[0] || '').trim();
+    if (!itemKey) continue;
+    const planTs = r[6] ? (r[6] instanceof Date ? r[6].toISOString() : String(r[6])) : '';
+    const lastTs = r[11] ? (r[11] instanceof Date ? r[11].toISOString() : String(r[11])) : '';
+    if (planTs && planTs > maxTs) maxTs = planTs;
+    if (lastTs && lastTs > maxTs) maxTs = lastTs;
+    edits[itemKey] = {
+      itemKey: itemKey,
+      branch: String(r[1] || 'Kota Sentosa').trim(),
+      itemCode: String(r[2] || '').trim(),
+      batchNumber: String(r[3] || '').trim(),
+      expiryDate: String(r[4] || '').trim(),
+      actionPlan: String(r[5] || '').trim(),
+      actionPlanUpdatedAt: planTs,
+      offeredPrice: r[7] !== '' && r[7] !== null && r[7] !== undefined ? r[7] : '',
+      quantity: r[8] !== '' && r[8] !== null && r[8] !== undefined ? Number(r[8]) : null,
+      status: String(r[9] || 'Active').trim(),
+      cleared: String(r[10] || '').toUpperCase() === 'TRUE',
+      lastUpdated: lastTs || planTs
+    };
+  }
+  return { version: '1.0', lastUpdated: maxTs || new Date().toISOString(), edits: edits };
+}
+
+function assembleReturnsVaultFromShard_(vaultKey) {
+  const ss = openDomainSs_('RETURNS_ACTIVE');
+  if (!ss) return null;
+  const branchFilter = String(vaultKey || '').replace(/^PMG_RETURNS_VAULT_/i, '').trim().toLowerCase();
+  const branchReturns = [];
+  let maxTs = '';
+  const rSh = ss.getSheetByName('Active_Returns');
+  if (rSh && rSh.getLastRow() > 1) {
+    const rows = rSh.getRange(2, 1, rSh.getLastRow() - 1, RETURNS_HEADERS.length).getValues();
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!r[0]) continue;
+      const rBranch = String(r[1] || 'Kota Sentosa').trim();
+      if (branchFilter && branchFilter !== 'all' && rBranch.toLowerCase() !== branchFilter) continue;
+      let rec = null;
+      if (r[25]) {
+        try { rec = JSON.parse(String(r[25])); } catch (_) { rec = null; }
+      }
+      if (!rec) {
+        let items = [];
+        try { items = r[24] ? JSON.parse(String(r[24])) : []; } catch (_) { items = []; }
+        rec = {
+          id: String(r[0]),
+          branch: rBranch,
+          doNumber: String(r[2] || ''),
+          date: String(r[3] || ''),
+          recordType: String(r[4] || ''),
+          supplier: String(r[5] || ''),
+          destCompany: String(r[6] || ''),
+          destAttn: String(r[7] || ''),
+          destPhone: String(r[8] || ''),
+          totalCartons: Number(r[9]) || 0,
+          status: String(r[10] || 'Pending'),
+          verifiedBy: String(r[11] || ''),
+          pickupBy: String(r[12] || ''),
+          pickupDate: String(r[13] || ''),
+          cnNumber: String(r[14] || ''),
+          cnAmount: String(r[15] || ''),
+          cnDate: String(r[16] || ''),
+          xilnexKeyed: String(r[17] || '').toUpperCase() === 'TRUE',
+          xilnexKeyedDate: String(r[18] || ''),
+          xilnexKeyedBy: String(r[19] || ''),
+          transferReceivedBy: String(r[20] || ''),
+          transferReceivedAt: String(r[21] || ''),
+          signedProofBlobId: String(r[22] || ''),
+          remarks: String(r[23] || ''),
+          items: items,
+          createdAt: String(r[26] || ''),
+          updatedAt: String(r[27] || '')
+        };
+      }
+      const ts = rec.updatedAt || (r[27] instanceof Date ? r[27].toISOString() : String(r[27] || ''));
+      if (ts && ts > maxTs) maxTs = ts;
+      branchReturns.push(rec);
+    }
+  }
+  const supplierContacts = [];
+  const cSh = ss.getSheetByName('Supplier_Contacts');
+  if (cSh && cSh.getLastRow() > 1) {
+    const cRows = cSh.getRange(2, 1, cSh.getLastRow() - 1, 4).getValues();
+    for (let i = 0; i < cRows.length; i++) {
+      const cr = cRows[i];
+      if (!cr[1]) continue;
+      const cBranch = String(cr[0] || 'Kota Sentosa').trim();
+      if (branchFilter && branchFilter !== 'all' && cBranch.toLowerCase() !== branchFilter) continue;
+      let contact = {};
+      try { contact = cr[2] ? JSON.parse(String(cr[2])) : {}; } catch (_) { contact = {}; }
+      supplierContacts.push(Object.assign({ branch: cBranch, supplierName: String(cr[1] || '').trim() }, contact));
+    }
+  }
+  return {
+    version: '1.0',
+    lastUpdated: maxTs || new Date().toISOString(),
+    branchReturns: branchReturns,
+    supplierContacts: supplierContacts
+  };
+}
+
+function matchBranchScheduleRow_(rowCode, rowName, query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return false;
+  const code = String(rowCode || '').trim().toLowerCase();
+  const name = String(rowName || '').trim().toLowerCase();
+  if (code === q || name === q) return true;
+  const isKs = (s) => s === 'ks01' || s === 'kota sentosa' || s === 'pmg kota sentosa';
+  if (isKs(q) && (isKs(code) || isKs(name))) return true;
+  return false;
 }
