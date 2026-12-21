@@ -7221,15 +7221,18 @@ function createBrowserSandbox(fetchImpl) {
     assert(idxHtml.includes('js/promo-bookings.js?v='), 'index.html must load js/promo-bookings.js');
     assert(idxHtml.includes('id="hubPromoBookingsTabBadge"') && idxHtml.includes('id="hubPromoBookingsContainer"'), 'index.html must include live Hub bookings container & badge');
     assert(idxHtml.includes('onHubTabActivated') && idxHtml.includes('initHubBookings'), 'index.html must wire promo bookings on tab switch & boot');
-    assert(idxHtml.includes('>v110<'), 'index.html must display v110 badge');
+    const idxBadgeVer = Number(((idxHtml.match(/id="pmgAppVersionBadge"[^>]*>v(\d+)</) || [])[1]) || 0);
+    assert(idxBadgeVer >= 110, 'index.html must display >= v110 badge');
 
     assert(promoHtml.includes('../js/promo-bookings.js?v='), 'promo/index.html must load ../js/promo-bookings.js');
     assert(promoHtml.includes('id="promoLiveBookingsSection"') && promoHtml.includes('id="promoBookingsPanelContainer"'), 'promo/index.html must render Live Bookings panel');
     assert(promoHtml.includes("insertPromoPlaceholder('{booking_link}')"), 'promo/index.html must include +{booking_link} placeholder button');
     assert(promoHtml.includes('PMG Pharmacy Kota Sentosa') && !promoHtml.includes('PMG Pharmacy (Official)'), 'promo/index.html preview header must show PMG Pharmacy Kota Sentosa');
-    assert(promoHtml.includes('>v110<'), 'promo/index.html must show v110 badge');
+    const promoBadgeVer = Number(((promoHtml.match(/id="promoAppVersionBadge"[^>]*>v(\d+)</) || [])[1]) || 0);
+    assert(promoBadgeVer >= 110, 'promo/index.html must show >= v110 badge');
 
-    assert(swSrc.includes("pmg-hub-cache-v110"), 'sw.js CACHE_NAME must be pmg-hub-cache-v110');
+    const swCacheVer = Number(((swSrc.match(/pmg-hub-cache-v(\d+)/) || [])[1]) || 0);
+    assert(swCacheVer >= 110, 'sw.js CACHE_NAME must be >= pmg-hub-cache-v110');
     assert(swSrc.includes("'./js/promo-bookings.js'") && swSrc.includes("'./book/index.html'"), 'sw.js must precache ./js/promo-bookings.js and ./book/index.html');
 
     assert(gasSrc.includes("const TAB_PROMO_BOOKINGS = 'Promo_Bookings'"), 'GAS must define TAB_PROMO_BOOKINGS');
@@ -7355,6 +7358,151 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(gasUpdOut.success, true, 'GAS handleUpdatePromoBookingStatus_ must succeed');
     const gasGetAfter = JSON.parse(gasCtx.handleGetPromoBookings_(mockSs, { branch: 'KS01' })._txt);
     assert.strictEqual(gasGetAfter.bookings[0].status, 'Collected', 'GAS booking status must update to Collected');
+  });
+
+  await testAsync('v111 Promo Broadcast Live Cross-Device Progress Sync (PMG_PROMO_PROGRESS_VAULT_KS01), CRDT Multi-Device Merge, Anti-Resurrection Tombstones & Mobile Keepalive (js/promo-broadcast.js & promo/promo.js)', async () => {
+    for (const rel of ['js/promo-broadcast.js', 'promo/promo.js']) {
+      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      const requests = [];
+      let progressVaultState = null; // null simulates "Branch not found"
+      let docIdHits = 0;
+      let appIdFallbackHits = 0;
+
+      const sb = createBrowserSandbox(async (url, opts) => {
+        const u = String(url);
+        const method = (opts && opts.method) || 'GET';
+        requests.push({ url: u, method, keepalive: Boolean(opts && opts.keepalive), body: opts && opts.body ? JSON.parse(opts.body) : null });
+
+        if (method === 'POST') {
+          const parsed = JSON.parse(opts.body);
+          if (parsed.branch === 'PMG_PROMO_PROGRESS_VAULT_KS01') {
+            progressVaultState = parsed.schedule;
+          }
+          return { ok: true, json: async () => ({ success: true }) };
+        }
+
+        // GET requests
+        if (u.includes('branch=PMG_PROMO_PROGRESS_VAULT_KS01')) {
+          if (!progressVaultState) {
+            return { ok: true, json: async () => ({ success: false, error: 'Branch not found: PMG_PROMO_PROGRESS_VAULT_KS01' }) };
+          }
+          return { ok: true, json: async () => ({ success: true, branch: 'PMG_PROMO_PROGRESS_VAULT_KS01', schedule: progressVaultState }) };
+        }
+        if (u.includes('branch=PMG_PROMO_BROADCAST_VAULT_KS01')) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              branch: 'PMG_PROMO_BROADCAST_VAULT_KS01',
+              schedule: { version: '2.1', docId: 'PMG_PROMO_KS01_promo_vault_1797839969435', lastUpdated: '2026-12-21T07:59:25.890Z' }
+            })
+          };
+        }
+        if (u.includes('action=getApplicantDoc') && u.includes('docId=')) {
+          docIdHits++;
+          return { ok: true, json: async () => ({ success: false, error: 'Requested data exceeds the maximum allowed size. Please get a smaller range of cells.' }) };
+        }
+        if (u.includes('action=getApplicantDoc') && u.includes('appId=PMG_PROMO_KS01')) {
+          appIdFallbackHits++;
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: JSON.stringify({
+                version: '2.2',
+                progressMap: {
+                  'oxxymax-seniorcare-28dec2026': {
+                    OX_CUST_9: { sent: true, sentAt: '2026-12-21T01:00:00.000Z', sentBy: 'Legacy' }
+                  }
+                }
+              })
+            })
+          };
+        }
+        return { ok: true, json: async () => ({ success: true, schedule: {} }) };
+      });
+      sb.win.getSession = () => ({ name: 'William Chai', username: 'william' });
+      vm.runInContext(src, sb.ctx);
+      sb.ctx.loadPromoCampaigns();
+      sb.ctx.loadPromoComposerState();
+
+      // 1. Lightweight payload guard (<40KB, zero presetCustomerOverrides / customCampaigns)
+      const light = sb.win.buildPromoProgressCloudPayload();
+      const lightStr = JSON.stringify(light);
+      assert(lightStr.length < 40000, `${rel} progress payload must stay < 40KB`);
+      assert(!('presetCustomerOverrides' in light), `${rel} progress payload must exclude presetCustomerOverrides`);
+      assert(!('customCampaigns' in light), `${rel} progress payload must exclude customCampaigns`);
+
+      // 2. setCustomerSentStatus records sentBy & fires immediate keepalive POST to PMG_PROMO_PROGRESS_VAULT_KS01
+      sb.win.setCustomerSentStatus('oxxymax-seniorcare-28dec2026', 'OX_CUST_1', true);
+      await new Promise(r => setTimeout(r, 20));
+      const postReq = requests.find(r => r.method === 'POST' && r.body && r.body.branch === 'PMG_PROMO_PROGRESS_VAULT_KS01');
+      assert(postReq, `${rel} must immediately POST to PMG_PROMO_PROGRESS_VAULT_KS01`);
+      assert.strictEqual(postReq.keepalive, true, `${rel} instant send push must set keepalive: true`);
+      assert.strictEqual(postReq.body.schedule.progressMap['oxxymax-seniorcare-28dec2026'].OX_CUST_1.sentBy, 'William Chai', `${rel} must record sentBy`);
+      assert(!requests.some(r => r.method === 'POST' && r.body && r.body.action === 'uploadApplicantDoc'), `${rel} instant send push must NEVER invoke uploadApplicantDoc`);
+
+      // 3. Multi-device CRDT merge: PC1 has OX_CUST_1 & OX_CUST_2, Phone has OX_CUST_3 -> all 3 preserved
+      sb.win.setCustomerSentStatus('oxxymax-seniorcare-28dec2026', 'OX_CUST_2', true);
+      await new Promise(r => setTimeout(r, 20));
+      progressVaultState = {
+        version: '3.0',
+        lastUpdated: new Date().toISOString(),
+        progressMap: {
+          'oxxymax-seniorcare-28dec2026': {
+            OX_CUST_3: { sent: true, sentAt: '2026-12-21T09:00:00.000Z', updatedAt: '2026-12-21T09:00:00.000Z', sentBy: 'Fiona' }
+          }
+        },
+        tombstones: { progress: {}, campaignReset: {} }
+      };
+      const pullRes = await sb.win.pullPromoProgressFromGoogleCloud(true);
+      assert.strictEqual(pullRes.ok, true);
+      assert.strictEqual(sb.win.getCustomerSentStatus('oxxymax-seniorcare-28dec2026', 'OX_CUST_1').sent, true, `${rel} must keep PC1 OX_CUST_1`);
+      assert.strictEqual(sb.win.getCustomerSentStatus('oxxymax-seniorcare-28dec2026', 'OX_CUST_2').sent, true, `${rel} must keep PC1 OX_CUST_2`);
+      assert.strictEqual(sb.win.getCustomerSentStatus('oxxymax-seniorcare-28dec2026', 'OX_CUST_3').sent, true, `${rel} must merge Phone OX_CUST_3`);
+      assert.strictEqual(sb.win.getCustomerSentStatus('oxxymax-seniorcare-28dec2026', 'OX_CUST_3').sentBy, 'Fiona');
+
+      // 4. Unmark tombstone prevents stale cloud record from resurrecting
+      sb.win.setCustomerSentStatus('oxxymax-seniorcare-28dec2026', 'OX_CUST_3', false);
+      await new Promise(r => setTimeout(r, 20));
+      progressVaultState = {
+        version: '3.0',
+        progressMap: {
+          'oxxymax-seniorcare-28dec2026': {
+            OX_CUST_3: { sent: true, sentAt: '2026-12-20T01:00:00.000Z', updatedAt: '2026-12-20T01:00:00.000Z', sentBy: 'OldPhone' }
+          }
+        },
+        tombstones: { progress: {}, campaignReset: {} }
+      };
+      await sb.win.pullPromoProgressFromGoogleCloud(true);
+      assert.strictEqual(sb.win.getCustomerSentStatus('oxxymax-seniorcare-28dec2026', 'OX_CUST_3'), null, `${rel} unmark tombstone must block stale resurrection`);
+
+      // 5. Campaign reset tombstone blocks stale cloud sent records
+      sb.win.recordPromoTombstone('campaignReset', 'oxxymax-seniorcare-28dec2026');
+      progressVaultState = {
+        version: '3.0',
+        progressMap: {
+          'oxxymax-seniorcare-28dec2026': {
+            OX_CUST_1: { sent: true, sentAt: '2026-12-20T01:00:00.000Z', updatedAt: '2026-12-20T01:00:00.000Z' }
+          }
+        }
+      };
+      await sb.win.pullPromoProgressFromGoogleCloud(true);
+      assert.strictEqual(sb.win.getCustomerSentStatus('oxxymax-seniorcare-28dec2026', 'OX_CUST_1'), null, `${rel} campaignReset tombstone must block stale campaign resurrection`);
+
+      // 6. Auto-bootstrap when progress vault doesn't exist yet + docId max-size fallback to appId+field
+      progressVaultState = null;
+      requests.length = 0;
+      sb.win.clearPromoTombstone('campaignReset', 'oxxymax-seniorcare-28dec2026');
+      sb.win.setCustomerSentStatus('oxxymax-seniorcare-28dec2026', 'OX_CUST_5', true);
+      await new Promise(r => setTimeout(r, 20));
+      progressVaultState = null; // simulate PC1 opening fresh before progress vault exists
+      requests.length = 0;
+      await sb.win.pullPromoBroadcastFromGoogleCloud(true);
+      assert(docIdHits >= 1 && appIdFallbackHits >= 1, `${rel} must fall back to appId+field when getApplicantDoc&docId fails`);
+      assert.strictEqual(sb.win.getCustomerSentStatus('oxxymax-seniorcare-28dec2026', 'OX_CUST_9').sent, true, `${rel} must recover legacy sent row via appId fallback`);
+      assert(requests.some(r => r.method === 'POST' && r.body && r.body.branch === 'PMG_PROMO_PROGRESS_VAULT_KS01'), `${rel} must auto-bootstrap PC1 local progress into PMG_PROMO_PROGRESS_VAULT_KS01`);
+    }
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

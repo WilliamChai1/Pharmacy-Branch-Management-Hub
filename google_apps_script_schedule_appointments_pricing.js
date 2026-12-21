@@ -381,9 +381,13 @@ function doGet(e) {
       for (let h = 0; h < hitRows.length; h++) {
         const isRunEnd = (h === hitRows.length - 1) || hitRows[h + 1] !== hitRows[h] + 1;
         if (isRunEnd) {
-          const first = hitRows[runStart];
-          const cnt = hitRows[h] - first + 1;
-          docSheet.getRange(first, 1, cnt, 10).getValues().forEach(function (row) { matched.push(row); });
+          const runFirst = hitRows[runStart];
+          const runLast = hitRows[h];
+          // Cap each getRange read to at most 5 rows (~175KB) so Apps Script never throws max read size
+          for (let cursor = runFirst; cursor <= runLast; cursor += 5) {
+            const cnt = Math.min(5, runLast - cursor + 1);
+            docSheet.getRange(cursor, 1, cnt, 10).getValues().forEach(function (row) { matched.push(row); });
+          }
           runStart = h + 1;
         }
       }

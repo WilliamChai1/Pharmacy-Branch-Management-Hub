@@ -724,9 +724,25 @@ const PROMO_PAGE_SIZE = 50;
 
 const PMG_PROMO_CLOUD_URL = (typeof window !== 'undefined' && window.PMG_SCHEDULE_API_URL) || 'https://script.google.com/macros/s/AKfycbyYfM2i7OXo6WojdLv7KwohWD4qnPfwsq-dCH6ECoEhtPnfKJnM8jKCzOC_dB9hSljVdQ/exec';
 const PROMO_CLOUD_VAULT_KEY = 'PMG_PROMO_BROADCAST_VAULT_KS01';
+const PROMO_PROGRESS_CLOUD_VAULT_KEY = 'PMG_PROMO_PROGRESS_VAULT_KS01';
 const PROMO_OPTOUT_CLOUD_VAULT_KEY = 'PMG_PROMO_OPTOUT_VAULT_KS01';
 let promoGoogleCloudSynced = false;
 let promoCloudPushTimer = null;
+let promoProgressCloudPushTimer = null;
+let promoLivePollTimerId = null;
+let promoLastLivePollMs = 0;
+let promoLiveListenersBound = false;
+let promoCampaignResetMap = {}; // { [campaignId]: isoTimestamp }
+
+function getPromoCurrentStaffLabel() {
+  try {
+    if (typeof window !== 'undefined' && typeof window.getSession === 'function') {
+      const s = window.getSession();
+      if (s && (s.name || s.username)) return String(s.name || s.username).trim();
+    }
+  } catch (_) {}
+  return String((promoComposerState && promoComposerState.pharmacistName) || 'Staff').trim() || 'Staff';
+}
 
 function resolvePromoAssetUrl(assetPath) {
   if (!assetPath) return '';
@@ -781,8 +797,9 @@ function initPromoBroadcastModule() {
   if (typeof window !== 'undefined' && window.pmgPromoBookings && typeof window.pmgPromoBookings.initHubBookings === 'function') {
     window.pmgPromoBookings.initHubBookings();
   }
-  // Auto check OneDrive & Google Cloud sync (including customer self-opt-outs!) in background
+  // Auto check OneDrive & Google Cloud sync (including live progress & customer self-opt-outs!) in background
   checkOneDriveSyncStatusQuiet();
+  bindPromoLiveProgressListeners();
   pullPromoOptOutsFromGoogleCloud(true).catch(() => {});
   pullPromoBroadcastFromGoogleCloud(true).catch(() => {});
   setTimeout(() => {
@@ -1210,10 +1227,15 @@ function loadPromoProgress() {
   }
 }
 
-function savePromoProgress() {
+function savePromoProgress(opts = {}) {
   try {
     localStorage.setItem(STORAGE_PROMO_PROGRESS, JSON.stringify(promoProgressMap));
-    schedulePromoGoogleCloudPush();
+    if (opts && opts.immediate) {
+      pushPromoProgressToGoogleCloud(true, { keepalive: true, skipPrePull: true }).catch(() => {});
+      schedulePromoProgressCloudPush(2500);
+    } else {
+      schedulePromoProgressCloudPush(800);
+    }
   } catch (e) {
     console.error('[PMG Promo] Error saving progress:', e);
   }
@@ -1226,25 +1248,34 @@ function getCustomerSentStatus(campaignId, customerId) {
 
 function setCustomerSentStatus(campaignId, customerId, isSent, notes) {
   if (!promoProgressMap[campaignId]) promoProgressMap[campaignId] = {};
+  const nowIso = new Date().toISOString();
+  const tKey = `${campaignId}::${customerId}`;
   if (isSent) {
     const existing = promoProgressMap[campaignId][customerId] || {};
     promoProgressMap[campaignId][customerId] = {
       ...existing,
       sent: true,
-      sentAt: new Date().toISOString()
+      sentAt: nowIso,
+      updatedAt: nowIso,
+      sentBy: getPromoCurrentStaffLabel()
     };
     if (notes) promoProgressMap[campaignId][customerId].notes = notes;
+    if (typeof clearPromoTombstone === 'function') clearPromoTombstone('progress', tKey);
   } else {
+    if (typeof recordPromoTombstone === 'function') recordPromoTombstone('progress', tKey);
     if (promoProgressMap[campaignId][customerId]) {
       delete promoProgressMap[campaignId][customerId].sent;
       delete promoProgressMap[campaignId][customerId].sentAt;
+      delete promoProgressMap[campaignId][customerId].sentBy;
       delete promoProgressMap[campaignId][customerId].notes;
-      if (!promoProgressMap[campaignId][customerId].langOverride) {
+      if (promoProgressMap[campaignId][customerId].langOverride) {
+        promoProgressMap[campaignId][customerId].updatedAt = nowIso;
+      } else {
         delete promoProgressMap[campaignId][customerId];
       }
     }
   }
-  savePromoProgress();
+  savePromoProgress({ immediate: true });
   renderPromoKpis();
 }
 
@@ -1254,6 +1285,7 @@ function setCustomerLanguageOverride(campaignId, customerId, lang) {
     promoProgressMap[campaignId][customerId] = {};
   }
   promoProgressMap[campaignId][customerId].langOverride = lang;
+  promoProgressMap[campaignId][customerId].updatedAt = new Date().toISOString();
   savePromoProgress();
   renderPromoKpis();
   renderPromoCustomerTable();
@@ -3282,9 +3314,10 @@ function renderPromoCustomerTable() {
         </span>`;
     } else if (isSent) {
       const timeStr = st.sentAt ? new Date(st.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Done';
+      const byTag = st.sentBy ? ` · ${escHtml(String(st.sentBy).split(' ')[0])}` : '';
       statusBadge = `
-        <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-          <i class="fa-solid fa-circle-check text-emerald-600"></i> Sent (${timeStr})
+        <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300" title="${escHtml(st.sentBy ? `Sent by ${st.sentBy}` : 'Sent')}">
+          <i class="fa-solid fa-circle-check text-emerald-600"></i> Sent (${timeStr}${byTag})
         </span>`;
     } else {
       statusBadge = `
@@ -3384,10 +3417,12 @@ function updateSingleCustomerRowInTable(customerId) {
     const statusCell = tr.querySelector('.promo-status-cell');
     const actionCell = tr.querySelector('.promo-action-cell');
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const staffLabel = getPromoCurrentStaffLabel();
+    const byTag = staffLabel ? ` · ${escHtml(String(staffLabel).split(' ')[0])}` : '';
     if (statusCell) {
       statusCell.innerHTML = `
-        <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-          <i class="fa-solid fa-circle-check text-emerald-600"></i> Sent (${timeStr})
+        <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300" title="${escHtml(`Sent by ${staffLabel}`)}">
+          <i class="fa-solid fa-circle-check text-emerald-600"></i> Sent (${timeStr}${byTag})
         </span>`;
     }
     if (actionCell) {
@@ -3580,8 +3615,10 @@ function resetCampaignSentStatus() {
   if (!confirm(`Are you sure you want to reset all ${count} sent records for "${promoActiveCampaign.name}" back to Pending?`)) {
     return;
   }
+  if (typeof recordPromoTombstone === 'function') recordPromoTombstone('campaignReset', promoActiveCampaign.id);
+  promoCampaignResetMap[promoActiveCampaign.id] = new Date().toISOString();
   delete promoProgressMap[promoActiveCampaign.id];
-  savePromoProgress();
+  savePromoProgress({ immediate: true });
   renderPromoKpis();
   renderPromoCustomerTable();
   showPromoToast('Campaign progress reset to 0% Pending.');
@@ -4175,21 +4212,192 @@ function exportPromoCustomerListCsv() {
 window.exportPromoCustomerListCsv = exportPromoCustomerListCsv;
 
 // ─── CROSS-COMPUTER SYNC (GOOGLE CLOUD + ONEDRIVE + JSON BACKUP/RESTORE) ─────
+function _readPromoTombstonesRaw() {
+  try {
+    const raw = localStorage.getItem(PMG_PROMO_TOMBSTONES_KEY_V105);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch (_) {}
+  return {};
+}
+
+function _writePromoTombstonesRaw(map) {
+  try {
+    localStorage.setItem(PMG_PROMO_TOMBSTONES_KEY_V105, JSON.stringify(map || {}));
+  } catch (_) {}
+}
+
+function _countSentRecords(progMap) {
+  let n = 0;
+  if (!progMap || typeof progMap !== 'object') return 0;
+  Object.keys(progMap).forEach(campId => {
+    const camp = progMap[campId];
+    if (!camp || typeof camp !== 'object') return;
+    Object.keys(camp).forEach(custId => {
+      if (camp[custId] && camp[custId].sent) n++;
+    });
+  });
+  return n;
+}
+
+function _hasUnsyncedLocalSent(localProg, remoteProg) {
+  if (!localProg || typeof localProg !== 'object') return false;
+  const rMap = (remoteProg && typeof remoteProg === 'object') ? remoteProg : {};
+  for (const campId of Object.keys(localProg)) {
+    const lCamp = localProg[campId];
+    if (!lCamp || typeof lCamp !== 'object') continue;
+    const rCamp = (rMap[campId] && typeof rMap[campId] === 'object') ? rMap[campId] : {};
+    for (const custId of Object.keys(lCamp)) {
+      const lItem = lCamp[custId];
+      if (!lItem || !lItem.sent) continue;
+      const rItem = rCamp[custId];
+      if (!rItem || !rItem.sent) return true;
+      const lTs = new Date(lItem.updatedAt || lItem.sentAt || 0).getTime() || 0;
+      const rTs = new Date(rItem.updatedAt || rItem.sentAt || 0).getTime() || 0;
+      if (lTs > rTs) return true;
+    }
+  }
+  return false;
+}
+
 function mergePromoCloudData(cloudData) {
   if (!cloudData || typeof cloudData !== 'object') return false;
   let changed = false;
 
+  // 1. Merge anti-resurrection tombstones (max timestamp wins per key)
+  const localTombs = _readPromoTombstonesRaw();
+  let tombsChanged = false;
+  if (cloudData.tombstones && typeof cloudData.tombstones === 'object') {
+    ['progress', 'campaignReset'].forEach(bucket => {
+      const incBucket = cloudData.tombstones[bucket];
+      if (!incBucket || typeof incBucket !== 'object') return;
+      if (!localTombs[bucket] || typeof localTombs[bucket] !== 'object') localTombs[bucket] = {};
+      Object.keys(incBucket).forEach(k => {
+        const incIso = String(incBucket[k] || '');
+        const incMs = incIso ? (new Date(incIso).getTime() || 0) : 0;
+        const locMs = localTombs[bucket][k] ? (new Date(localTombs[bucket][k]).getTime() || 0) : 0;
+        if (incMs > locMs) {
+          localTombs[bucket][k] = incIso;
+          tombsChanged = true;
+        }
+      });
+    });
+    if (tombsChanged) {
+      _writePromoTombstonesRaw(localTombs);
+      changed = true;
+    }
+  }
+  const resetTombs = (localTombs.campaignReset && typeof localTombs.campaignReset === 'object') ? localTombs.campaignReset : {};
+  const progTombs = (localTombs.progress && typeof localTombs.progress === 'object') ? localTombs.progress : {};
+
+  // Sync in-memory promoCampaignResetMap
+  Object.keys(resetTombs).forEach(cid => {
+    const rMs = new Date(resetTombs[cid]).getTime() || 0;
+    const mMs = promoCampaignResetMap[cid] ? (new Date(promoCampaignResetMap[cid]).getTime() || 0) : 0;
+    if (rMs > mMs) promoCampaignResetMap[cid] = resetTombs[cid];
+  });
+
+  // 2. Apply campaignReset & progress unmark tombstones to local state first
+  Object.keys(promoProgressMap || {}).forEach(campId => {
+    const resetMs = resetTombs[campId] ? (new Date(resetTombs[campId]).getTime() || 0) : 0;
+    const campObj = promoProgressMap[campId];
+    if (!campObj || typeof campObj !== 'object') return;
+    Object.keys(campObj).forEach(custId => {
+      const item = campObj[custId];
+      if (!item || !item.sent) return;
+      const sentMs = new Date(item.updatedAt || item.sentAt || 0).getTime() || 0;
+      const unmarkMs = progTombs[`${campId}::${custId}`] ? (new Date(progTombs[`${campId}::${custId}`]).getTime() || 0) : 0;
+      if ((resetMs > 0 && resetMs >= sentMs) || (unmarkMs > 0 && unmarkMs >= sentMs)) {
+        delete item.sent;
+        delete item.sentAt;
+        delete item.sentBy;
+        delete item.notes;
+        if (!item.langOverride) delete campObj[custId];
+        changed = true;
+      }
+    });
+  });
+
+  // 3. CRDT merge cloudData.progressMap (zero clobbering across devices, respects tombstones)
   if (cloudData.progressMap && typeof cloudData.progressMap === 'object') {
     for (const campId in cloudData.progressMap) {
+      const cloudCamp = cloudData.progressMap[campId];
+      if (!cloudCamp || typeof cloudCamp !== 'object') continue;
+      const resetMs = resetTombs[campId] ? (new Date(resetTombs[campId]).getTime() || 0) : 0;
       if (!promoProgressMap[campId]) promoProgressMap[campId] = {};
-      for (const custId in cloudData.progressMap[campId]) {
-        const cloudItem = cloudData.progressMap[campId][custId];
+      for (const custId in cloudCamp) {
+        const cloudItem = cloudCamp[custId];
+        if (!cloudItem || typeof cloudItem !== 'object') continue;
         const localItem = promoProgressMap[campId][custId];
-        if (!localItem || (cloudItem.sentAt && (!localItem.sentAt || cloudItem.sentAt > localItem.sentAt))) {
-          promoProgressMap[campId][custId] = cloudItem;
+        const cloudMs = new Date(cloudItem.updatedAt || cloudItem.sentAt || 0).getTime() || 0;
+        const localMs = localItem ? (new Date(localItem.updatedAt || localItem.sentAt || 0).getTime() || 0) : 0;
+        const unmarkMs = progTombs[`${campId}::${custId}`] ? (new Date(progTombs[`${campId}::${custId}`]).getTime() || 0) : 0;
+
+        // Ignore stale cloud 'sent' older than a reset or unmark tombstone
+        if (cloudItem.sent && ((resetMs > 0 && resetMs >= cloudMs) || (unmarkMs > 0 && unmarkMs >= cloudMs))) {
+          if (cloudItem.langOverride && (!localItem || !localItem.langOverride)) {
+            promoProgressMap[campId][custId] = { ...(localItem || {}), langOverride: cloudItem.langOverride, updatedAt: cloudItem.updatedAt || new Date().toISOString() };
+            changed = true;
+          }
+          continue;
+        }
+
+        if (!localItem) {
+          promoProgressMap[campId][custId] = { ...cloudItem };
+          changed = true;
+        } else if (cloudMs > localMs) {
+          const mergedEntry = { ...localItem, ...cloudItem };
+          if (!mergedEntry.langOverride && localItem.langOverride) mergedEntry.langOverride = localItem.langOverride;
+          promoProgressMap[campId][custId] = mergedEntry;
+          changed = true;
+        } else if (cloudItem.sent && !localItem.sent && unmarkMs === 0 && resetMs === 0) {
+          promoProgressMap[campId][custId] = { ...localItem, ...cloudItem };
+          changed = true;
+        } else if (cloudItem.langOverride && !localItem.langOverride) {
+          localItem.langOverride = cloudItem.langOverride;
           changed = true;
         }
       }
+    }
+  }
+
+  // 4. Merge recentSendLog (shared daily anti-ban quota across PC & Phone)
+  if (Array.isArray(cloudData.recentSendLog) && cloudData.recentSendLog.length > 0) {
+    const existingKeys = new Set(
+      (promoSendLog || []).map(x => `${x.ts || ''}_${x.phone || ''}_${x.campaignId || ''}`)
+    );
+    let logAdded = false;
+    cloudData.recentSendLog.forEach(entry => {
+      if (!entry || typeof entry !== 'object') return;
+      const k = `${entry.ts || ''}_${entry.phone || ''}_${entry.campaignId || ''}`;
+      if (!existingKeys.has(k)) {
+        promoSendLog.push(entry);
+        existingKeys.add(k);
+        logAdded = true;
+      }
+    });
+    if (logAdded) {
+      promoSendLog.sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
+      if (promoSendLog.length > 500) promoSendLog = promoSendLog.slice(-500);
+      try { localStorage.setItem(STORAGE_PROMO_SEND_LOG, JSON.stringify(promoSendLog)); } catch (_) {}
+      changed = true;
+    }
+  }
+
+  // 5. Merge bookingConfigMap when local does not already have an entry
+  if (cloudData.bookingConfigMap && typeof cloudData.bookingConfigMap === 'object') {
+    let bookCfgChanged = false;
+    Object.keys(cloudData.bookingConfigMap).forEach(cid => {
+      if (cloudData.bookingConfigMap[cid] && !promoBookingConfigMap[cid]) {
+        promoBookingConfigMap[cid] = cloudData.bookingConfigMap[cid];
+        bookCfgChanged = true;
+      }
+    });
+    if (bookCfgChanged) {
+      savePromoBookingConfig();
+      changed = true;
     }
   }
 
@@ -4271,14 +4479,63 @@ function mergePromoCloudData(cloudData) {
   return changed;
 }
 
-function buildPromoCloudPayload() {
+function buildPromoProgressCloudPayload() {
   const nowIso = new Date().toISOString();
+  const cutoffMs = Date.now() - (7 * 24 * 60 * 60 * 1000);
+  const rawTombs = _readPromoTombstonesRaw();
+  const recentSendLog = (Array.isArray(promoSendLog) ? promoSendLog : [])
+    .filter(x => x && (Number(x.ts) || 0) >= cutoffMs)
+    .slice(-300)
+    .map(x => ({
+      date: x.date || '',
+      ts: x.ts || 0,
+      phone: x.phone || '',
+      campaignId: x.campaignId || '',
+      customerId: x.customerId || ''
+    }));
   return {
-    version: '2.2',
+    version: '3.0',
     lastUpdated: nowIso,
-    updatedBy: promoComposerState.pharmacistName || 'Pharmacist',
+    updatedBy: getPromoCurrentStaffLabel(),
     branch: promoComposerState.branchName || 'Kota Sentosa',
     progressMap: promoProgressMap,
+    tombstones: {
+      progress: (rawTombs.progress && typeof rawTombs.progress === 'object') ? rawTombs.progress : {},
+      campaignReset: (rawTombs.campaignReset && typeof rawTombs.campaignReset === 'object') ? rawTombs.campaignReset : {}
+    },
+    bookingConfigMap: promoBookingConfigMap,
+    recentSendLog: recentSendLog,
+    composerState: {
+      campaignId: (promoActiveCampaign && promoActiveCampaign.id) || promoComposerState.campaignId || '',
+      offerDetails: promoComposerState.offerDetails,
+      offerDetailsEn: promoComposerState.offerDetailsEn,
+      offerDetailsBm: promoComposerState.offerDetailsBm,
+      offerDetailsZh: promoComposerState.offerDetailsZh,
+      promoPeriod: promoComposerState.promoPeriod,
+      shopPhone: promoComposerState.shopPhone,
+      pharmacistPhone: promoComposerState.pharmacistPhone,
+      pharmacistName: promoComposerState.pharmacistName,
+      branchName: promoComposerState.branchName,
+      templates: promoComposerState.templates,
+      reuseWaTab: promoComposerState.reuseWaTab,
+      _updatedAt: promoComposerState._updatedAt || nowIso
+    }
+  };
+}
+
+function buildPromoCloudPayload() {
+  const nowIso = new Date().toISOString();
+  const rawTombs = _readPromoTombstonesRaw();
+  return {
+    version: '2.3',
+    lastUpdated: nowIso,
+    updatedBy: getPromoCurrentStaffLabel(),
+    branch: promoComposerState.branchName || 'Kota Sentosa',
+    progressMap: promoProgressMap,
+    tombstones: {
+      progress: (rawTombs.progress && typeof rawTombs.progress === 'object') ? rawTombs.progress : {},
+      campaignReset: (rawTombs.campaignReset && typeof rawTombs.campaignReset === 'object') ? rawTombs.campaignReset : {}
+    },
     presetCustomerOverrides: promoPresetCustomerOverrides,
     composerState: {
       campaignId: (promoActiveCampaign && promoActiveCampaign.id) || promoComposerState.campaignId || '',
@@ -4299,6 +4556,14 @@ function buildPromoCloudPayload() {
   };
 }
 
+function schedulePromoProgressCloudPush(delayMs = 800) {
+  if (typeof window === 'undefined' || !PMG_PROMO_CLOUD_URL) return;
+  if (promoProgressCloudPushTimer) clearTimeout(promoProgressCloudPushTimer);
+  promoProgressCloudPushTimer = setTimeout(() => {
+    pushPromoProgressToGoogleCloud(true).catch(() => {});
+  }, delayMs);
+}
+
 function schedulePromoGoogleCloudPush() {
   if (typeof window === 'undefined' || !PMG_PROMO_CLOUD_URL) return;
   if (promoCloudPushTimer) clearTimeout(promoCloudPushTimer);
@@ -4307,37 +4572,164 @@ function schedulePromoGoogleCloudPush() {
   }, 1500);
 }
 
+async function pullPromoProgressFromGoogleCloud(silent = true) {
+  if (!PMG_PROMO_CLOUD_URL || typeof fetch !== 'function') {
+    return { ok: false, found: false, changed: false, remoteSentCount: 0, remoteProgressMap: null };
+  }
+  try {
+    const res = await fetch(`${PMG_PROMO_CLOUD_URL}?branch=${encodeURIComponent(PROMO_PROGRESS_CLOUD_VAULT_KEY)}&_t=${Date.now()}`);
+    if (!res || !res.ok) return { ok: false, found: false, changed: false, remoteSentCount: 0, remoteProgressMap: null };
+    const data = await res.json().catch(() => null);
+    if (!data || !data.success || !data.schedule) {
+      return { ok: true, found: false, changed: false, remoteSentCount: 0, remoteProgressMap: null };
+    }
+    const cloudData = data.schedule;
+    const remoteProgressMap = (cloudData.progressMap && typeof cloudData.progressMap === 'object') ? cloudData.progressMap : {};
+    const remoteSentCount = _countSentRecords(remoteProgressMap);
+    const changed = mergePromoCloudData(cloudData);
+    if (changed) {
+      try {
+        localStorage.setItem(STORAGE_PROMO_PROGRESS, JSON.stringify(promoProgressMap));
+        localStorage.setItem(STORAGE_PROMO_COMPOSER, JSON.stringify(promoComposerState));
+      } catch (_) {}
+      renderPromoKpis();
+      renderPromoCustomerTable();
+      renderPromoBookingConfigCard();
+      renderPromoAntiBanShieldUI();
+    }
+    promoGoogleCloudSynced = true;
+    promoLastLivePollMs = Date.now();
+    if (!silent) updateSyncBadgeState('SUCCESS');
+    return { ok: true, found: true, changed, remoteSentCount, remoteProgressMap };
+  } catch (err) {
+    console.warn('[PMG Promo Progress Pull]', err && err.message ? err.message : err);
+    return { ok: false, found: false, changed: false, remoteSentCount: 0, remoteProgressMap: null };
+  }
+}
+
+async function pushPromoProgressToGoogleCloud(silent = true, options = {}) {
+  if (!PMG_PROMO_CLOUD_URL || typeof fetch !== 'function') return false;
+  try {
+    // True read-merge-write unless doing an instant fire-and-forget mobile keepalive push
+    if (!options || !options.skipPrePull) {
+      await pullPromoProgressFromGoogleCloud(true).catch(() => null);
+    }
+    const payload = buildPromoProgressCloudPayload();
+    const bodyObj = {
+      branch: PROMO_PROGRESS_CLOUD_VAULT_KEY,
+      schedule: payload,
+      updatedBy: payload.updatedBy
+    };
+    const bodyStr = JSON.stringify(bodyObj);
+    const fetchOpts = {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: bodyStr,
+      redirect: 'follow'
+    };
+    // Respect browser 64KB keepalive limit on mobile background switches
+    if (options && options.keepalive && bodyStr.length < 55000) {
+      fetchOpts.keepalive = true;
+    }
+    const res = await fetch(PMG_PROMO_CLOUD_URL, fetchOpts);
+    if (!res || !res.ok) throw new Error(`HTTP ${res ? res.status : '0'}`);
+    promoGoogleCloudSynced = true;
+    if (!silent) updateSyncBadgeState('SUCCESS');
+    return true;
+  } catch (err) {
+    console.warn('[PMG Promo Progress Push]', err && err.message ? err.message : err);
+    if (!silent) updateSyncBadgeState('ERROR');
+    return false;
+  }
+}
+
+function bindPromoLiveProgressListeners() {
+  if (promoLiveListenersBound || typeof window === 'undefined') return;
+  promoLiveListenersBound = true;
+  const throttledPull = () => {
+    if (Date.now() - promoLastLivePollMs < 5000) return;
+    pullPromoProgressFromGoogleCloud(true).catch(() => {});
+    pullPromoOptOutsFromGoogleCloud(true).catch(() => {});
+  };
+  try {
+    window.addEventListener('focus', throttledPull);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') throttledPull();
+      });
+    }
+    if (!promoLivePollTimerId && typeof setInterval === 'function') {
+      promoLivePollTimerId = setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        throttledPull();
+      }, 20000);
+    }
+  } catch (_) {}
+}
+
 async function pullPromoBroadcastFromGoogleCloud(silent = true) {
   if (!PMG_PROMO_CLOUD_URL) return false;
   if (!silent) updateSyncBadgeState('SYNCING');
   try {
-    const res = await fetch(`${PMG_PROMO_CLOUD_URL}?branch=${encodeURIComponent(PROMO_CLOUD_VAULT_KEY)}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    let cloudData = (data && data.success && data.schedule) ? data.schedule : null;
+    // 1. Pull lightweight dedicated progress vault FIRST (always <40KB, instant on phone & PC)
+    const progressRes = await pullPromoProgressFromGoogleCloud(true).catch(() => ({ ok: false, found: false, changed: false, remoteSentCount: 0, remoteProgressMap: null }));
+    let anyChanged = Boolean(progressRes && progressRes.changed);
 
-    if (cloudData && cloudData.docId && !cloudData.progressMap) {
-      const docRes = await fetch(`${PMG_PROMO_CLOUD_URL}?action=getApplicantDoc&docId=${encodeURIComponent(cloudData.docId)}`);
-      if (docRes.ok) {
-        const docJson = await docRes.json();
-        if (docJson && docJson.success && docJson.data) {
-          cloudData = JSON.parse(docJson.data);
+    // 2. Also pull legacy/full broadcast vault for custom campaigns & imported customer overrides
+    const res = await fetch(`${PMG_PROMO_CLOUD_URL}?branch=${encodeURIComponent(PROMO_CLOUD_VAULT_KEY)}&_t=${Date.now()}`);
+    if (res && res.ok) {
+      const data = await res.json().catch(() => null);
+      let cloudData = (data && data.success && data.schedule) ? data.schedule : null;
+
+      if (cloudData && cloudData.docId && !cloudData.progressMap) {
+        let loadedDoc = null;
+        try {
+          const docRes = await fetch(`${PMG_PROMO_CLOUD_URL}?action=getApplicantDoc&docId=${encodeURIComponent(cloudData.docId)}`);
+          if (docRes && docRes.ok) {
+            const docJson = await docRes.json().catch(() => null);
+            if (docJson && docJson.success && docJson.data) {
+              loadedDoc = JSON.parse(docJson.data);
+            }
+          }
+        } catch (_) {}
+
+        // Fallback to native Drive_Blobs pointer (appId+field) if exact docId lookup hits Sheet read limit
+        if (!loadedDoc) {
+          try {
+            const fbRes = await fetch(`${PMG_PROMO_CLOUD_URL}?action=getApplicantDoc&appId=PMG_PROMO_KS01&field=promo_vault`);
+            if (fbRes && fbRes.ok) {
+              const fbJson = await fbRes.json().catch(() => null);
+              if (fbJson && fbJson.success && fbJson.data) {
+                loadedDoc = JSON.parse(fbJson.data);
+              }
+            }
+          } catch (_) {}
         }
+        cloudData = loadedDoc;
+      }
+
+      if (cloudData) {
+        const legacyChanged = mergePromoCloudData(cloudData);
+        if (legacyChanged) anyChanged = true;
       }
     }
 
     promoGoogleCloudSynced = true;
-    if (cloudData) {
-      const changed = mergePromoCloudData(cloudData);
-      if (changed) {
-        try {
-          localStorage.setItem(STORAGE_PROMO_PROGRESS, JSON.stringify(promoProgressMap));
-          localStorage.setItem(STORAGE_PROMO_COMPOSER, JSON.stringify(promoComposerState));
-          localStorage.setItem(STORAGE_PROMO_CAMPAIGNS, JSON.stringify(promoCampaigns.filter(c => !c.isPreset)));
-        } catch (_) {}
-        renderPromoBroadcastUI();
-      }
+    if (anyChanged) {
+      try {
+        localStorage.setItem(STORAGE_PROMO_PROGRESS, JSON.stringify(promoProgressMap));
+        localStorage.setItem(STORAGE_PROMO_COMPOSER, JSON.stringify(promoComposerState));
+        localStorage.setItem(STORAGE_PROMO_CAMPAIGNS, JSON.stringify(promoCampaigns.filter(c => !c.isPreset)));
+      } catch (_) {}
+      renderPromoBroadcastUI();
     }
+
+    // 3. Auto-bootstrap: if PC 1 already has sent records missing from the fast progress vault, publish immediately!
+    const localSentCount = _countSentRecords(promoProgressMap);
+    if (localSentCount > 0 && (!progressRes.found || _hasUnsyncedLocalSent(promoProgressMap, progressRes.remoteProgressMap))) {
+      await pushPromoProgressToGoogleCloud(true, { skipPrePull: true }).catch(() => false);
+    }
+
     updateSyncBadgeState(silent ? 'IDLE' : 'SUCCESS');
     return true;
   } catch (err) {
@@ -4394,6 +4786,10 @@ async function pushPromoBroadcastToGoogleCloud(silent = true) {
       redirect: 'follow'
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    // Always also push to the lightweight live progress vault so phones & PC 2 sync instantaneously
+    await pushPromoProgressToGoogleCloud(true, { skipPrePull: true }).catch(() => false);
+
     promoGoogleCloudSynced = true;
     updateSyncBadgeState(silent ? 'IDLE' : 'SUCCESS');
     return true;
@@ -4407,7 +4803,9 @@ async function pushPromoBroadcastToGoogleCloud(silent = true) {
 async function syncPromoBroadcastWithGoogleCloud(silent = false) {
   updateSyncBadgeState('SYNCING');
   await pullPromoOptOutsFromGoogleCloud(true).catch(() => false);
+  await pullPromoProgressFromGoogleCloud(true).catch(() => false);
   const pulled = await pullPromoBroadcastFromGoogleCloud(true);
+  await pushPromoProgressToGoogleCloud(true, { skipPrePull: true }).catch(() => false);
   const pushed = await pushPromoBroadcastToGoogleCloud(true);
   await pushPromoOptOutsToGoogleCloud(true).catch(() => false);
   await publishPromoBookingCatalogToCloud(true).catch(() => false);
@@ -4417,7 +4815,7 @@ async function syncPromoBroadcastWithGoogleCloud(silent = false) {
   if (pulled || pushed) {
     updateSyncBadgeState('SUCCESS');
     if (!silent) {
-      showPromoToast('✅ Cloud Sync Complete: Campaign progress, Live Bookings & Opt-Out registry synced with Google Cloud!');
+      showPromoToast('✅ Cloud Sync Complete: Live sent progress, Bookings & Opt-Out registry synced across all PCs & Phones!');
     }
     setTimeout(() => updateSyncBadgeState('IDLE'), 3000);
     return true;
@@ -4429,6 +4827,10 @@ window.pushPromoBroadcastToGoogleCloud = pushPromoBroadcastToGoogleCloud;
 window.pullPromoBroadcastFromGoogleCloud = pullPromoBroadcastFromGoogleCloud;
 window.syncPromoBroadcastWithGoogleCloud = syncPromoBroadcastWithGoogleCloud;
 window.syncPromoBroadcastWithCloud = syncPromoBroadcastWithGoogleCloud;
+window.pushPromoProgressToGoogleCloud = pushPromoProgressToGoogleCloud;
+window.pullPromoProgressFromGoogleCloud = pullPromoProgressFromGoogleCloud;
+window.buildPromoProgressCloudPayload = buildPromoProgressCloudPayload;
+window.mergePromoCloudData = mergePromoCloudData;
 
 function updateSyncBadgeState(status = 'IDLE') {
   if (typeof document === 'undefined') return;
@@ -5865,7 +6267,18 @@ function getPromoTombstoneTs(bucket, key) {
     return v ? (new Date(v).getTime() || 0) : 0;
   } catch (_) { return 0; }
 }
+function clearPromoTombstone(bucket, key) {
+  try {
+    const map = JSON.parse(localStorage.getItem(PMG_PROMO_TOMBSTONES_KEY_V105) || '{}') || {};
+    if (map[bucket] && Object.prototype.hasOwnProperty.call(map[bucket], String(key))) {
+      delete map[bucket][String(key)];
+      localStorage.setItem(PMG_PROMO_TOMBSTONES_KEY_V105, JSON.stringify(map));
+    }
+  } catch (_) {}
+}
 if (typeof window !== 'undefined') {
+  window.PROMO_PROGRESS_CLOUD_VAULT_KEY = PROMO_PROGRESS_CLOUD_VAULT_KEY;
   window.recordPromoTombstone = recordPromoTombstone;
   window.getPromoTombstoneTs = getPromoTombstoneTs;
+  window.clearPromoTombstone = clearPromoTombstone;
 }
