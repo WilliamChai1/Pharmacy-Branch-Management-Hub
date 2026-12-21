@@ -370,7 +370,7 @@ function createBrowserSandbox(fetchImpl) {
       const sb = createBrowserSandbox();
       vm.runInContext(src, sb.ctx);
 
-      // 1a. Verify Flexsure Gold SeniorCare One Day Special preset is default active with 66 unique customers
+      // 1a. Verify Flexsure Gold SeniorCare One Day Special preset is intact with 66 unique customers
       const fgPreset = sb.win.FLEXSURE_GOLD_PRESET_CAMPAIGN;
       assert(fgPreset && fgPreset.id === 'flexsure-gold-850g-seniorcare', `${rel} missing FLEXSURE_GOLD_PRESET_CAMPAIGN`);
       assert.strictEqual(fgPreset.customers.length, 66, `${rel} Flexsure Gold preset should have 66 unique customers`);
@@ -379,12 +379,6 @@ function createBrowserSandbox(fetchImpl) {
       assert(fgPreset.defaultOfferDetailsZh.includes('SeniorCare') && fgPreset.defaultOfferDetailsZh.includes('RM85'), `${rel} Flexsure Gold ZH offer must state SeniorCare RM85`);
       assert.strictEqual(sb.win.detectCustomerLanguagePreference('VINCENT A/L THARUMAN MANIAM'), 'bm', 'A/L customer must default to BM/EN');
 
-      // Default poster should resolve to Flexsure Gold SeniorCare poster
-      const fgPosterZh = sb.win.getPosterForLanguage('zh');
-      const fgPosterBm = sb.win.getPosterForLanguage('bm');
-      assert(fgPosterZh.url.includes('flexsure-gold-seniorcare.jpg'), `${rel} default zh poster should be flexsure-gold-seniorcare.jpg`);
-      assert(fgPosterBm.url.includes('flexsure-gold-seniorcare.jpg'), `${rel} default bm poster should be flexsure-gold-seniorcare.jpg`);
-
       // 1b. Verify Sheep Placenta preset campaign is loaded with 43 unique customers & dual language posters when switched
       const preset = sb.win.SHEEP_PLACENTA_PRESET_CAMPAIGN;
       assert(preset && preset.id === 'sheep-placenta-600mg', `${rel} missing SHEEP_PLACENTA_PRESET_CAMPAIGN`);
@@ -392,7 +386,16 @@ function createBrowserSandbox(fetchImpl) {
 
       sb.ctx.loadPromoCampaigns();
       sb.ctx.loadPromoComposerState();
-      assert.strictEqual(sb.win.promoActiveCampaign.id, 'flexsure-gold-850g-seniorcare', `${rel} init must activate Flexsure Gold SeniorCare campaign by default`);
+      // Default active on a fresh sandbox is now OxxyMax Senior Care+ (28 Dec 2026)
+      assert.strictEqual(sb.win.promoActiveCampaign.id, 'oxxymax-seniorcare-28dec2026', `${rel} init must activate OxxyMax Senior Care+ campaign by default`);
+
+      // Switch explicitly to Flexsure Gold SeniorCare to verify its poster and message formatting
+      sb.win.promoActiveCampaign = fgPreset;
+      sb.ctx.applyCampaignDefaultsToComposer(fgPreset, false);
+      const fgPosterZh = sb.win.getPosterForLanguage('zh');
+      const fgPosterBm = sb.win.getPosterForLanguage('bm');
+      assert(fgPosterZh.url.includes('flexsure-gold-seniorcare.jpg'), `${rel} Flexsure zh poster should be flexsure-gold-seniorcare.jpg`);
+      assert(fgPosterBm.url.includes('flexsure-gold-seniorcare.jpg'), `${rel} Flexsure bm poster should be flexsure-gold-seniorcare.jpg`);
 
       // Verify generated WhatsApp messages have clean blank-line spacing between sections & bulleted multi-line offers
       const nellyBmMsg = sb.ctx.generatePersonalizedMessage({ id: 'FG_CUST_3', name: 'NELLY ANAK SIYUD', phone: '60138448936' }, { forceClassic: true });
@@ -446,6 +449,108 @@ function createBrowserSandbox(fetchImpl) {
       assert.strictEqual(parsed.customers[2].name, 'NG SZE SOON', 'Leading asterisk should be stripped from *NG SZE SOON');
       assert.strictEqual(sb.win.detectCustomerLanguagePreference(parsed.customers[0].name), 'zh');
       assert.strictEqual(sb.win.detectCustomerLanguagePreference(parsed.customers[1].name), 'bm');
+    }
+  });
+
+  await testAsync('Promo Broadcast OxxyMax Senior Care+ (28 Dec 2026) preset, PDPA phone hygiene, race-based routing, opt-out exclusion & campaign-scoped AI anti-ban (js/promo-broadcast.js & promo/promo.js)', async () => {
+    const posterPath = path.join(ROOT, 'promo', 'assets', 'oxxymax-seniorcare-dec2026.jpg');
+    assert(fs.existsSync(posterPath) && fs.statSync(posterPath).size > 10000, 'Missing or empty promo/assets/oxxymax-seniorcare-dec2026.jpg');
+
+    for (const rel of ['js/promo-broadcast.js', 'promo/promo.js']) {
+      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      const calledUrls = [];
+      const sb = createBrowserSandbox(async (url) => {
+        calledUrls.push(String(url));
+        if (String(url).includes('generativelanguage.googleapis.com')) {
+          return {
+            ok: true,
+            json: async () => ({
+              candidates: [{
+                content: {
+                  parts: [{
+                    text: JSON.stringify({
+                      bm: [
+                        '{greeting} {name}, promosi *OxxyMax* khas RM88.80 pada {promo_period}!\n\n{offer_details}\n\n{contact}\n\nNak kami simpankan dulu?',
+                        'Hai {name}, dari PMG Pharmacy {branch}. *OxxyMax* RM88.80 sahaja!\n\n{offer_details}\n\n{contact}\n\nBalas YA untuk reserve ya.',
+                        'Salam {name}, ini info awal *OxxyMax* ({promo_period}).\n\n{offer_details}\n\n{contact}\n\nBerminat untuk tempahan awal?'
+                      ],
+                      zh: [
+                        '{greeting} {name}，*OxxyMax* 28号专属特价 RM88.80！\n\n{offer_details}\n\n{contact}\n\n需要帮您先留货吗？',
+                        '您好 {name}，PMG {branch} 提醒您 *OxxyMax* {promo_period} 优惠：\n\n{offer_details}\n\n{contact}\n\n回复“要”先预留哦！',
+                        '{greeting} {name}，全新包装 *OxxyMax* 省 RM20！\n\n{offer_details}\n\n{contact}\n\n想先留几盒吗？'
+                      ]
+                    })
+                  }]
+                }
+              }]
+            })
+          };
+        }
+        return { ok: true, json: async () => ({ success: true, schedule: {} }) };
+      });
+      sb.win.getGlobalGeminiKey = () => 'test-key-oxxymax';
+      vm.runInContext(src, sb.ctx);
+
+      const oxPreset = sb.win.OXXYMAX_SENIORCARE_PRESET_CAMPAIGN;
+      assert(oxPreset && oxPreset.id === 'oxxymax-seniorcare-28dec2026', `${rel} missing OXXYMAX_SENIORCARE_PRESET_CAMPAIGN`);
+      assert.strictEqual(oxPreset.defaultPrice, 88.8, `${rel} OxxyMax promo price must be RM88.80`);
+      assert.strictEqual(oxPreset.customers.length, 489, `${rel} OxxyMax preset must have 489 clean unique mobile customers`);
+
+      // Strict PDPA & phone hygiene: zero CASH/GRABMART, zero 9966 member IDs, zero NRICs, all valid 601... mobiles
+      let zhCount = 0;
+      let bmCount = 0;
+      const seenPhones = new Set();
+      for (const c of oxPreset.customers) {
+        assert(/^601[0-9]{8,9}$/.test(c.phone), `${rel} invalid phone leaked: ${c.name} (${c.phone})`);
+        assert(!/^9966/.test(c.phone), `${rel} Xilnex member ID leaked: ${c.phone}`);
+        assert(!/^(cash|grabmart|foodpanda|shopee|lazada)$/i.test(c.name), `${rel} system/trade entry leaked: ${c.name}`);
+        assert(!seenPhones.has(c.phone), `${rel} duplicate phone found: ${c.phone}`);
+        assert(Number(c.totalQty) > 0, `${rel} zero/negative net qty leaked: ${c.name}`);
+        seenPhones.add(c.phone);
+        if (sb.win.detectCustomerLanguagePreference(c.name) === 'zh') zhCount++;
+        else bmCount++;
+      }
+      assert.strictEqual(zhCount, 300, `${rel} expected 300 Mandarin customers`);
+      assert.strictEqual(bmCount, 189, `${rel} expected 189 BM/EN customers`);
+
+      // Double-60 phone prefix fix check
+      assert.strictEqual(sb.win.cleanPhoneForWhatsApp('6060198664898'), '60198664898', `${rel} must strip accidental double 60601 prefix`);
+
+      // Default active on fresh sandbox + poster check
+      sb.ctx.loadPromoCampaigns();
+      sb.ctx.loadPromoComposerState();
+      assert.strictEqual(sb.win.promoActiveCampaign.id, 'oxxymax-seniorcare-28dec2026', `${rel} must default to OxxyMax Senior Care+`);
+      assert(sb.win.getPosterForLanguage('bm').url.includes('oxxymax-seniorcare-dec2026.jpg'), `${rel} OxxyMax BM poster mismatch`);
+      assert(sb.win.getPosterForLanguage('zh').url.includes('oxxymax-seniorcare-dec2026.jpg'), `${rel} OxxyMax ZH poster mismatch`);
+
+      // Race-based message routing (classic & dynamic)
+      const zhCust = oxPreset.customers.find(c => sb.win.detectCustomerLanguagePreference(c.name) === 'zh');
+      const bmCust = oxPreset.customers.find(c => sb.win.detectCustomerLanguagePreference(c.name) === 'bm');
+      const zhMsg = sb.win.generatePersonalizedMessage(zhCust);
+      const bmMsg = sb.win.generatePersonalizedMessage(bmCust);
+      assert(zhMsg.includes('RM88.80') && zhMsg.includes('2026年12月28日') && zhMsg.includes('RM108.80'), `${rel} ZH OxxyMax message missing price/date`);
+      assert(bmMsg.includes('RM88.80') && bmMsg.includes('28 Disember 2026') && bmMsg.includes('RM108.80') && !bmMsg.includes('2026年12月28日'), `${rel} BM OxxyMax message missing BM price/date or leaking Chinese date`);
+
+      // 8 built-in dynamic anti-ban styles per language
+      assert.strictEqual(sb.win.PROMO_DYNAMIC_STYLES.bm.length, 8, `${rel} expected 8 BM dynamic anti-ban styles`);
+      assert.strictEqual(sb.win.PROMO_DYNAMIC_STYLES.zh.length, 8, `${rel} expected 8 ZH dynamic anti-ban styles`);
+      const renderedSamples = new Set(oxPreset.customers.slice(0, 20).map(c => sb.win.generatePersonalizedMessage(c)));
+      assert(renderedSamples.size >= 8, `${rel} dynamic anti-ban styles should produce diverse messages`);
+
+      // Opt-out exclusion from pending filter
+      sb.win.setPhoneOptOut(zhCust.phone, true, { name: zhCust.name, source: 'staff_manual', pushCloud: false });
+      assert.strictEqual(sb.win.isCustomerOptedOut(zhCust), true, `${rel} opted-out customer must be flagged`);
+      vm.runInContext("promoFilter.status = 'pending';", sb.ctx);
+      const pendingIds = new Set(sb.win.filterPromoCustomers().map(c => c.id));
+      assert(!pendingIds.has(zhCust.id), `${rel} opted-out customer must be excluded from pending queue`);
+      vm.runInContext("promoFilter.status = 'all';", sb.ctx);
+
+      // Campaign-scoped AI 10x variations using gemini-3.5-flash-lite (never retired models)
+      await sb.win.generateAiAntiBanVariations();
+      assert(calledUrls.some(u => u.includes('gemini-3.5-flash-lite')), `${rel} must call gemini-3.5-flash-lite`);
+      assert(!calledUrls.some(u => u.includes('gemini-2.0-flash') || u.includes('gemini-2.5-flash')), `${rel} must never call retired Gemini 2.x models`);
+      assert(Array.isArray(sb.win.getCampaignAiVariations('oxxymax-seniorcare-28dec2026', 'bm')) && sb.win.getCampaignAiVariations('oxxymax-seniorcare-28dec2026', 'bm').length === 3, `${rel} OxxyMax AI BM pack must be scoped to campaign`);
+      assert.strictEqual(sb.win.getCampaignAiVariations('flexsure-gold-850g-seniorcare', 'bm'), null, `${rel} OxxyMax AI variations must NOT bleed into Flexsure campaign`);
     }
   });
 
@@ -5891,6 +5996,7 @@ function createBrowserSandbox(fetchImpl) {
     // Simulate an existing browser that already had AirDoc saved in legacy bilingual mode
     const sb = createBrowserSandbox();
     sb.ctx.localStorage.setItem('pmg_promo_active_campaign_id', 'airdoc-retinal-screening-ks01');
+    sb.ctx.localStorage.setItem('pmg_promo_oxxymax_28dec2026_seeded_v1', '1');
     sb.ctx.localStorage.setItem('pmg_promo_flexsure_gold_seeded_v1', '1');
     sb.ctx.localStorage.setItem('pmg_promo_flexsure_gold_seeded_v2', '1');
     sb.ctx.localStorage.setItem('pmg_promo_composer_state', JSON.stringify({
@@ -6771,7 +6877,8 @@ function createBrowserSandbox(fetchImpl) {
       assert(html.includes('id="btnOneDriveBannerResume"'), `${name} missing btnOneDriveBannerResume`);
     }
     assert(ptHtml.includes('onedrive-sync.js?v=20261221_onedrive_ui_v108'), 'patient/index.html must load v108 onedrive-sync.js');
-    assert(hubSw.includes('pmg-hub-cache-v108'), 'sw.js must be bumped to pmg-hub-cache-v108');
+    const hubSwVer = Number((hubSw.match(/pmg-hub-cache-v(\d+)/) || [])[1] || 0);
+    assert(hubSwVer >= 108, 'sw.js must be bumped to >= pmg-hub-cache-v108');
     assert(od.includes("getElementById('oneDriveWriteAlertBanner')"), '_updateBadge must toggle oneDriveWriteAlertBanner');
     assert(od.includes("getElementById('btnModalResumeWrite')"), 'updateSyncModalInfo must toggle btnModalResumeWrite');
 
