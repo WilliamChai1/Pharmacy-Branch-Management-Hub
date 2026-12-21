@@ -2925,7 +2925,7 @@ function createBrowserSandbox(fetchImpl) {
     assert(promoHtml.includes('id="promoOptOutFooterSelect"'), 'promo/index.html must include Opt-Out footer selector');
     assert(promoHtml.includes('id="promoOptOutManagerModal"'), 'promo/index.html must include Opt-Out Manager modal');
     assert(promoHtml.includes('id="promoPreviewShuffleBtn"'), 'promo/index.html must include Shuffle Style preview button');
-    assert(/v6[89]|v[7-9]\d/.test(promoHtml), 'promo/index.html must show active version badge');
+    assert(/v(?:6[89]|[7-9]\d|[1-9]\d{2,})/.test(promoHtml), 'promo/index.html must show active version badge');
 
     // 3. Shared mock Google Cloud vault + URL Shortener backend across PC 1 and Customer Phone
     const cloudVault = {};
@@ -6886,6 +6886,475 @@ function createBrowserSandbox(fetchImpl) {
     const permPos = trigBlock.indexOf('_verifyPermission(window.pmgOneDriveSync.rootHandle, true, true)');
     const cloudPos = trigBlock.indexOf('triggerGoogleCloudEcosystemSync');
     assert(permPos !== -1 && cloudPos !== -1 && permPos < cloudPos, 'triggerManualSyncFromModal must request OneDrive readwrite permission BEFORE await triggerGoogleCloudEcosystemSync');
+  });
+
+  await testAsync('v110 Promo Branding ("PMG Pharmacy Kota Sentosa"), Short Readable Booking Link & AI Guardrails', async () => {
+    // 1. Byte-for-byte parity for both promo and data mirrors
+    const promoSrc = fs.readFileSync(path.join(ROOT, 'js', 'promo-broadcast.js'), 'utf8');
+    assert.strictEqual(promoSrc, fs.readFileSync(path.join(ROOT, 'promo', 'promo.js'), 'utf8'), 'js/promo-broadcast.js === promo/promo.js parity required');
+    const dataSrc = fs.readFileSync(path.join(ROOT, 'js', 'data.js'), 'utf8');
+    assert.strictEqual(dataSrc, fs.readFileSync(path.join(ROOT, 'expiry', 'data.js'), 'utf8'), 'js/data.js === expiry/data.js parity required');
+    assert.strictEqual(dataSrc, fs.readFileSync(path.join(ROOT, 'stock-count', 'data.js'), 'utf8'), 'js/data.js === stock-count/data.js parity required');
+
+    // 2. Load data.js + promo-broadcast.js in sandbox with mocked shortener & Gemini 3.5 Flash Lite
+    const shortenRequests = [];
+    const geminiCalls = [];
+    const sb = createBrowserSandbox(async (url, opts = {}) => {
+      const uStr = String(url);
+      if (uStr.includes('generativelanguage.googleapis.com')) {
+        const body = JSON.parse(opts.body || '{}');
+        const promptTxt = body?.contents?.[0]?.parts?.[0]?.text || '';
+        geminiCalls.push({ url: uStr, prompt: promptTxt });
+        if (promptTxt.includes('Return STRICT JSON only')) {
+          // Intentionally omit brand & booking_link in all 3 variants to test auto-patch (preserving count === 3!)
+          return {
+            ok: true,
+            json: async () => ({
+              candidates: [{
+                content: {
+                  parts: [{
+                    text: JSON.stringify({
+                      bm: [
+                        'Hai {name}, promo *{product}* sekarang! {offer_details}',
+                        'Salam {name}, jangan lupa *{product}* pada {promo_period}!',
+                        'Hello {name}, jom dapatkan *{product}*!'
+                      ],
+                      zh: [
+                        '您好 {name}，*{product}* 促销开始了！{offer_details}',
+                        '嗨 {name}，*{product}* 优惠日期：{promo_period}',
+                        '您好 {name}，欢迎了解 *{product}* 特惠！'
+                      ]
+                    })
+                  }]
+                }
+              }]
+            })
+          };
+        }
+        // Single rewrite mock intentionally omitting brand & booking link to test runtime guardrail
+        return {
+          ok: true,
+          json: async () => ({
+            candidates: [{
+              content: {
+                parts: [{ text: 'Hai Diana, promosi OxxyMax RM88.80 hanya pada 28 Disember 2026. Berminat untuk tempahan awal?' }]
+              }
+            }]
+          })
+        };
+      }
+      if (opts && opts.method === 'POST' && opts.body) {
+        const body = JSON.parse(opts.body);
+        if (body.action === 'shortenUrls') {
+          shortenRequests.push(body);
+          const map = {};
+          (body.urls || []).forEach(orig => {
+            const alias = body.aliases && body.aliases[orig];
+            map[orig] = alias ? `https://is.gd/${alias}` : 'https://tinyurl.com/pmgks01';
+          });
+          return { ok: true, json: async () => ({ success: true, map }) };
+        }
+      }
+      return { ok: true, json: async () => ({ success: true, schedule: {} }) };
+    });
+    sb.win.getGlobalGeminiKey = () => 'test-key-v110';
+    vm.runInContext(dataSrc, sb.ctx);
+    vm.runInContext(promoSrc, sb.ctx);
+
+    sb.ctx.loadPromoBookingConfig();
+    sb.ctx.loadPromoCampaigns();
+    sb.ctx.loadPromoComposerState();
+
+    // 3. Test short booking URL + alias passthrough via pmgShortenUrlsBatch
+    const oxCamp = sb.win.OXXYMAX_SENIORCARE_PRESET_CAMPAIGN;
+    const rawBookUrl = sb.win.buildCampaignPromoBookingUrl(oxCamp);
+    assert(rawBookUrl.includes('/book/?c=oxxymax'), `Expected /book/?c=oxxymax, got ${rawBookUrl}`);
+    assert(!rawBookUrl.includes('patient/index.html'), 'Product promo must NOT fall back to AirDoc URL');
+    const shortUrl = await sb.win.prewarmCampaignBookingShortUrl(oxCamp, false);
+    assert.strictEqual(shortUrl, 'https://is.gd/pmg_ks01_oxxymax', 'Shortener must pass pmg_ks01_oxxymax alias and cache readable short URL');
+    assert(shortenRequests.some(r => r.aliases && r.aliases[rawBookUrl] === 'pmg_ks01_oxxymax'), 'shortenUrls payload must include aliases map');
+
+    // AirDoc MUST keep AIRDOC_BOOKING_URL
+    const airCamp = sb.win.AIRDOC_RETINAL_SCREENING_PRESET_CAMPAIGN;
+    assert(sb.win.buildCampaignPromoBookingUrl(airCamp).includes('patient/index.html?book=1&service=airdoc'), 'AirDoc must retain AIRDOC_BOOKING_URL');
+
+    // 4. Verify "PMG Pharmacy Kota Sentosa" + booking link across ALL 4 default templates & ALL 24 dynamic styles
+    const sampleCust = { id: 'T1', name: 'DIANA ANAK JONATAN', phone: '60198799639', totalQty: 3, lastDate: '2026-12-20' };
+    for (const lang of ['bm', 'zh', 'en', 'bilingual']) {
+      sb.win.promoComposerState.language = lang;
+      const classicMsg = sb.win.generatePersonalizedMessage(sampleCust, { forceClassic: true });
+      assert(classicMsg.includes('PMG Pharmacy Kota Sentosa'), `Classic ${lang} message missing PMG Pharmacy Kota Sentosa`);
+      assert(classicMsg.includes('https://is.gd/pmg_ks01_oxxymax'), `Classic ${lang} message missing shortened booking link`);
+
+      const poolLen = sb.win.PROMO_DYNAMIC_STYLES[lang].length;
+      for (let i = 0; i < poolLen; i++) {
+        vm.runInContext(`promoCustomerVariantOffset['T1'] = ${i};`, sb.ctx);
+        const dynMsg = sb.win.generatePersonalizedMessage(sampleCust, { omitOptOutFooter: true });
+        assert(dynMsg.includes('PMG Pharmacy Kota Sentosa'), `Dynamic ${lang} style #${i} missing PMG Pharmacy Kota Sentosa`);
+        assert(dynMsg.includes('https://is.gd/pmg_ks01_oxxymax'), `Dynamic ${lang} style #${i} missing booking link`);
+      }
+    }
+
+    // 5. Verify branch deduplication (if staff types "PMG Pharmacy Kota Sentosa" into branch input)
+    sb.win.promoComposerState.branchName = 'PMG Pharmacy Kota Sentosa';
+    sb.win.promoComposerState.language = 'bm';
+    const dedupMsg = sb.win.generatePersonalizedMessage(sampleCust, { forceClassic: true });
+    assert(dedupMsg.includes('PMG Pharmacy Kota Sentosa') && !dedupMsg.includes('PMG Pharmacy PMG Pharmacy'), 'Must prevent duplicate PMG Pharmacy prefix');
+    sb.win.promoComposerState.branchName = 'Kota Sentosa';
+
+    // 6. Verify AI 10x guardrail auto-patches brand & booking link while preserving count === 3 + Gemini 3.5 only
+    sb.win.promoComposerState.language = 'auto';
+    await sb.win.generateAiAntiBanVariations();
+    const aiBm = sb.win.getCampaignAiVariations('oxxymax-seniorcare-28dec2026', 'bm');
+    assert.strictEqual(aiBm.length, 3, 'AI guardrail must auto-patch without discarding variants (count === 3)');
+    aiBm.forEach((v, idx) => {
+      assert(/PMG Pharmacy \{branch\}/i.test(v), `AI BM variant ${idx} must be patched with PMG Pharmacy {branch}`);
+      assert(v.includes('{booking_link}'), `AI BM variant ${idx} must be patched with {booking_link}`);
+    });
+    assert(geminiCalls.some(c => c.url.includes('gemini-3.5-flash-lite') && c.prompt.includes('PMG Pharmacy {branch}') && c.prompt.includes('{booking_link}')), 'AI 10x prompt must use gemini-3.5-flash-lite and require brand + booking_link');
+    assert(!geminiCalls.some(c => /gemini-2\.[05]/.test(c.url)), 'Must never call retired Gemini 2.x models');
+
+    // 7. Verify single AI rewrite guardrail enforces brand & booking link
+    const rewritten = await sb.win.rewriteSingleCustomerMessageWithAi('OX_CUST_1');
+    assert(rewritten && rewritten.includes('PMG Pharmacy Kota Sentosa') && rewritten.includes('https://is.gd/pmg_ks01_oxxymax'), 'Single AI rewrite must enforce PMG Pharmacy Kota Sentosa and booking link');
+
+    // 8. Verify VIP template mentions PMG Pharmacy Kota Sentosa
+    sb.win.loadVipMiniMemberDayTemplateIntoComposer();
+    assert(sb.win.promoComposerState.offerDetailsEn.includes('PMG Pharmacy Kota Sentosa'), 'VIP EN offer must include PMG Pharmacy Kota Sentosa');
+    assert(sb.win.promoComposerState.offerDetailsBm.includes('PMG Pharmacy Kota Sentosa'), 'VIP BM offer must include PMG Pharmacy Kota Sentosa');
+    assert(sb.win.promoComposerState.offerDetailsZh.includes('PMG Pharmacy Kota Sentosa'), 'VIP ZH offer must include PMG Pharmacy Kota Sentosa');
+  });
+
+  await testAsync('v110 Self-Contained book/index.html, Dual-Mode Atomic Cloud Bookings, Concurrency, Hub+/promo/ Live Rendering & PDPA Guard', async () => {
+    // 1. Static checks on book/index.html (ZERO ../, ZERO customer PII, PMG Pharmacy Kota Sentosa branding)
+    const bookHtml = fs.readFileSync(path.join(ROOT, 'book', 'index.html'), 'utf8');
+    assert(!bookHtml.includes('../'), 'book/index.html must contain ZERO ../ references (even in comments)');
+    assert(!bookHtml.includes('promo.js') && !bookHtml.includes('OX_CUST_') && !bookHtml.includes('PMG_PROMO_BROADCAST_VAULT'), 'book/index.html must NEVER load promo.js or customer lists');
+    assert(bookHtml.includes('PMG Pharmacy Kota Sentosa') && bookHtml.includes('+6014-977 3924'), 'book/index.html must display PMG Pharmacy Kota Sentosa branding & hotline');
+    assert(bookHtml.includes('Synced live to PMG Pharmacy Kota Sentosa Hub'), 'book/index.html must include live sync confirmation badge');
+
+    // Verify book/index.html inline script parses & resolves ?c=oxxymax cleanly
+    const scriptMatch = bookHtml.match(/<script>([\s\S]*?)<\/script>/);
+    assert(scriptMatch && scriptMatch[1], 'book/index.html must contain inline script');
+    const sbBook = createBrowserSandbox(async () => ({ ok: true, json: async () => ({ success: true, promoBookingsApi: true }) }));
+    sbBook.win.location = { search: '?c=oxxymax', origin: 'https://williamchai1.github.io', pathname: '/Pharmacy-Branch-Management-Hub/book/' };
+    vm.runInContext(scriptMatch[1], sbBook.ctx);
+    const resolvedOx = sbBook.win.PMG_PROMO_BOOKING_PORTAL.resolveInitialCampaignFromUrl();
+    assert.strictEqual(resolvedOx.campaignId, 'oxxymax-seniorcare-28dec2026', 'book/index.html ?c=oxxymax must resolve OxxyMax campaign immediately');
+    assert.strictEqual(resolvedOx.items[0].promoPrice, 88.8, 'OxxyMax promo price must be RM 88.80');
+
+    // 2. Dual-Mode Cloud DB Tests via js/promo-bookings.js (Pre-Redeploy Fallback, Primary, Retry, Concurrency, PDPA, Tombstones)
+    const bookingsSrc = fs.readFileSync(path.join(ROOT, 'js', 'promo-bookings.js'), 'utf8');
+    const legacyAppointmentsDb = new Map();
+    let failCount = 0;
+    let simulateOffline = false;
+    let primaryApiLive = false; // Start in pre-redeploy mode!
+    const primaryPromoDb = new Map();
+
+    const sharedCloudFetch = async (url, opts = {}) => {
+      if (simulateOffline) throw new Error('Network unreachable');
+      const uStr = String(url);
+      if (!opts.method || opts.method === 'GET') {
+        if (uStr.includes('action=getPromoBookings')) {
+          if (!primaryApiLive) {
+            return { ok: true, json: async () => ({ success: false, error: 'Branch not found' }) };
+          }
+          const merged = new Map();
+          for (const [k, v] of primaryPromoDb.entries()) merged.set(k, v);
+          return { ok: true, json: async () => ({ success: true, promoBookingsApi: true, count: merged.size, bookings: Array.from(merged.values()) }) };
+        }
+        if (uStr.includes('action=getAppointments') && uStr.includes('branch=PROMO_BOOKING_KS01')) {
+          return { ok: true, json: async () => ({ success: true, count: legacyAppointmentsDb.size, appointments: Array.from(legacyAppointmentsDb.values()) }) };
+        }
+        return { ok: true, json: async () => ({ success: true, schedule: {} }) };
+      }
+
+      const body = JSON.parse(opts.body || '{}');
+      if (failCount > 0) {
+        failCount--;
+        return { ok: true, json: async () => ({ success: false, error: 'BUSY_RETRY: Another write is in progress.' }) };
+      }
+      if (body.action === 'submitPromoBooking') {
+        if (!primaryApiLive) {
+          return { ok: true, json: async () => ({ success: false, error: 'No schedule or recognized action provided.' }) };
+        }
+        primaryPromoDb.set(body.booking.bookingId, body.booking);
+        return { ok: true, json: async () => ({ success: true, promoBookingsApi: true, bookingId: body.booking.bookingId, booking: body.booking }) };
+      }
+      if (body.action === 'updatePromoBookingStatus') {
+        if (!primaryApiLive) {
+          return { ok: true, json: async () => ({ success: false, error: 'No schedule or recognized action provided.' }) };
+        }
+        const cur = primaryPromoDb.get(body.bookingId);
+        if (cur) {
+          primaryPromoDb.set(body.bookingId, Object.assign({}, cur, { status: body.status, statusUpdatedAt: body.statusUpdatedAt, updatedAt: body.statusUpdatedAt }));
+        }
+        return { ok: true, json: async () => ({ success: true, promoBookingsApi: true, bookingId: body.bookingId, status: body.status }) };
+      }
+      if (body.action === 'saveAppointments' && body.branch === 'PROMO_BOOKING_KS01') {
+        (body.appointments || []).forEach(row => legacyAppointmentsDb.set(row.id, row));
+        return { ok: true, json: async () => ({ success: true, count: (body.appointments || []).length }) };
+      }
+      return { ok: true, json: async () => ({ success: false, error: 'No schedule or recognized action provided.' }) };
+    };
+
+    // 2a. Pre-redeploy fallback + concurrency test (2 simultaneous customer bookings -> 2 distinct rows, zero overwrite!)
+    const sbPhoneA = createBrowserSandbox(sharedCloudFetch);
+    const sbPhoneB = createBrowserSandbox(sharedCloudFetch);
+    sbPhoneA.ctx.setTimeout = globalThis.setTimeout;
+    sbPhoneA.ctx.clearTimeout = globalThis.clearTimeout;
+    sbPhoneB.ctx.setTimeout = globalThis.setTimeout;
+    sbPhoneB.ctx.clearTimeout = globalThis.clearTimeout;
+    vm.runInContext(bookingsSrc, sbPhoneA.ctx);
+    vm.runInContext(bookingsSrc, sbPhoneB.ctx);
+
+    const [resA, resB] = await Promise.all([
+      sbPhoneA.win.pmgPromoBookings.submitPromoBooking({
+        campaignId: 'oxxymax-seniorcare-28dec2026',
+        itemCode: '116075',
+        itemName: 'JH NUTRITION® OXXYMAX (20 Sachet x 10g)',
+        unitPrice: 88.8,
+        qty: 3,
+        customerName: 'Madam Tan Siew Lan',
+        phone: '012-888 7766',
+        notes: 'Pickup afternoon 900101-13-5555',
+        // Dirty PDPA fields that MUST be stripped!
+        ic: '900101-13-5555',
+        patientIc: '900101135555',
+        medications: ['Metformin 500mg'],
+        vitals: { bp: '140/90' },
+        poctData: { hba1c: 7.4 },
+        encounters: [{ dx: 'T2DM' }]
+      }, { retryDelayBaseMs: 5 }),
+      sbPhoneB.win.pmgPromoBookings.submitPromoBooking({
+        campaignId: 'oxxymax-seniorcare-28dec2026',
+        itemCode: '116075',
+        itemName: 'JH NUTRITION® OXXYMAX (20 Sachet x 10g)',
+        unitPrice: 88.8,
+        qty: 2,
+        customerName: 'Encik Ahmad Bin Ali',
+        phone: '019-222 3344',
+        notes: 'Morning pickup'
+      }, { retryDelayBaseMs: 5 })
+    ]);
+    assert.strictEqual(resA.ok, true, 'Customer A fallback booking must succeed');
+    assert.strictEqual(resA.mode, 'fallback_appointments', 'Must automatically use fallback_appointments pre-redeploy');
+    assert.strictEqual(resB.ok, true, 'Customer B concurrent booking must succeed');
+    assert.strictEqual(legacyAppointmentsDb.size, 2, 'Two simultaneous bookings MUST produce 2 distinct rows (zero overwrite)');
+
+    // Strict PDPA check on stored cloud row
+    const savedRowAJson = JSON.stringify(legacyAppointmentsDb.get(resA.booking.bookingId));
+    assert(!savedRowAJson.includes('900101-13-5555') && !savedRowAJson.includes('900101135555'), 'Malaysian NRIC must be stripped & redacted from cloud payload');
+    assert(savedRowAJson.includes('[REDACTED_IC]'), 'NRIC embedded in notes must be redacted to [REDACTED_IC]');
+    assert(!savedRowAJson.includes('Metformin') && !savedRowAJson.includes('poctData') && !savedRowAJson.includes('vitals'), 'Clinical fields must be stripped before cloud push');
+
+    // 2b. Test BUSY_RETRY automatic retry (2 busy failures -> 3rd succeeds)
+    primaryApiLive = true;
+    failCount = 2;
+    const retryRes = await sbPhoneA.win.pmgPromoBookings.submitPromoBooking({
+      campaignId: 'flexsure-gold-850g-seniorcare',
+      itemCode: '145848',
+      itemName: 'NUTRIBRIDGE FLEXSURE GOLD 850G',
+      unitPrice: 85,
+      qty: 1,
+      customerName: 'Lee Ah Kow',
+      phone: '016-555 8899'
+    }, { retryDelayBaseMs: 5 });
+    assert.strictEqual(retryRes.ok, true, 'Should recover after 2 BUSY_RETRY responses');
+    assert.strictEqual(retryRes.mode, 'primary', 'Should use primary submitPromoBooking once GAS is upgraded');
+
+    // 2c. Test strict non-silent failure when offline (NEVER fake success!)
+    simulateOffline = true;
+    const offlineRes = await sbPhoneA.win.pmgPromoBookings.submitPromoBooking({
+      campaignId: 'oxxymax-seniorcare-28dec2026',
+      itemName: 'JH NUTRITION® OXXYMAX (20 Sachet x 10g)',
+      qty: 1,
+      customerName: 'Offline Test',
+      phone: '012-111 2222'
+    }, { retryDelayBaseMs: 5 });
+    assert.strictEqual(offlineRes.ok, false, 'Offline submit MUST return ok: false');
+    assert.strictEqual(offlineRes.cloudSynced, false, 'Offline submit MUST NOT fake cloudSynced');
+    simulateOffline = false;
+
+    // 3. Cross-device Hub (index.html) AND /promo/ live dashboard rendering + status update + tombstone anti-resurrection
+    primaryApiLive = false; // Read from pre-redeploy fallback first on fresh Hub PC
+    const sbHub = createBrowserSandbox(sharedCloudFetch);
+    sbHub.ctx.setTimeout = globalThis.setTimeout;
+    sbHub.ctx.clearTimeout = globalThis.clearTimeout;
+    const hubContainer = { id: 'hubPromoBookingsContainer', innerHTML: '' };
+    const hubTabBadge = { id: 'hubPromoBookingsTabBadge', textContent: '0', classList: { hidden: true, remove(c) { if (c === 'hidden') this.hidden = false; }, add(c) { if (c === 'hidden') this.hidden = true; } } };
+    const promoBadge = { id: 'promoLiveBookingsBadge', textContent: '0' };
+    sbHub.doc.getElementById = (id) => {
+      if (id === 'hubPromoBookingsContainer') return hubContainer;
+      if (id === 'hubPromoBookingsTabBadge') return hubTabBadge;
+      if (id === 'promoLiveBookingsBadge') return promoBadge;
+      return null;
+    };
+    vm.runInContext(bookingsSrc, sbHub.ctx);
+    await sbHub.win.pmgPromoBookings.pullBookingsFromCloud(true);
+    sbHub.win.pmgPromoBookings.renderBookingsInto('hubPromoBookingsContainer');
+
+    assert(hubContainer.innerHTML.includes('Madam Tan Siew Lan'), 'Hub dashboard must display Customer Name');
+    assert(hubContainer.innerHTML.includes('012-888 7766'), 'Hub dashboard must display formatted Phone Number');
+    assert(hubContainer.innerHTML.includes('JH NUTRITION® OXXYMAX'), 'Hub dashboard must display Item Booking');
+    assert(hubContainer.innerHTML.includes('>3<') || hubContainer.innerHTML.includes('3\n') || hubContainer.innerHTML.includes('Qty'), 'Hub dashboard must display Qty');
+    assert.strictEqual(hubTabBadge.textContent, '2', 'Hub nav tab badge must show 2 live bookings');
+    assert.strictEqual(hubTabBadge.classList.hidden, false, 'Hub nav tab badge must be visible when bookings > 0');
+    assert.strictEqual(promoBadge.textContent, '2', '/promo/ header badge must show 2 live bookings');
+
+    // Status update + tombstone anti-resurrection
+    const updRes = await sbHub.win.pmgPromoBookings.updateBookingStatus(resA.booking.bookingId, 'Confirmed');
+    assert.strictEqual(updRes.ok, true, 'Status update must sync to cloud');
+    assert.strictEqual(legacyAppointmentsDb.get(resA.booking.bookingId).status, 'Confirmed', 'Cloud row must reflect Confirmed status');
+
+    const delRes = await sbHub.win.pmgPromoBookings.updateBookingStatus(resB.booking.bookingId, 'DELETED');
+    assert.strictEqual(delRes.ok, true, 'Delete/tombstone must sync to cloud');
+    await sbHub.win.pmgPromoBookings.pullBookingsFromCloud(true);
+    assert(!sbHub.win.pmgPromoBookings.getAllBookings().some(b => b.bookingId === resB.booking.bookingId), 'Deleted booking must NEVER resurrect after cloud pull');
+
+    // 4. Verify index.html, promo/index.html, sw.js, onedrive-sync.js, vercel.json & GAS wiring
+    const idxHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    const promoHtml = fs.readFileSync(path.join(ROOT, 'promo', 'index.html'), 'utf8');
+    const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+    const gasSrc = fs.readFileSync(path.join(ROOT, 'google_apps_script_schedule_appointments_pricing.js'), 'utf8');
+
+    assert(idxHtml.includes('js/promo-bookings.js?v='), 'index.html must load js/promo-bookings.js');
+    assert(idxHtml.includes('id="hubPromoBookingsTabBadge"') && idxHtml.includes('id="hubPromoBookingsContainer"'), 'index.html must include live Hub bookings container & badge');
+    assert(idxHtml.includes('onHubTabActivated') && idxHtml.includes('initHubBookings'), 'index.html must wire promo bookings on tab switch & boot');
+    assert(idxHtml.includes('>v110<'), 'index.html must display v110 badge');
+
+    assert(promoHtml.includes('../js/promo-bookings.js?v='), 'promo/index.html must load ../js/promo-bookings.js');
+    assert(promoHtml.includes('id="promoLiveBookingsSection"') && promoHtml.includes('id="promoBookingsPanelContainer"'), 'promo/index.html must render Live Bookings panel');
+    assert(promoHtml.includes("insertPromoPlaceholder('{booking_link}')"), 'promo/index.html must include +{booking_link} placeholder button');
+    assert(promoHtml.includes('PMG Pharmacy Kota Sentosa') && !promoHtml.includes('PMG Pharmacy (Official)'), 'promo/index.html preview header must show PMG Pharmacy Kota Sentosa');
+    assert(promoHtml.includes('>v110<'), 'promo/index.html must show v110 badge');
+
+    assert(swSrc.includes("pmg-hub-cache-v110"), 'sw.js CACHE_NAME must be pmg-hub-cache-v110');
+    assert(swSrc.includes("'./js/promo-bookings.js'") && swSrc.includes("'./book/index.html'"), 'sw.js must precache ./js/promo-bookings.js and ./book/index.html');
+
+    assert(gasSrc.includes("const TAB_PROMO_BOOKINGS = 'Promo_Bookings'"), 'GAS must define TAB_PROMO_BOOKINGS');
+    assert(gasSrc.includes("action === 'submitPromoBooking'") && gasSrc.includes("action === 'getPromoBookings'") && gasSrc.includes("action === 'updatePromoBookingStatus'"), 'GAS must route submitPromoBooking, getPromoBookings & updatePromoBookingStatus');
+    assert(gasSrc.includes('&shorturl='), 'GAS handleShortenUrlsBatch must support readable is.gd aliases via &shorturl=');
+
+    // 5. Sandboxed GAS execution test: verify handleShortenUrlsBatch tries is.gd alias first & handleSubmitPromoBooking_ strips PDPA/NRIC
+    const gasFetchedUrls = [];
+    const mockSheets = {};
+    const makeMockSheet = (name) => {
+      const rows = [];
+      return {
+        getName: () => name,
+        getLastRow: () => rows.length,
+        appendRow: (r) => { rows.push(r.slice()); },
+        getDataRange: () => ({ getValues: () => rows.map(r => r.slice()) }),
+        getRange: (r, c, nr = 1, nc = 1) => ({
+          getValues: () => {
+            const out = [];
+            for (let i = 0; i < nr; i++) {
+              const row = rows[r - 1 + i] || [];
+              out.push(row.slice(c - 1, c - 1 + nc));
+            }
+            return out;
+          },
+          setValues(vals) {
+            for (let i = 0; i < vals.length; i++) {
+              while (rows.length < r + i) rows.push([]);
+              for (let j = 0; j < vals[i].length; j++) {
+                rows[r - 1 + i][c - 1 + j] = vals[i][j];
+              }
+            }
+            return this;
+          },
+          setValue(v) {
+            while (rows.length < r) rows.push([]);
+            rows[r - 1][c - 1] = v;
+            return this;
+          },
+          setFontWeight() { return this; }
+        })
+      };
+    };
+    const mockSs = {
+      getSheetByName: (n) => mockSheets[n] || null,
+      insertSheet: (n) => { mockSheets[n] = makeMockSheet(n); return mockSheets[n]; }
+    };
+    const gasCtx = vm.createContext({
+      console,
+      Logger: { log: () => {} },
+      ContentService: {
+        MimeType: { JSON: 'application/json', TEXT: 'text/plain' },
+        createTextOutput: (txt) => ({ _txt: txt, setMimeType() { return this; } })
+      },
+      SpreadsheetApp: {
+        getActiveSpreadsheet: () => mockSs,
+        openById: () => mockSs,
+        flush: () => {}
+      },
+      CacheService: { getScriptCache: () => ({ get: () => null, put: () => {} }) },
+      LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
+      UrlFetchApp: {
+        fetch: (u) => {
+          gasFetchedUrls.push(String(u));
+          if (String(u).includes('shorturl=pmg_ks01_oxxymax')) {
+            return { getResponseCode: () => 200, getContentText: () => 'https://is.gd/pmg_ks01_oxxymax' };
+          }
+          return { getResponseCode: () => 200, getContentText: () => 'https://tinyurl.com/fallback1' };
+        }
+      },
+      encodeURIComponent,
+      decodeURIComponent,
+      Date,
+      Math,
+      JSON,
+      Object,
+      Array,
+      String,
+      Number,
+      Boolean,
+      RegExp,
+      Map,
+      Set
+    });
+    vm.runInContext(gasSrc, gasCtx);
+    gasCtx.openDomainSs_ = () => mockSs;
+
+    const testLongUrl = 'https://williamchai1.github.io/Pharmacy-Branch-Management-Hub/book/?c=oxxymax';
+    const shortRes = gasCtx.handleShortenUrlsBatch(mockSs, [testLongUrl], { [testLongUrl]: 'pmg_ks01_oxxymax' });
+    assert.strictEqual(shortRes.map[testLongUrl], 'https://is.gd/pmg_ks01_oxxymax', 'GAS handleShortenUrlsBatch must resolve custom is.gd alias first');
+    assert(gasFetchedUrls.some(u => u.includes('shorturl=pmg_ks01_oxxymax')), 'GAS must request is.gd with shorturl=pmg_ks01_oxxymax');
+
+    const gasSubmitOut = JSON.parse(gasCtx.handleSubmitPromoBooking_(mockSs, {
+      branch: 'KS01',
+      booking: {
+        bookingId: 'PBK-GAS-1',
+        campaignId: 'oxxymax-seniorcare-28dec2026',
+        itemCode: '116075',
+        itemName: 'JH NUTRITION® OXXYMAX (20 Sachet x 10g)',
+        unitPrice: 88.8,
+        qty: 2,
+        customerName: 'Tan Ah Moi 880505-13-1234',
+        phone: '60128889900',
+        notes: 'IC 880505-13-1234 pickup 3pm',
+        ic: '880505-13-1234',
+        medications: ['Amlodipine']
+      }
+    }, '2026-12-21T07:00:00.000Z', 'Customer')._txt);
+    assert.strictEqual(gasSubmitOut.success, true, 'GAS handleSubmitPromoBooking_ must succeed');
+    assert(!JSON.stringify(gasSubmitOut).includes('880505-13-1234'), 'GAS handleSubmitPromoBooking_ must redact NRICs');
+    assert(!JSON.stringify(gasSubmitOut).includes('Amlodipine'), 'GAS handleSubmitPromoBooking_ must strip clinical fields');
+
+    const gasGetOut = JSON.parse(gasCtx.handleGetPromoBookings_(mockSs, { branch: 'KS01' })._txt);
+    assert.strictEqual(gasGetOut.success, true, 'GAS handleGetPromoBookings_ must succeed');
+    assert.strictEqual(gasGetOut.count, 1, 'GAS handleGetPromoBookings_ must return 1 saved booking');
+    assert.strictEqual(gasGetOut.bookings[0].qty, 2, 'GAS booking qty must be 2');
+
+    const gasUpdOut = JSON.parse(gasCtx.handleUpdatePromoBookingStatus_(mockSs, {
+      bookingId: 'PBK-GAS-1',
+      status: 'Collected',
+      statusUpdatedAt: '2026-12-21T08:00:00.000Z'
+    }, '2026-12-21T08:00:00.000Z', 'William')._txt);
+    assert.strictEqual(gasUpdOut.success, true, 'GAS handleUpdatePromoBookingStatus_ must succeed');
+    const gasGetAfter = JSON.parse(gasCtx.handleGetPromoBookings_(mockSs, { branch: 'KS01' })._txt);
+    assert.strictEqual(gasGetAfter.bookings[0].status, 'Collected', 'GAS booking status must update to Collected');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

@@ -531,14 +531,30 @@ async function pmgShortenUrlsBatch(rawUrls, options = {}) {
   const timer = controller ? setTimeout(() => { try { controller.abort(); } catch (_) {} }, timeoutMs) : null;
 
   try {
+    const reqBody = {
+      action: 'shortenUrls',
+      urls: uncached.slice(0, 12),
+      updatedBy: 'PMG Hub'
+    };
+    if (options && options.aliases && typeof options.aliases === 'object' && !Array.isArray(options.aliases)) {
+      const aliasMap = {};
+      uncached.slice(0, 12).forEach(orig => {
+        const rawAlias = options.aliases[orig];
+        if (typeof rawAlias === 'string') {
+          const cleanAlias = rawAlias.trim();
+          if (/^[a-zA-Z0-9_]{5,30}$/.test(cleanAlias)) {
+            aliasMap[orig] = cleanAlias;
+          }
+        }
+      });
+      if (Object.keys(aliasMap).length > 0) {
+        reqBody.aliases = aliasMap;
+      }
+    }
     const fetchOpts = {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
-      body: JSON.stringify({
-        action: 'shortenUrls',
-        urls: uncached.slice(0, 12),
-        updatedBy: 'PMG Hub'
-      }),
+      body: JSON.stringify(reqBody),
       redirect: 'follow'
     };
     if (controller) fetchOpts.signal = controller.signal;

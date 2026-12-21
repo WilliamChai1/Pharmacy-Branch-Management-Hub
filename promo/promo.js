@@ -9,6 +9,11 @@ const NUTRI_ALPHA_PRESET_CAMPAIGN = {
   productName: 'NUTRIBRIDGE NUTRI ALPHA 800GM',
   productCode: '132249',
   defaultPrice: 115,
+  promoPrice: 105,
+  normalPrice: 115,
+  packSize: '800gm Tin',
+  bookingSlug: 'nutri',
+  bookingEnabled: true,
   isPreset: true,
   createdAt: '2026-10-28T00:00:00.000Z',
   defaultOfferDetails: 'Beli 2 Tin RM210 (Jimat RM20) + Percuma Shaker / 买2罐特惠 RM210（节省 RM20）+ 免费赠送摇摇杯，存货有限售完即止',
@@ -26,6 +31,11 @@ const SHEEP_PLACENTA_PRESET_CAMPAIGN = {
   productName: 'NUTRIBRIDGE SHEEP PLACENTA 600MG WITH GRAPE SEED EXTRACT',
   productCode: '120697',
   defaultPrice: 299,
+  promoPrice: 299,
+  normalPrice: 299,
+  packSize: 'BOX30 (Buy 6 Free 1)',
+  bookingSlug: 'sheep',
+  bookingEnabled: true,
   isPreset: true,
   createdAt: '2026-11-16T00:00:00.000Z',
   defaultOfferDetails: 'BUY 6 GET 1 FREE E-Stamp Campaign (1 BOX30 = 1 e-stamp, 1 SET90 = 3 e-stamps) | 集满 6 个电子印花，免费换领 1 盒 BOX30',
@@ -47,6 +57,11 @@ const FLEXSURE_GOLD_PRESET_CAMPAIGN = {
   productName: 'NUTRIBRIDGE FLEXSURE GOLD 850G',
   productCode: '145848',
   defaultPrice: 85,
+  promoPrice: 85,
+  normalPrice: 110,
+  packSize: '850g Can',
+  bookingSlug: 'flexsure',
+  bookingEnabled: true,
   isPreset: true,
   createdAt: '2026-11-22T00:00:00.000Z',
   defaultOfferDetails: '• Exclusive for *SENIORCARE Members only*\n• *ONE DAY SPECIAL:* ONLY *RM85/can* (Normal RM110, Save RM25/can!)\n• Limit 3 cans · First Come First Serve · While Stocks Last\n• 只限 *SeniorCare 乐龄会员*：一日特惠每罐 *RM85*（原会员价 RM110，每罐省 RM25！限量3罐，先到先得）',
@@ -331,6 +346,11 @@ const OXXYMAX_SENIORCARE_PRESET_CAMPAIGN = {
   productName: 'JH NUTRITION® OXXYMAX (20 Sachet x 10g)',
   productCode: '116075',
   defaultPrice: 88.8,
+  promoPrice: 88.8,
+  normalPrice: 108.8,
+  packSize: '20 Sachet x 10g',
+  bookingSlug: 'oxxymax',
+  bookingEnabled: true,
   isPreset: true,
   createdAt: '2026-12-21T00:00:00.000Z',
   defaultLanguage: 'auto',
@@ -540,9 +560,11 @@ PMG Pharmacy {branch}
 📞 *Hubungi:*
 {contact}
 
-Stok adalah terhad (siapa cepat, dia dapat). Jika anda ingin kami simpankan stok terlebih dahulu untuk anda, atau ingin membuat pesanan untuk penghantaran, boleh terus balas WhatsApp ini ya!
+{booking_cta}
 
-Terima kasih atas sokongan anda kepada PMG Pharmacy. Semoga anda sekeluarga sihat dan ceria selalu! 😊`,
+Stok adalah terhad (siapa cepat, dia dapat). Jika anda ingin kami simpankan stok terlebih dahulu untuk anda, atau ingin membuat pesanan untuk penghantaran, boleh terus tempah melalui pautan di atas atau balas WhatsApp ini ya!
+
+Terima kasih atas sokongan anda kepada PMG Pharmacy {branch}. Semoga anda sekeluarga sihat dan ceria selalu! 😊`,
 
   zh: `您好 {name}，这里是 PMG Pharmacy {branch}（PMG 药剂行）！👋
 
@@ -560,9 +582,11 @@ PMG Pharmacy {branch}
 📞 *联络电话：*
 {contact}
 
-存货有限，先到先得。如果您需要我们提前为您保留存货，或安排送货上门，欢迎直接回复此 WhatsApp 信息通知我们！
+{booking_cta}
 
-感谢您一直以来对 PMG Pharmacy 的支持与信任！祝您与家人身体健康，平安喜乐！😊`,
+存货有限，先到先得。如果您需要我们提前为您保留存货，或安排送货上门，欢迎点击上方链接在线预留，或直接回复此 WhatsApp 信息通知我们！
+
+感谢您一直以来对 PMG Pharmacy {branch} 的支持与信任！祝您与家人身体健康，平安喜乐！😊`,
 
   bilingual: `Salam sejahtera & 您好 {name}!
 Dari PMG Pharmacy {branch}（PMG 药剂行）👋
@@ -583,11 +607,13 @@ PMG Pharmacy {branch}
 📞 *Hubungi / 联络电话：*
 {contact}
 
-Stok terhad, siapa cepat dia dapat. Boleh terus balas WhatsApp ini untuk tempahan awal atau simpan stok ya!
+{booking_cta}
 
-存货有限，先到先得。如需预留存货或送货，欢迎直接回复此 WhatsApp！
+Stok terhad, siapa cepat dia dapat. Boleh terus tempah melalui pautan di atas atau balas WhatsApp ini untuk simpan stok ya!
 
-Terima kasih atas sokongan anda / 祝您与家人健康平安！😊`,
+存货有限，先到先得。欢迎点击上方链接在线留货，或直接回复此 WhatsApp！
+
+Terima kasih atas sokongan anda kepada PMG Pharmacy {branch} / 感谢您对 PMG Pharmacy {branch} 的支持，祝您与家人健康平安！😊`,
 
   en: `Dear {name}, greetings from PMG Pharmacy {branch}! 👋
 
@@ -605,9 +631,11 @@ PMG Pharmacy {branch}
 📞 *Contact Us:*
 {contact}
 
-Stocks are limited on a first-come, first-served basis. If you would like us to reserve stocks for you or arrange delivery, feel free to reply directly to this WhatsApp message!
+{booking_cta}
 
-Thank you for trusting PMG Pharmacy for your healthcare needs. Wishing you great health and happiness always! 😊`
+Stocks are limited on a first-come, first-served basis. Tap the booking link above to reserve your stock online, or reply directly to this WhatsApp message!
+
+Thank you for trusting PMG Pharmacy {branch} for your healthcare needs. Wishing you great health and happiness always! 😊`
 };
 
 // ─── STATE MANAGEMENT ─────────────────────────────────────────────────────────
@@ -627,7 +655,10 @@ const STORAGE_PROMO_SEND_LOG     = 'pmg_promo_send_log_v1';
 const STORAGE_PROMO_ANTIBAN      = 'pmg_promo_antiban_config_v1';
 const STORAGE_PROMO_PRESET_CUSTOMERS = 'pmg_promo_preset_customers_v1';
 const STORAGE_AIRDOC_AUTO_LANG_V1 = 'pmg_promo_airdoc_auto_lang_v1';
+const STORAGE_PROMO_BOOKING_CONFIG = 'pmg_promo_booking_config_v1';
+const PROMO_BOOKING_CATALOG_VAULT_KEY = 'PMG_PROMO_BOOKING_CATALOG_KS01';
 
+let promoBookingConfigMap = {}; // { [campaignId]: { enabled, slug, customShortUrl, items: [...] } }
 let promoCampaigns = [];
 let promoActiveCampaign = null;
 let promoPresetCustomerOverrides = {}; // { [presetCampaignId]: Array<Customer> }
@@ -715,7 +746,7 @@ function resolvePromoAssetUrl(assetPath) {
 
 // ─── INITIALIZATION ───────────────────────────────────────────────────────────
 function initPromoBroadcastModule() {
-  // Check if opened by a customer clicking an automatic self-opt-out link (?u=... or ?optout=...)
+  // Check if opened by a customer clicking an automatic self-opt-out link (?u=...) or booking link (?book=/?b=)
   try {
     if (typeof window !== 'undefined' && window.location && window.location.search) {
       const params = new URLSearchParams(window.location.search);
@@ -724,9 +755,19 @@ function initPromoBroadcastModule() {
         initCustomerOptOutPortal(optToken);
         return;
       }
+      const bookSlug = (params.get('book') || params.get('b') || params.get('reserve') || '').trim();
+      if (bookSlug) {
+        const langQ = params.get('lang') ? ('&lang=' + encodeURIComponent(params.get('lang'))) : '';
+        const target = '../book/?c=' + encodeURIComponent(bookSlug) + langQ;
+        if (window.location && typeof window.location.replace === 'function') {
+          window.location.replace(target);
+        }
+        return;
+      }
     }
   } catch (_) {}
 
+  loadPromoBookingConfig();
   loadPromoAntiBanConfig();
   loadPromoOptOuts();
   loadPromoSendLog();
@@ -736,13 +777,18 @@ function initPromoBroadcastModule() {
   loadPromoPoster();
   renderPromoBroadcastUI();
   renderPromoAntiBanShieldUI();
+  renderPromoBookingConfigCard();
+  if (typeof window !== 'undefined' && window.pmgPromoBookings && typeof window.pmgPromoBookings.initHubBookings === 'function') {
+    window.pmgPromoBookings.initHubBookings();
+  }
   // Auto check OneDrive & Google Cloud sync (including customer self-opt-outs!) in background
   checkOneDriveSyncStatusQuiet();
   pullPromoOptOutsFromGoogleCloud(true).catch(() => {});
   pullPromoBroadcastFromGoogleCloud(true).catch(() => {});
   setTimeout(() => {
+    try { prewarmCampaignBookingShortUrl(promoActiveCampaign, true); } catch (_) {}
     try { prewarmUpcomingOptOutShortUrls(6); } catch (_) {}
-  }, 1200);
+  }, 800);
 }
 window.initPromoBroadcastModule = initPromoBroadcastModule;
 
@@ -1257,11 +1303,21 @@ function validatePhoneNumber(raw) {
   };
 }
 
+function getCleanBranchShortName() {
+  const raw = String((promoComposerState && promoComposerState.branchName) || 'Kota Sentosa').trim();
+  const stripped = raw.replace(/^pmg\s+pharmacy\s+/i, '').replace(/^pmg\s+/i, '').trim();
+  return stripped || 'Kota Sentosa';
+}
+
+function getFullBranchBrandName() {
+  return `PMG Pharmacy ${getCleanBranchShortName()}`;
+}
+
 function getFormattedContactString(lang) {
   const shop = promoComposerState.shopPhone || '+60149773924';
   const pharm = promoComposerState.pharmacistPhone || '01110990693';
   const pharmName = promoComposerState.pharmacistName || 'William';
-  const branch = promoComposerState.branchName || 'Kota Sentosa';
+  const branch = getCleanBranchShortName();
 
   if (lang === 'zh') {
     return `• PMG ${branch} 柜台：${shop}\n• 药剂师 ${pharmName}：${pharm}`;
@@ -1273,6 +1329,392 @@ function getFormattedContactString(lang) {
     return `• Branch Hotline: ${shop}\n• Pharmacist ${pharmName}: ${pharm}`;
   }
   return `• Cawangan: ${shop}\n• Farmasis ${pharmName}: ${pharm}`;
+}
+
+// ─── SHORT READABLE PROMO BOOKING LINK & NON-PII STAFF BOOKING CATALOG ───────
+function loadPromoBookingConfig() {
+  promoBookingConfigMap = {};
+  try {
+    const raw = localStorage.getItem(STORAGE_PROMO_BOOKING_CONFIG);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        promoBookingConfigMap = parsed;
+      }
+    }
+  } catch (_) {
+    promoBookingConfigMap = {};
+  }
+}
+
+function savePromoBookingConfig() {
+  try {
+    localStorage.setItem(STORAGE_PROMO_BOOKING_CONFIG, JSON.stringify(promoBookingConfigMap));
+  } catch (_) {}
+}
+
+function getCampaignBookingSlug(campaign) {
+  if (!campaign) return 'promo';
+  if (campaign.bookingSlug && typeof campaign.bookingSlug === 'string') {
+    return campaign.bookingSlug.trim().toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 18) || 'promo';
+  }
+  const saved = promoBookingConfigMap && promoBookingConfigMap[campaign.id];
+  if (saved && saved.slug) {
+    return String(saved.slug).trim().toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 18) || 'promo';
+  }
+  const base = String(campaign.id || campaign.productName || 'promo').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 18);
+  return base || 'promo';
+}
+
+function getDefaultBookableItemsForCampaign(campaign) {
+  if (!campaign || campaign.campaignType === 'health_screening') return [];
+  const promoP = Number(campaign.promoPrice ?? campaign.defaultPrice ?? 0) || 0;
+  const normalP = Number(campaign.normalPrice ?? campaign.defaultPrice ?? promoP) || promoP;
+  return [{
+    itemCode: String(campaign.productCode || '').trim(),
+    itemName: String(campaign.productName || campaign.name || 'Promo Item').trim(),
+    packSize: String(campaign.packSize || '').trim(),
+    promoPrice: promoP,
+    normalPrice: normalP,
+    active: true
+  }];
+}
+
+function getCampaignBookingConfig(campaign) {
+  if (!campaign) return { enabled: false, slug: 'promo', customShortUrl: '', items: [] };
+  if (campaign.campaignType === 'health_screening') {
+    return { enabled: false, slug: '', customShortUrl: '', items: [] };
+  }
+  const existing = (promoBookingConfigMap && promoBookingConfigMap[campaign.id]) || {};
+  const defaultItems = getDefaultBookableItemsForCampaign(campaign);
+  const items = (Array.isArray(existing.items) && existing.items.length > 0) ? existing.items : defaultItems;
+  return {
+    enabled: existing.enabled !== undefined ? Boolean(existing.enabled) : (campaign.bookingEnabled !== false),
+    slug: existing.slug || getCampaignBookingSlug(campaign),
+    customShortUrl: String(existing.customShortUrl || '').trim(),
+    items: items
+  };
+}
+
+function isCampaignBookingEnabled(campaign) {
+  if (!campaign) return false;
+  if (campaign.campaignType === 'health_screening') return false;
+  const cfg = getCampaignBookingConfig(campaign);
+  return cfg.enabled !== false;
+}
+
+function getPromoBookingPortalBaseUrl() {
+  let baseUrl = 'https://williamchai1.github.io/Pharmacy-Branch-Management-Hub/book/';
+  try {
+    if (typeof window !== 'undefined' && window.location && /^https?:/i.test(window.location.origin) && !/localhost|127\.0\.0\.1|pmg-hub\.local/i.test(window.location.hostname || '')) {
+      const pathStr = window.location.pathname || '';
+      if (pathStr.includes('/promo')) {
+        baseUrl = window.location.origin + pathStr.replace(/\/promo\/?.*$/, '/book/');
+      } else {
+        baseUrl = window.location.origin + pathStr.replace(/\/[^/]*$/, '/book/');
+      }
+    }
+  } catch (_) {}
+  return baseUrl;
+}
+
+function buildCampaignPromoBookingUrl(campaign) {
+  if (!campaign) return '';
+  if (campaign.campaignType === 'health_screening') {
+    return campaign.defaultBookingUrl || AIRDOC_BOOKING_URL;
+  }
+  const cfg = getCampaignBookingConfig(campaign);
+  if (cfg.customShortUrl && /^https?:\/\//i.test(cfg.customShortUrl)) {
+    return cfg.customShortUrl;
+  }
+  const slug = cfg.slug || getCampaignBookingSlug(campaign);
+  return `${getPromoBookingPortalBaseUrl()}?c=${encodeURIComponent(slug)}`;
+}
+
+function getCampaignBookingShortAlias(campaign) {
+  const slug = getCampaignBookingSlug(campaign).replace(/[^a-zA-Z0-9]/g, '_').slice(0, 18);
+  const alias = `pmg_ks01_${slug || 'promo'}`;
+  return /^[a-zA-Z0-9_]{5,30}$/.test(alias) ? alias : 'pmg_ks01_promo';
+}
+
+function getCampaignPromoBookingShortUrl(campaign) {
+  if (!campaign) return '';
+  if (campaign.campaignType === 'health_screening') {
+    const airUrl = campaign.defaultBookingUrl || AIRDOC_BOOKING_URL;
+    return (typeof window !== 'undefined' && typeof window.pmgGetCachedShortUrl === 'function')
+      ? (window.pmgGetCachedShortUrl(airUrl) || airUrl)
+      : airUrl;
+  }
+  const cfg = getCampaignBookingConfig(campaign);
+  if (cfg.customShortUrl && /^https?:\/\//i.test(cfg.customShortUrl)) {
+    return cfg.customShortUrl;
+  }
+  const rawUrl = buildCampaignPromoBookingUrl(campaign);
+  if (!rawUrl) return '';
+  if (typeof window !== 'undefined' && typeof window.pmgGetCachedShortUrl === 'function') {
+    return window.pmgGetCachedShortUrl(rawUrl) || rawUrl;
+  }
+  return rawUrl;
+}
+
+function prewarmCampaignBookingShortUrl(campaign, forceRender = true) {
+  if (!campaign || campaign.campaignType === 'health_screening') return Promise.resolve('');
+  if (!isCampaignBookingEnabled(campaign)) return Promise.resolve('');
+  const cfg = getCampaignBookingConfig(campaign);
+  if (cfg.customShortUrl && /^https?:\/\//i.test(cfg.customShortUrl)) return Promise.resolve(cfg.customShortUrl);
+  const rawUrl = buildCampaignPromoBookingUrl(campaign);
+  if (!rawUrl || typeof window === 'undefined' || typeof window.pmgShortenUrlsBatch !== 'function') {
+    return Promise.resolve(rawUrl);
+  }
+  const cached = (typeof window.pmgGetCachedShortUrl === 'function') ? window.pmgGetCachedShortUrl(rawUrl) : rawUrl;
+  if (cached && cached !== rawUrl) return Promise.resolve(cached);
+  const alias = getCampaignBookingShortAlias(campaign);
+  return window.pmgShortenUrlsBatch([rawUrl], {
+    timeoutMs: 3500,
+    aliases: { [rawUrl]: alias }
+  }).then(map => {
+    const shortUrl = (map && map[rawUrl]) || rawUrl;
+    if (forceRender && shortUrl && shortUrl !== rawUrl) {
+      renderPromoBookingConfigCard();
+      renderPromoChatPreview();
+    }
+    return shortUrl;
+  }).catch(() => rawUrl);
+}
+
+function buildBookingCtaBlock(langKey, bookingLink) {
+  if (!bookingLink) return '';
+  const fullBrand = getFullBranchBrandName();
+  if (langKey === 'zh') {
+    return `🛒 *在线预订 / 保留存货（${fullBrand}）：*\n👉 ${bookingLink}`;
+  }
+  if (langKey === 'en') {
+    return `🛒 *Reserve / Book Promo Stock Online (${fullBrand}):*\n👉 ${bookingLink}`;
+  }
+  if (langKey === 'bilingual') {
+    return `🛒 *Tempah Stok Online / 在线预订留货 (${fullBrand}):*\n👉 ${bookingLink}`;
+  }
+  return `🛒 *Tempah / Simpan Stok Online (${fullBrand}):*\n👉 ${bookingLink}`;
+}
+
+function ensurePromoMessageBrandAndBooking(rawMsg, ctx) {
+  let msg = String(rawMsg || '').replace(/\uFFFD/g, '•').trim();
+  if (!msg) return msg;
+  const fullBrand = (ctx && ctx.fullBrand) || getFullBranchBrandName();
+  const cleanBranch = (ctx && ctx.cleanBranch) || getCleanBranchShortName();
+  const langKey = (ctx && ctx.langKey) || 'bm';
+  const isHealthScreening = Boolean(ctx && ctx.isHealthScreening);
+  const bookingEnabled = Boolean(ctx && ctx.bookingEnabled);
+  const bookingLink = String((ctx && ctx.bookingLink) || '').trim();
+  const rawBookingUrl = String((ctx && ctx.rawBookingUrl) || '').trim();
+
+  // Deduplicate any accidental double "PMG Pharmacy PMG Pharmacy"
+  msg = msg.replace(/PMG\s+Pharmacy\s+PMG\s+Pharmacy/gi, 'PMG Pharmacy');
+
+  // 1. Mandatory Brand Guardrail: EVERY WhatsApp message MUST clearly mention PMG Pharmacy Kota Sentosa
+  const hasBrandPrefix = /pmg\s+pharmacy/i.test(msg);
+  const hasBranchName = msg.toLowerCase().includes(cleanBranch.toLowerCase());
+  if (!hasBrandPrefix || !hasBranchName) {
+    msg = `🏥 *${fullBrand}*\n\n${msg}`;
+  }
+
+  // 2. Mandatory Booking Link Guardrail (when booking enabled for product promo or health screening)
+  if (bookingEnabled && bookingLink) {
+    const alreadyHasLink = msg.includes(bookingLink) || (rawBookingUrl && msg.includes(rawBookingUrl));
+    if (!alreadyHasLink) {
+      const cta = isHealthScreening
+        ? `📅 ${bookingLink}`
+        : buildBookingCtaBlock(langKey, bookingLink);
+      msg = `${msg}\n\n${cta}`;
+    }
+  }
+
+  // Clean up excessive blank lines while preserving clean paragraph breaks
+  msg = msg.replace(/\n{3,}/g, '\n\n').trim();
+  return msg;
+}
+
+// Publish strictly NON-PII promo booking item catalog to PMG_PROMO_BOOKING_CATALOG_KS01
+async function publishPromoBookingCatalogToCloud(silent = true) {
+  if (typeof fetch !== 'function') return false;
+  try {
+    const campaignsPayload = {};
+    (promoCampaigns || []).forEach(c => {
+      if (!c || c.campaignType === 'health_screening') return;
+      const cfg = getCampaignBookingConfig(c);
+      if (!cfg.enabled) return;
+      // STRICT PDPA: NEVER include c.customers or any customer PII!
+      campaignsPayload[c.id] = {
+        campaignId: c.id,
+        slug: cfg.slug,
+        campaignName: c.name || c.productName || '',
+        promoPeriod: c.defaultPromoPeriod || '',
+        promoPeriodEn: c.defaultPromoPeriodEn || c.defaultPromoPeriod || '',
+        promoPeriodBm: c.defaultPromoPeriodBm || c.defaultPromoPeriod || '',
+        promoPeriodZh: c.defaultPromoPeriodZh || c.defaultPromoPeriod || '',
+        items: (cfg.items || []).filter(it => it && it.active !== false).map(it => ({
+          itemCode: String(it.itemCode || '').trim(),
+          itemName: String(it.itemName || '').trim(),
+          packSize: String(it.packSize || '').trim(),
+          promoPrice: Number(it.promoPrice) || 0,
+          normalPrice: Number(it.normalPrice) || 0,
+          active: true
+        }))
+      };
+    });
+    const catalogObj = {
+      version: '1.0',
+      branch: 'KS01',
+      branchName: getFullBranchBrandName(),
+      updatedAt: new Date().toISOString(),
+      campaigns: campaignsPayload
+    };
+    const res = await fetch(PMG_PROMO_CLOUD_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        branch: PROMO_BOOKING_CATALOG_VAULT_KEY,
+        schedule: catalogObj,
+        updatedBy: `PMG Promo Catalog (${promoComposerState.pharmacistName || 'Staff'})`
+      }),
+      redirect: 'follow'
+    });
+    if (!res || !res.ok) return false;
+    if (!silent) showPromoToast('✅ Public promo booking catalog synced to Google Cloud!');
+    return true;
+  } catch (err) {
+    console.warn('[PMG Promo Booking Catalog] Cloud push error:', err && err.message ? err.message : err);
+    return false;
+  }
+}
+
+function renderPromoBookingConfigCard() {
+  if (typeof document === 'undefined' || !promoActiveCampaign) return;
+  const card = document.getElementById('promoBookingConfigCard');
+  if (!card) return;
+  const isHealth = promoActiveCampaign.campaignType === 'health_screening';
+  const enabledCb = document.getElementById('promoBookingEnabledCheckbox');
+  const linkInput = document.getElementById('promoShortBookingLinkInput');
+  const customInput = document.getElementById('promoCustomShortUrlInput');
+  const testLinkBtn = document.getElementById('promoTestBookingPortalLink');
+  const itemsListEl = document.getElementById('promoBookingItemsList');
+
+  if (isHealth) {
+    if (enabledCb) { enabledCb.checked = true; enabledCb.disabled = true; }
+    const airUrl = getCampaignPromoBookingShortUrl(promoActiveCampaign);
+    if (linkInput) linkInput.value = airUrl;
+    if (testLinkBtn) testLinkBtn.href = airUrl;
+    if (customInput) { customInput.value = ''; customInput.disabled = true; }
+    if (itemsListEl) itemsListEl.innerHTML = '<div class="text-[11px] text-slate-500">Uses AirDoc Patient Health Screening Booking Portal.</div>';
+    return;
+  }
+
+  const cfg = getCampaignBookingConfig(promoActiveCampaign);
+  const shortUrl = getCampaignPromoBookingShortUrl(promoActiveCampaign);
+  if (enabledCb) { enabledCb.disabled = false; enabledCb.checked = cfg.enabled; }
+  if (linkInput) linkInput.value = shortUrl;
+  if (testLinkBtn) testLinkBtn.href = buildCampaignPromoBookingUrl(promoActiveCampaign);
+  if (customInput) {
+    customInput.disabled = false;
+    if (document.activeElement !== customInput) customInput.value = cfg.customShortUrl || '';
+  }
+  if (itemsListEl) {
+    itemsListEl.innerHTML = (cfg.items || []).map((it, idx) => `
+      <div class="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-[11px]">
+        <div class="min-w-0">
+          <div class="font-bold text-slate-800 truncate">${escHtml(it.itemName)}</div>
+          <div class="text-[10px] text-emerald-700 font-semibold">
+            Promo RM ${Number(it.promoPrice || 0).toFixed(2)}${Number(it.normalPrice) > Number(it.promoPrice) ? ` <span class="line-through text-slate-400">RM ${Number(it.normalPrice).toFixed(2)}</span>` : ''}${it.packSize ? ` · ${escHtml(it.packSize)}` : ''}
+          </div>
+        </div>
+        ${(cfg.items.length > 1) ? `<button type="button" onclick="removeBookableItemFromActiveCampaign(${idx})" class="text-rose-500 hover:text-rose-700 font-bold px-1.5 cursor-pointer" title="Remove item">&times;</button>` : ''}
+      </div>
+    `).join('');
+  }
+}
+
+function toggleCampaignBookingEnabled(checked) {
+  if (!promoActiveCampaign || promoActiveCampaign.campaignType === 'health_screening') return;
+  const cfg = getCampaignBookingConfig(promoActiveCampaign);
+  promoBookingConfigMap[promoActiveCampaign.id] = Object.assign({}, cfg, { enabled: Boolean(checked) });
+  savePromoBookingConfig();
+  renderPromoBookingConfigCard();
+  renderPromoChatPreview();
+  publishPromoBookingCatalogToCloud(true).catch(() => {});
+}
+
+function updateCampaignCustomShortUrl(val) {
+  if (!promoActiveCampaign || promoActiveCampaign.campaignType === 'health_screening') return;
+  const cfg = getCampaignBookingConfig(promoActiveCampaign);
+  promoBookingConfigMap[promoActiveCampaign.id] = Object.assign({}, cfg, { customShortUrl: String(val || '').trim() });
+  savePromoBookingConfig();
+  renderPromoBookingConfigCard();
+  renderPromoChatPreview();
+}
+
+async function shortenActiveCampaignBookingLinkNow() {
+  if (!promoActiveCampaign) return;
+  const shortUrl = await prewarmCampaignBookingShortUrl(promoActiveCampaign, true);
+  renderPromoBookingConfigCard();
+  renderPromoChatPreview();
+  showPromoToast(`🔗 Short booking link ready: ${shortUrl}`);
+}
+
+function copyActiveCampaignBookingLink() {
+  if (!promoActiveCampaign) return;
+  const url = getCampaignPromoBookingShortUrl(promoActiveCampaign);
+  if (!url) return;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+  } catch (_) {}
+  showPromoToast(`📋 Copied short booking link: ${url}`);
+}
+
+function addBookableItemToActiveCampaign() {
+  if (!promoActiveCampaign || promoActiveCampaign.campaignType === 'health_screening') return;
+  const nameEl = document.getElementById('promoNewBookItemName');
+  const priceEl = document.getElementById('promoNewBookItemPrice');
+  const normEl = document.getElementById('promoNewBookItemNormalPrice');
+  const packEl = document.getElementById('promoNewBookItemPack');
+  const itemName = (nameEl && nameEl.value || '').trim();
+  const promoPrice = parseFloat(priceEl && priceEl.value || '0') || 0;
+  const normalPrice = parseFloat(normEl && normEl.value || '0') || promoPrice;
+  const packSize = (packEl && packEl.value || '').trim();
+  if (!itemName) {
+    showPromoToast('Please enter a promo item name to add.');
+    return;
+  }
+  const cfg = getCampaignBookingConfig(promoActiveCampaign);
+  const nextItems = (cfg.items || []).concat([{
+    itemCode: 'ITEM-' + Date.now().toString(36).slice(-4).toUpperCase(),
+    itemName,
+    packSize,
+    promoPrice,
+    normalPrice,
+    active: true
+  }]);
+  promoBookingConfigMap[promoActiveCampaign.id] = Object.assign({}, cfg, { items: nextItems });
+  savePromoBookingConfig();
+  if (nameEl) nameEl.value = '';
+  if (priceEl) priceEl.value = '';
+  if (normEl) normEl.value = '';
+  if (packEl) packEl.value = '';
+  renderPromoBookingConfigCard();
+  publishPromoBookingCatalogToCloud(false).catch(() => {});
+}
+
+function removeBookableItemFromActiveCampaign(idx) {
+  if (!promoActiveCampaign || promoActiveCampaign.campaignType === 'health_screening') return;
+  const cfg = getCampaignBookingConfig(promoActiveCampaign);
+  const nextItems = (cfg.items || []).filter((_, i) => i !== Number(idx));
+  if (nextItems.length === 0) return;
+  promoBookingConfigMap[promoActiveCampaign.id] = Object.assign({}, cfg, { items: nextItems });
+  savePromoBookingConfig();
+  renderPromoBookingConfigCard();
+  publishPromoBookingCatalogToCloud(true).catch(() => {});
 }
 
 // ─── TEMPLATE & MESSAGE GENERATOR ─────────────────────────────────────────────
@@ -1566,7 +2008,9 @@ const PROMO_DYNAMIC_STYLES = {
 📍 PMG Pharmacy {branch}
 {contact}
 
-{Kalau anda mahu kami simpankan stok dulu|Jika berminat untuk tempah atau simpan stok awal}, {boleh balas mesej ini ya|balas YA sahaja di sini ya}. {Terima kasih & semoga sihat selalu!|Jaga kesihatan sentiasa!}`,
+{booking_cta}
+
+{Kalau anda mahu kami simpankan stok dulu|Jika berminat untuk tempah atau simpan stok awal}, {boleh klik pautan tempahan di atas atau balas mesej ini ya|tempah di link atas atau balas YA sahaja di sini ya}. {Terima kasih & semoga sihat selalu!|Jaga kesihatan sentiasa!}`,
 
     // Style 1: Short & Direct Heads-Up
     `{greeting} {name} 👋
@@ -1578,7 +2022,9 @@ const PROMO_DYNAMIC_STYLES = {
 {Boleh terus datang ke|Singgah sahaja di} PMG Pharmacy {branch}, atau hubungi kami di:
 {contact}
 
-{Nak kami asingkan stok siap-siap untuk anda?|Perlu kami simpankan dulu sebelum habis stok?} {Balas sahaja mesej ini ya!|Boleh terus reply di sini ya.}`,
+{booking_cta}
+
+{Nak kami asingkan stok siap-siap untuk anda?|Perlu kami simpankan dulu sebelum habis stok?} {Tempah terus di pautan atas atau balas mesej ini ya!|Boleh klik pautan tempahan atau reply di sini ya.}`,
 
     // Style 2: Pharmacist Care Update
     `{greeting} {name}, {ini mesej ringkas daripada pasukan Farmasis William|salam daripada pasukan farmasi kami} di PMG Pharmacy {branch}.
@@ -1591,13 +2037,16 @@ const PROMO_DYNAMIC_STYLES = {
 *Tempoh:*
 {promo_period}
 
-{Jika anda ingin membuat pertanyaan atau simpan stok|Kalau mahu kami tolong simpankan stok untuk anda}, boleh terus balas WhatsApp ini atau hubungi:
+📍 PMG Pharmacy {branch}
+{Jika anda ingin membuat pertanyaan atau simpan stok|Kalau mahu kami tolong simpankan stok untuk anda}, boleh tempah online atau hubungi:
 {contact}
 
-{Semoga anda sekeluarga sentiasa sihat dan ceria!|Terima kasih atas sokongan anda selama ini!}`,
+{booking_cta}
+
+{Semoga anda sekeluarga sentiasa sihat dan ceria!|Terima kasih atas sokongan anda selama ini!} — PMG Pharmacy {branch}`,
 
     // Style 3: Loyalty Appreciation Note
-    `{greeting} {name}! {Apa khabar?|Harap anda sihat hari ini.}
+    `{greeting} {name}, salam mesra daripada PMG Pharmacy {branch}! {Apa khabar?|Harap anda sihat hari ini.}
 
 {history_note}. Sebagai tanda penghargaan daripada PMG Pharmacy {branch}, ada {tawaran khas|keistimewaan ahli} untuk *{product}*:
 
@@ -1609,7 +2058,9 @@ const PROMO_DYNAMIC_STYLES = {
 📍 *Cawangan:* PMG Pharmacy {branch}
 {contact}
 
-{Stok agak terhad kali ini — balas mesej ini jika anda ingin kami reserve dulu ya.|Kalau nak kami ketepikan stok untuk pickup atau penghantaran, boleh terus reply ya.}`,
+{booking_cta}
+
+{Stok agak terhad kali ini — tempah di pautan atas atau balas mesej ini jika anda ingin kami reserve dulu ya.|Kalau nak kami ketepikan stok untuk pickup atau penghantaran, boleh tempah melalui link atas atau terus reply ya.}`,
 
     // Style 4: Quick Stock Reservation Check
     `{greeting} {name}, {salam mesra|hello} dari PMG Pharmacy {branch}.
@@ -1618,13 +2069,15 @@ const PROMO_DYNAMIC_STYLES = {
 
 {offer_details}
 
-*Hubungi / Tempahan:*
+📍 *PMG Pharmacy {branch} — Hubungi / Tempahan:*
 {contact}
 
-{Jika mahu kami simpankan stok supaya tidak kehabisan, balas YA sahaja di WhatsApp ini ya.|Boleh balas mesej ini bila-bila masa jika nak kami simpankan untuk anda.} {Terima kasih!|Semoga hari anda indah!}`,
+{booking_cta}
+
+{Jika mahu kami simpankan stok supaya tidak kehabisan, tempah di link atas atau balas YA sahaja di WhatsApp ini ya.|Boleh tempah online di atas atau balas mesej ini bila-bila masa ya.} {Terima kasih!|Semoga hari anda indah!}`,
 
     // Style 5: Warm Reminder Before Promo Day
-    `{greeting} {name}, {harap hari anda berjalan lancar|semoga sentiasa sihat dan ceria} 🌿
+    `{greeting} {name}, salam daripada PMG Pharmacy {branch} — {harap hari anda berjalan lancar|semoga sentiasa sihat dan ceria} 🌿
 
 {Kami dari kaunter|Pasukan} PMG Pharmacy {branch} ingin beri {peringatan awal|makluman awal} untuk *{product}* sempena *{promo_period}*:
 
@@ -1633,10 +2086,12 @@ const PROMO_DYNAMIC_STYLES = {
 {Boleh walk-in terus ke|Jumpa kami di} PMG Pharmacy {branch} atau WhatsApp kami:
 {contact}
 
-{Kalau takut terlepas atau habis stok, balas sahaja mesej ini untuk kami asingkan ya.|Ada sebarang soalan tentang produk atau harga? Balas di sini sahaja ya!}`,
+{booking_cta}
+
+{Kalau takut terlepas atau habis stok, klik link tempahan di atas atau balas sahaja mesej ini untuk kami asingkan ya.|Ada sebarang soalan tentang produk atau harga? Balas di sini sahaja ya!}`,
 
     // Style 6: Morning Counter Greeting
-    `{greeting} {name} 😊
+    `{greeting} {name}, salam dari kaunter PMG Pharmacy {branch} 😊
 
 {Dari pasukan|Salam mesra daripada} PMG Pharmacy {branch}, {kami ingin kongsikan berita baik|ada tawaran istimewa yang rugi kalau terlepas}. {history_note} — khas untuk *{product}*:
 
@@ -1646,10 +2101,13 @@ const PROMO_DYNAMIC_STYLES = {
 📅 *Hari Promosi:*
 {promo_period}
 
+📍 PMG Pharmacy {branch}
 {Sebarang tempahan awal atau pertanyaan boleh hubungi:|Hubungi kami di:}
 {contact}
 
-{Berapa kotak anda nak kami simpankan dulu?|Berminat untuk kami reserve stok awal sebelum hari promosi?}`,
+{booking_cta}
+
+{Berapa kotak anda nak kami simpankan dulu? Boleh tempah di pautan atas ya!|Berminat untuk kami reserve stok awal sebelum hari promosi?}`,
 
     // Style 7: Concise Member Privilege Note
     `{greeting} {name}, {ini info ahli khas|perkongsian istimewa} daripada PMG Pharmacy {branch}.
@@ -1661,7 +2119,9 @@ Untuk *{product}* (*{promo_period}*):
 📍 *PMG Pharmacy {branch}*
 {contact}
 
-{Stok terhad — siapa cepat dia dapat. Balas mesej ini jika anda perlukan bantuan simpan stok ya!|Jika anda merancang untuk singgah atau nak penghantaran, boleh beritahu kami awal di sini ya. Terima kasih!}`
+{booking_cta}
+
+{Stok terhad — siapa cepat dia dapat. Tempah online di pautan atas atau balas mesej ini jika anda perlukan bantuan simpan stok ya!|Jika anda merancang untuk singgah atau nak penghantaran, boleh tempah awal di pautan atas atau beritahu kami di sini ya. Terima kasih!}`
   ],
 
   zh: [
@@ -1678,7 +2138,9 @@ Untuk *{product}* (*{promo_period}*):
 📍 PMG Pharmacy {branch}
 {contact}
 
-{如果需要我们提前帮您留货|想先预留存货的话}，{直接回复这个信息就可以了|回复“要”就能帮您先留着}。{祝您和家人身体健康！|谢谢您一直以来的支持！}`,
+{booking_cta}
+
+{如果需要我们提前帮您留货|想先预留存货的话}，{点击上方链接在线预留或直接回复这个信息就可以了|点链接预订或回复“要”就能帮您先留着}。{祝您和家人身体健康！|谢谢您一直以来的支持！}`,
 
     // Style 1: Short & Direct Heads-Up
     `{greeting} {name} 👋
@@ -1690,7 +2152,9 @@ PMG Pharmacy {branch} {简单通知您一声|发个短讯告诉您}：*{product}
 欢迎到 PMG Pharmacy {branch} 门店，或直接联系我们：
 {contact}
 
-{需要帮您先保留几份吗？|要不要提前帮您留货，免得卖完？}{随时回复我们就可以哦！|直接回复这里就行。}`,
+{booking_cta}
+
+{需要帮您先保留几份吗？|要不要提前帮您留货，免得卖完？}{点上方链接预留或随时回复我们就可以哦！|直接在线留货或回复这里就行。}`,
 
     // Style 2: Pharmacist Care Update
     `{greeting} {name}，这里是 PMG Pharmacy {branch} {William 药剂师团队|药剂行团队}。
@@ -1703,13 +2167,16 @@ PMG Pharmacy {branch} {简单通知您一声|发个短讯告诉您}：*{product}
 *活动日期：*
 {promo_period}
 
-{如果家里快喝完了，或想先留货/安排送货|如需预留存货或有任何健康疑问}，欢迎直接回复这条 WhatsApp，或联系：
+📍 PMG Pharmacy {branch}
+{如果家里快喝完了，或想先留货/安排送货|如需预留存货或有任何健康疑问}，欢迎在线预订或联系：
 {contact}
 
-{祝您平安健康，事事顺心！|感谢您对我们的信任！}`,
+{booking_cta}
+
+{祝您平安健康，事事顺心！|感谢您一直以来的信任！} — PMG Pharmacy {branch}`,
 
     // Style 3: Loyalty Appreciation Note
-    `{greeting} {name}！{最近还好吗？|祝您今天愉快。}
+    `{greeting} {name}，这里是 PMG Pharmacy {branch}！{最近还好吗？|祝您今天愉快。}
 
 {history_note}。为了回馈 PMG Pharmacy {branch} 的顾客，*{product}* 特别推出以下优惠：
 
@@ -1721,7 +2188,9 @@ PMG Pharmacy {branch} {简单通知您一声|发个短讯告诉您}：*{product}
 📍 *门店：* PMG Pharmacy {branch}
 {contact}
 
-{这次优惠名额和存货有限，有需要的话回复一下，我们先帮您留着哦。|如果需要预留或送货上门，直接回复信息通知我们即可。}`,
+{booking_cta}
+
+{这次优惠名额和存货有限，有需要的话点击上方链接预留或回复一下，我们先帮您留着哦。|如果需要预留或送货上门，点击链接留货或直接回复信息通知我们即可。}`,
 
     // Style 4: Quick Stock Reservation Check
     `{greeting} {name}，PMG Pharmacy {branch} {向您问好|问候您}。
@@ -1730,13 +2199,15 @@ PMG Pharmacy {branch} {简单通知您一声|发个短讯告诉您}：*{product}
 
 {offer_details}
 
-*预留 / 咨询联系：*
+📍 *PMG Pharmacy {branch} 预留 / 咨询联系：*
 {contact}
 
-{怕当天卖完的话，现在回复我们就能提前帮您留货哦。|有需要随时回复这个 WhatsApp 就行，谢谢您！}`,
+{booking_cta}
+
+{怕当天卖完的话，点上方链接就能在线留货，或回复我们也行哦。|有需要随时点击上方链接预订或回复这个 WhatsApp，谢谢您！}`,
 
     // Style 5: Warm Reminder Before Promo Day
-    `{greeting} {name}，{希望您最近一切安好|祝您和家人天天开心} 🌿
+    `{greeting} {name}，PMG Pharmacy {branch} 问候您 — {希望您最近一切安好|祝您和家人天天开心} 🌿
 
 PMG Pharmacy {branch} 提前提醒您，*{promo_period}* 将有 *{product}* 的{专属特惠|特别优惠}：
 
@@ -1745,10 +2216,12 @@ PMG Pharmacy {branch} 提前提醒您，*{promo_period}* 将有 *{product}* 的{
 欢迎当天亲临 PMG Pharmacy {branch}，或直接联系：
 {contact}
 
-{怕错过或担心现场卖完的话，直接回复告诉我们想留几盒就可以哦！|想先了解更多详情或预留存货，欢迎随时回复我们。}`,
+{booking_cta}
+
+{怕错过或担心现场卖完的话，点击上方链接在线预留或直接回复告诉我们想留几盒就可以哦！|想先了解更多详情或预留存货，欢迎点击上方链接或随时回复我们。}`,
 
     // Style 6: Morning Counter Greeting
-    `{greeting} {name} 😊
+    `{greeting} {name}，PMG Pharmacy {branch} 柜台向您问好 😊
 
 这里是我们 PMG Pharmacy {branch} 柜台发来的{贴心提醒|好消息通知}。{history_note}，趁着这次 *{product}* 有活动，赶快通知您：
 
@@ -1758,10 +2231,13 @@ PMG Pharmacy {branch} 提前提醒您，*{promo_period}* 将有 *{product}* 的{
 📅 *活动日期：*
 {promo_period}
 
+📍 PMG Pharmacy {branch}
 *联系我们：*
 {contact}
 
-{需要我们提前帮您留几盒吗？回复数量就行，谢谢您的支持！|如果想安排当天自取或送货，随时在这里回复我们哦！}`,
+{booking_cta}
+
+{需要我们提前帮您留几盒吗？点上方链接预订或回复数量就行，谢谢您的支持！|如果想安排当天自取或送货，点链接留货或随时在这里回复我们哦！}`,
 
     // Style 7: Concise Member Privilege Note
     `{greeting} {name}，跟您分享一个来自 PMG Pharmacy {branch} 的{会员专属消息|限时好康}：
@@ -1773,7 +2249,9 @@ PMG Pharmacy {branch} 提前提醒您，*{promo_period}* 将有 *{product}* 的{
 📍 *PMG Pharmacy {branch}*
 {contact}
 
-{存货有限，售完即止。有需要先留货的话，直接回复这个 WhatsApp 通知我们即可！|有任何疑问欢迎直接回复咨询，祝您身体健康！}`
+{booking_cta}
+
+{存货有限，售完即止。有需要先留货的话，点击上方链接在线预留或直接回复这个 WhatsApp 通知我们即可！|有任何疑问欢迎直接回复咨询，祝您身体健康！}`
   ],
 
   en: [
@@ -1790,7 +2268,9 @@ PMG Pharmacy {branch} 提前提醒您，*{promo_period}* 将有 *{product}* 的{
 📍 PMG Pharmacy {branch}
 {contact}
 
-{Would you like us to set stock aside for you?|Just reply YES if you'd like us to reserve stock before it runs out.} {Wishing you great health!|Thank you for your support!}`,
+{booking_cta}
+
+{Would you like us to set stock aside for you? Tap the booking link above or reply here!|Tap the booking link above or reply YES if you'd like us to reserve stock before it runs out.} {Wishing you great health!|Thank you for your support!}`,
 
     // Style 1: Short & Direct Heads-Up
     `{greeting} {name} 👋
@@ -1802,7 +2282,9 @@ Quick {heads-up|update} from PMG Pharmacy {branch}: *{product}* will be on {spec
 Drop by PMG Pharmacy {branch} or reach us here:
 {contact}
 
-{Let us know if you'd like us to hold a tin for you!|Feel free to reply here to reserve ahead.}`,
+{booking_cta}
+
+{Reserve online using the link above or let us know if you'd like us to hold stock for you!|Feel free to book via the link above or reply here to reserve ahead.}`,
 
     // Style 2: Pharmacist Care Update
     `{greeting} {name}, {warm regards|greetings} from Pharmacist William & the team at PMG Pharmacy {branch}.
@@ -1815,13 +2297,16 @@ Drop by PMG Pharmacy {branch} or reach us here:
 *Validity:*
 {promo_period}
 
-{If you're running low or would like us to reserve stock or arrange delivery|Just reply directly here if you'd like us to keep stock ready for you}:
+📍 PMG Pharmacy {branch}
+{If you're running low or would like us to reserve stock or arrange delivery|Just reserve online or reply directly here if you'd like us to keep stock ready for you}:
 {contact}
 
-{Stay healthy and well!|Thank you for trusting PMG Pharmacy!}`,
+{booking_cta}
+
+{Stay healthy and well!|Thank you for trusting us always!} — PMG Pharmacy {branch}`,
 
     // Style 3: Loyalty Appreciation Note
-    `{greeting} {name}! {Hope you're doing well today.|Hope everything is going smoothly for you.}
+    `{greeting} {name}, greetings from PMG Pharmacy {branch}! {Hope you're doing well today.|Hope everything is going smoothly for you.}
 
 {history_note}. As a thank-you from PMG Pharmacy {branch}, here is our upcoming offer for *{product}*:
 
@@ -1833,7 +2318,9 @@ Drop by PMG Pharmacy {branch} or reach us here:
 📍 *Outlet:* PMG Pharmacy {branch}
 {contact}
 
-{Stocks are limited this round — feel free to reply if you'd like us to reserve yours.|Reply anytime if you'd like pickup reservation or delivery.}`,
+{booking_cta}
+
+{Stocks are limited this round — tap the booking link above or reply if you'd like us to reserve yours.|Book via the link above or reply anytime for pickup reservation or delivery.}`,
 
     // Style 4: Quick Stock Reservation Check
     `{greeting} {name}, checking in from PMG Pharmacy {branch}.
@@ -1842,10 +2329,12 @@ Drop by PMG Pharmacy {branch} or reach us here:
 
 {offer_details}
 
-*Contact / Reservations:*
+📍 *PMG Pharmacy {branch} — Contact / Reservations:*
 {contact}
 
-{Just reply YES here if you'd like us to keep stock aside for you.|Reply anytime if we can help reserve this for you — thank you!}`
+{booking_cta}
+
+{Tap the booking link above or reply YES here if you'd like us to keep stock aside for you.|Book online above or reply anytime if we can help reserve this for you — thank you!}`
   ],
 
   bilingual: [
@@ -1861,20 +2350,24 @@ Drop by PMG Pharmacy {branch} or reach us here:
 📍 PMG Pharmacy {branch}
 {contact}
 
-{Balas mesej ini jika nak simpan stok dulu / 如需提前留货请直接回复此信息哦！|Reply YA untuk tempahan awal / 回复“要”即可帮您先留货！}`,
+{booking_cta}
+
+{Tempah di pautan atas atau balas mesej ini jika nak simpan stok dulu / 点击上方链接预订或直接回复此信息留货哦！|Klik link atas atau reply YA untuk tempahan awal / 点链接或回复“要”即可帮您先留货！}`,
 
     `{greeting} {name} 👋
 
-Makluman ringkas dari PMG Pharmacy {branch} / 简短通知您：*{product}* ({promo_period}):
+Makluman ringkas dari PMG Pharmacy {branch} / 来自 PMG Pharmacy {branch} 的简短通知：*{product}* ({promo_period}):
 
 {offer_details}
 
-*Hubungi / 联系我们:*
+📍 *PMG Pharmacy {branch} — Hubungi / 联系我们:*
 {contact}
 
-{Ingin kami simpan stok untuk anda? / 需要帮您先预留存货吗？} {Balas sahaja di sini ya / 直接回复即可，谢谢！}`,
+{booking_cta}
 
-    `{greeting} {name}, salam daripada pasukan Farmasis William di PMG Pharmacy {branch}（William 药剂师团队）.
+{Ingin kami simpan stok untuk anda? / 需要帮您先预留存货吗？} {Tempah di link atas atau balas di sini ya / 点击链接或直接回复即可，谢谢！}`,
+
+    `{greeting} {name}, salam daripada pasukan Farmasis William di PMG Pharmacy {branch}（PMG Pharmacy {branch} William 药剂师团队）.
 
 {history_note} — *{product}*:
 
@@ -1883,9 +2376,12 @@ Makluman ringkas dari PMG Pharmacy {branch} / 简短通知您：*{product}* ({pr
 🗓️ *Tempoh / 日期:*
 {promo_period}
 
+📍 PMG Pharmacy {branch}
 {contact}
 
-{Semoga sihat selalu! Balas mesej ini jika perlu simpan stok / 祝您身体健康，如需留货欢迎直接回复！}`
+{booking_cta}
+
+{Semoga sihat selalu! Tempah di link atas atau balas mesej ini / 祝您身体健康，点击上方链接预订或直接回复留货！}`
   ]
 };
 
@@ -1969,10 +2465,20 @@ function generatePersonalizedMessage(customer, options = {}) {
   const effLang = getCustomerEffectiveLanguage(customer);
   const langKey = (effLang === 'zh' || effLang === 'en' || effLang === 'bilingual') ? effLang : 'bm';
 
+  const cleanBranch = getCleanBranchShortName();
+  const fullBrand = getFullBranchBrandName();
+  const isHealthScreening = Boolean(promoActiveCampaign && promoActiveCampaign.campaignType === 'health_screening');
+  const bookingEnabled = isHealthScreening || isCampaignBookingEnabled(promoActiveCampaign);
+  const rawBookingUrl = bookingEnabled ? buildCampaignPromoBookingUrl(promoActiveCampaign) : '';
+  const bookingLink = bookingEnabled ? getCampaignPromoBookingShortUrl(promoActiveCampaign) : '';
+  const bookingCta = (bookingEnabled && bookingLink && !isHealthScreening) ? buildBookingCtaBlock(langKey, bookingLink) : '';
+
   // Return bespoke per-customer AI rewrite if available (unless forceClassic / ignoreSingleRewrite)
   const rewriteKey = `${promoActiveCampaign.id || ''}::${customer.id || ''}`;
   if (!options.forceClassic && !options.ignoreSingleRewrite && promoCustomerAiRewriteMap && promoCustomerAiRewriteMap[rewriteKey]) {
-    let customAiMsg = String(promoCustomerAiRewriteMap[rewriteKey]).replace(/\uFFFD/g, '•').trim();
+    let customAiMsg = ensurePromoMessageBrandAndBooking(promoCustomerAiRewriteMap[rewriteKey], {
+      langKey, fullBrand, cleanBranch, bookingEnabled, bookingLink, rawBookingUrl, isHealthScreening
+    });
     if (!options.omitOptOutFooter) {
       customAiMsg += getCustomerOptOutFooter(customer, langKey);
     }
@@ -2049,11 +2555,10 @@ function generatePersonalizedMessage(customer, options = {}) {
       promoPeriod = `${promoActiveCampaign.defaultPromoPeriodBm}\n${promoActiveCampaign.defaultPromoPeriodZh}`;
     }
   }
-  const branch = promoComposerState.branchName || 'Kota Sentosa';
+  const branch = cleanBranch;
   const contact = getFormattedContactString(effLang);
   const shopPhone = promoComposerState.shopPhone || '+60149773924';
   const pharmacistPhone = promoComposerState.pharmacistPhone || '01110990693';
-  const bookingLink = (promoActiveCampaign && promoActiveCampaign.defaultBookingUrl) || AIRDOC_BOOKING_URL;
   const lastDate = customer.lastDate || 'Sebelum ini';
   const greeting = getTimeOfDayGreeting(langKey, options.refDate || null);
   const historyNote = getCustomerHistoryContext(customer, langKey);
@@ -2078,8 +2583,14 @@ function generatePersonalizedMessage(customer, options = {}) {
     .replace(/\{contact\}/g, contact)
     .replace(/\{shop_phone\}/g, shopPhone)
     .replace(/\{pharmacist_phone\}/g, pharmacistPhone)
+    .replace(/\{booking_cta\}/g, bookingCta)
     .replace(/\{booking_link\}/g, bookingLink)
     .replace(/\{last_date\}/g, lastDate);
+
+  // Mandatory runtime guardrail: ensure PMG Pharmacy Kota Sentosa brand & booking link are always present
+  msg = ensurePromoMessageBrandAndBooking(msg, {
+    langKey, fullBrand, cleanBranch, bookingEnabled, bookingLink, rawBookingUrl, isHealthScreening
+  });
 
   // Append polite customer opt-out footer (unless disabled or forceClassic)
   if (!options.omitOptOutFooter && !options.forceClassic) {
@@ -2097,6 +2608,7 @@ function renderPromoBroadcastUI() {
   renderPromoCampaignHeader();
   renderPromoKpis();
   renderPromoComposer();
+  renderPromoBookingConfigCard();
   renderPromoCustomerTable();
   if (typeof renderPromoFy2027GrowthStudio === 'function') renderPromoFy2027GrowthStudio();
   updateSyncBadgeState();
@@ -2121,7 +2633,16 @@ function renderPromoCampaignHeader() {
   const badgeEl = document.getElementById('promoActiveCampaignBadge');
   if (badgeEl && promoActiveCampaign) {
     const custCount = (promoActiveCampaign.customers || []).length;
-    const priceStr = promoActiveCampaign.defaultPrice ? ` · RM ${promoActiveCampaign.defaultPrice} Normal Price` : '';
+    const promoP = Number(promoActiveCampaign.promoPrice) || 0;
+    const normalP = Number(promoActiveCampaign.normalPrice) || 0;
+    let priceStr = '';
+    if (promoP > 0 && normalP > promoP) {
+      priceStr = ` · RM ${promoP.toFixed(2)} Promo (Normal RM ${normalP.toFixed(2)})`;
+    } else if (promoP > 0) {
+      priceStr = ` · RM ${promoP.toFixed(2)} Promo Price`;
+    } else if (promoActiveCampaign.defaultPrice) {
+      priceStr = ` · RM ${promoActiveCampaign.defaultPrice} Normal Price`;
+    }
     badgeEl.textContent = `${custCount} Targeted Customers${priceStr}`;
   }
 }
@@ -2598,7 +3119,10 @@ function renderPromoChatPreview() {
     }
   }
 
-  // Pre-warm shortened opt-out URL for previewed customer so preview reflects short link seamlessly
+  // Pre-warm shortened booking link & opt-out URL for previewed customer so preview reflects short links seamlessly
+  if (promoActiveCampaign && isCampaignBookingEnabled(promoActiveCampaign)) {
+    prewarmCampaignBookingShortUrl(promoActiveCampaign, true);
+  }
   if (!isSamplePreview && promoAntiBanConfig && promoAntiBanConfig.optOutFooterMode === 'link' && typeof window !== 'undefined' && typeof window.pmgShortenUrlsBatch === 'function') {
     const rawOptUrl = buildCustomerOptOutUrl(sample);
     const cachedUrl = (typeof window.pmgGetCachedShortUrl === 'function') ? window.pmgGetCachedShortUrl(rawOptUrl) : rawOptUrl;
@@ -3163,7 +3687,9 @@ function switchPromoCampaign(campaignId) {
   renderPromoCampaignHeader();
   renderPromoKpis();
   renderPromoComposer();
+  renderPromoBookingConfigCard();
   renderPromoCustomerTable();
+  prewarmCampaignBookingShortUrl(found, true);
 }
 window.switchPromoCampaign = switchPromoCampaign;
 
@@ -3884,10 +4410,14 @@ async function syncPromoBroadcastWithGoogleCloud(silent = false) {
   const pulled = await pullPromoBroadcastFromGoogleCloud(true);
   const pushed = await pushPromoBroadcastToGoogleCloud(true);
   await pushPromoOptOutsToGoogleCloud(true).catch(() => false);
+  await publishPromoBookingCatalogToCloud(true).catch(() => false);
+  if (typeof window !== 'undefined' && window.pmgPromoBookings && typeof window.pmgPromoBookings.pullBookingsFromCloud === 'function') {
+    await window.pmgPromoBookings.pullBookingsFromCloud(true).catch(() => false);
+  }
   if (pulled || pushed) {
     updateSyncBadgeState('SUCCESS');
     if (!silent) {
-      showPromoToast('✅ Cloud Sync Complete: Campaign progress & Opt-Out registry synced with Google Cloud!');
+      showPromoToast('✅ Cloud Sync Complete: Campaign progress, Live Bookings & Opt-Out registry synced with Google Cloud!');
     }
     setTimeout(() => updateSyncBadgeState('IDLE'), 3000);
     return true;
@@ -4245,9 +4775,10 @@ function loadVipMiniMemberDayTemplateIntoComposer() {
   const iosUrl = defs.medicareAppIosUrl || 'https://apps.apple.com/my/app/public-medicare/id6761357301';
   const andUrl = defs.medicareAppAndroidUrl || 'https://play.google.com/store/apps/details?id=com.pmg.publicmedicare';
   const prod = promoActiveCampaign?.productName || 'PMG Exclusive Member Day Bundles';
-  promoComposerState.offerDetailsEn = `VIP Early-Bird Mini Member Day Pre-Order for ${prod}! Reserve your high-value bundle early to enjoy member gifts, FREE Blood Glucose Check & double rewards on Public Medicare App (iOS: ${iosUrl} | Android: ${andUrl})`;
-  promoComposerState.offerDetailsBm = `Tempahan Awal VIP Mini Member Day untuk ${prod}! Tempah awal untuk hadiah ahli, Saringan Glukosa PERCUMA & ganjaran berganda di Public Medicare App (iOS: ${iosUrl} | Android: ${andUrl})`;
-  promoComposerState.offerDetailsZh = `VIP 会员日抢先预订特惠【${prod}】！提前预订锁定超值组合与会员赠品，到店更享【免费血糖检测】及 Public Medicare App 双倍积分奖励（iOS: ${iosUrl} | Android: ${andUrl}）`;
+  const fullBrand = getFullBranchBrandName();
+  promoComposerState.offerDetailsEn = `VIP Early-Bird Mini Member Day Pre-Order at ${fullBrand} for ${prod}! Reserve your high-value bundle early to enjoy member gifts, FREE Blood Glucose Check & double rewards on Public Medicare App (iOS: ${iosUrl} | Android: ${andUrl})`;
+  promoComposerState.offerDetailsBm = `Tempahan Awal VIP Mini Member Day di ${fullBrand} untuk ${prod}! Tempah awal untuk hadiah ahli, Saringan Glukosa PERCUMA & ganjaran berganda di Public Medicare App (iOS: ${iosUrl} | Android: ${andUrl})`;
+  promoComposerState.offerDetailsZh = `${fullBrand} VIP 会员日抢先预订特惠【${prod}】！提前预订锁定超值组合与会员赠品，到店更享【免费血糖检测】及 Public Medicare App 双倍积分奖励（iOS: ${iosUrl} | Android: ${andUrl}）`;
   savePromoComposerState();
   renderPromoComposer();
   showPromoToast('⚡ VIP Mini Member Day Pre-Order template loaded into WhatsApp Composer!');
@@ -4911,6 +5442,25 @@ function removePhoneFromOptOutModal(phoneOrKey) {
 window.removePhoneFromOptOutModal = removePhoneFromOptOutModal;
 
 // ─── OPTIONAL 1-CLICK AI NATURAL VARIATIONS (GEMINI 3.5 FLASH LITE) ──────────
+function normalizeAiVariantTemplate(rawTpl, langKey, includeBooking) {
+  let tpl = String(rawTpl || '').trim();
+  if (!tpl) return tpl;
+  const hasBrand = /pmg\s+pharmacy\s*\{branch\}/i.test(tpl) || /pmg\s+pharmacy\s+kota\s+sentosa/i.test(tpl);
+  if (!hasBrand) {
+    const header = langKey === 'zh'
+      ? '🏥 *PMG Pharmacy {branch}（PMG 药剂行）*'
+      : '🏥 *PMG Pharmacy {branch}*';
+    tpl = `${header}\n\n${tpl}`;
+  }
+  if (includeBooking && !tpl.includes('{booking_link}') && !tpl.includes('{booking_cta}')) {
+    const ctaLine = langKey === 'zh'
+      ? '🛒 *在线预订 / 保留存货（PMG Pharmacy {branch}）：*\n👉 {booking_link}'
+      : '🛒 *Tempah / Simpan Stok Online (PMG Pharmacy {branch}):*\n👉 {booking_link}';
+    tpl = `${tpl}\n\n${ctaLine}`;
+  }
+  return tpl;
+}
+
 async function generateAiAntiBanVariations() {
   const key = (typeof window !== 'undefined' && typeof window.getGlobalGeminiKey === 'function')
     ? window.getGlobalGeminiKey()
@@ -4927,12 +5477,16 @@ async function generateAiAntiBanVariations() {
     btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Generating 10× AI Variations…';
   }
   const product = promoActiveCampaign.productName || 'Product';
+  const fullBrand = getFullBranchBrandName();
+  const includeBooking = Boolean(promoActiveCampaign.campaignType === 'health_screening' || isCampaignBookingEnabled(promoActiveCampaign));
   const batchSalt = Date.now();
-  const prompt = `You are a friendly community pharmacist at PMG Pharmacy Kota Sentosa, Sarawak. (Batch ID: ${batchSalt})
+  const prompt = `You are a friendly community pharmacist at ${fullBrand}, Sarawak. (Batch ID: ${batchSalt})
 Rewrite the following promotional offer into 10 genuinely DIFFERENT, natural, warm 1-to-1 WhatsApp messages in Bahasa Malaysia (bm) AND 10 in Mandarin Chinese (zh) so WhatsApp does not flag them as repetitive mass broadcasts.
 Vary openings, sentence structure, benefit emphasis, length (some concise, some warm), and closing questions across all 10 versions!
 Rules:
-- Keep placeholders EXACTLY intact: {name}, {product}, {offer_details}, {promo_period}, {branch}, {contact}
+- MUST explicitly introduce us as "PMG Pharmacy {branch}" (which resolves to "${fullBrand}") in EVERY message!
+- Keep placeholders EXACTLY intact: {name}, {product}, {offer_details}, {promo_period}, {branch}, {contact}${includeBooking ? ', {booking_link}' : ''}
+${includeBooking ? '- MUST include a short, clear online booking call-to-action with {booking_link} in EVERY message!' : ''}
 - Use clean blank lines between paragraphs (never a compact wall of text)
 - Avoid spammy ALL-CAPS buzzwords; sound like a caring local Sarawak pharmacist checking in
 - End each with a natural 2-way question inviting a reply
@@ -4972,8 +5526,15 @@ Return STRICT JSON only: {"bm":["...10 items..."],"zh":["...10 items..."]}`;
   }
 
   if (parsed) {
-    const cleanBm = parsed.bm.filter(s => typeof s === 'string' && s.includes('{name}'));
-    const cleanZh = Array.isArray(parsed.zh) ? parsed.zh.filter(s => typeof s === 'string' && s.includes('{name}')) : [];
+    // Auto-patch brand & booking link (never discard valid {name} variants)
+    const cleanBm = parsed.bm
+      .filter(s => typeof s === 'string' && s.includes('{name}'))
+      .map(s => normalizeAiVariantTemplate(s, 'bm', includeBooking));
+    const cleanZh = Array.isArray(parsed.zh)
+      ? parsed.zh
+          .filter(s => typeof s === 'string' && s.includes('{name}'))
+          .map(s => normalizeAiVariantTemplate(s, 'zh', includeBooking))
+      : [];
     const pack = {
       bm: cleanBm,
       zh: cleanZh,
@@ -5025,12 +5586,22 @@ async function rewriteSingleCustomerMessageWithAi(customerId) {
   }
 
   const effLang = getCustomerEffectiveLanguage(cust);
+  const langKey = (effLang === 'zh' || effLang === 'en' || effLang === 'bilingual') ? effLang : 'bm';
   const langLabel = effLang === 'zh' ? 'Mandarin Chinese (Simplified)' : (effLang === 'en' ? 'English' : 'Bahasa Malaysia');
+  const fullBrand = getFullBranchBrandName();
+  const cleanBranch = getCleanBranchShortName();
+  const isHealthScreening = Boolean(promoActiveCampaign && promoActiveCampaign.campaignType === 'health_screening');
+  const bookingEnabled = isHealthScreening || isCampaignBookingEnabled(promoActiveCampaign);
+  const rawBookingUrl = bookingEnabled ? buildCampaignPromoBookingUrl(promoActiveCampaign) : '';
+  const bookingLink = bookingEnabled ? getCampaignPromoBookingShortUrl(promoActiveCampaign) : '';
+
   const baseMsg = generatePersonalizedMessage(cust, { omitOptOutFooter: true, ignoreSingleRewrite: true });
-  const prompt = `You are a caring community pharmacist at PMG Pharmacy Kota Sentosa, Sarawak.
+  const prompt = `You are a caring community pharmacist at ${fullBrand}, Sarawak.
 Rewrite the following WhatsApp message into ONE completely fresh, natural, warm 1-to-1 message in ${langLabel} for customer "${formatTitleCase(cust.name)}".
 Rules:
-- Keep EVERY factual detail exact (product name, price, discount/savings, promo date, branch name, phone numbers)
+- MUST explicitly mention "${fullBrand}" clearly so the customer knows who is messaging
+${bookingEnabled && bookingLink ? `- MUST keep this exact booking link verbatim: ${bookingLink}` : ''}
+- Keep EVERY factual detail exact (product name, price, discount/savings, promo date, branch name "${fullBrand}", phone numbers)
 - Do NOT include an unsubscribe/opt-out link (the app appends it automatically)
 - Do NOT invent new offers or medical claims
 - Use clean blank lines and end with a friendly 2-way question inviting a reply
@@ -5067,6 +5638,9 @@ ${baseMsg}`;
   }
 
   if (rewritten) {
+    rewritten = ensurePromoMessageBrandAndBooking(rewritten, {
+      langKey, fullBrand, cleanBranch, bookingEnabled, bookingLink, rawBookingUrl, isHealthScreening
+    });
     const rewriteKey = `${promoActiveCampaign.id || ''}::${cust.id}`;
     promoCustomerAiRewriteMap[rewriteKey] = rewritten;
     promoPreviewCustomerId = cust.id;
@@ -5233,6 +5807,25 @@ if (typeof window !== 'undefined') {
   window.updateMiniMemberDayRoiUi = updateMiniMemberDayRoiUi;
   window.loadVipMiniMemberDayTemplateIntoComposer = loadVipMiniMemberDayTemplateIntoComposer;
   window.renderPromoFy2027GrowthStudio = renderPromoFy2027GrowthStudio;
+  window.getCleanBranchShortName = getCleanBranchShortName;
+  window.getFullBranchBrandName = getFullBranchBrandName;
+  window.getCampaignBookingSlug = getCampaignBookingSlug;
+  window.getCampaignBookingConfig = getCampaignBookingConfig;
+  window.isCampaignBookingEnabled = isCampaignBookingEnabled;
+  window.buildCampaignPromoBookingUrl = buildCampaignPromoBookingUrl;
+  window.getCampaignBookingShortAlias = getCampaignBookingShortAlias;
+  window.getCampaignPromoBookingShortUrl = getCampaignPromoBookingShortUrl;
+  window.prewarmCampaignBookingShortUrl = prewarmCampaignBookingShortUrl;
+  window.buildBookingCtaBlock = buildBookingCtaBlock;
+  window.ensurePromoMessageBrandAndBooking = ensurePromoMessageBrandAndBooking;
+  window.publishPromoBookingCatalogToCloud = publishPromoBookingCatalogToCloud;
+  window.renderPromoBookingConfigCard = renderPromoBookingConfigCard;
+  window.toggleCampaignBookingEnabled = toggleCampaignBookingEnabled;
+  window.updateCampaignCustomShortUrl = updateCampaignCustomShortUrl;
+  window.shortenActiveCampaignBookingLinkNow = shortenActiveCampaignBookingLinkNow;
+  window.copyActiveCampaignBookingLink = copyActiveCampaignBookingLink;
+  window.addBookableItemToActiveCampaign = addBookableItemToActiveCampaign;
+  window.removeBookableItemFromActiveCampaign = removeBookableItemFromActiveCampaign;
   Object.defineProperty(window, 'promoActiveCampaign', {
     get: () => promoActiveCampaign,
     set: (v) => { promoActiveCampaign = v; },

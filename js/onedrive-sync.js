@@ -4580,6 +4580,7 @@
       { name: 'Pricing Matrix', fn: () => window.pmgPricing && typeof window.pmgPricing.fetchPricingFromSheets === 'function' ? window.pmgPricing.fetchPricingFromSheets(false) : Promise.resolve('skipped') },
       { name: 'Recruitment', fn: () => window.pmgRecruitment && typeof window.pmgRecruitment.syncAppsFromCloud === 'function' ? window.pmgRecruitment.syncAppsFromCloud(false) : Promise.resolve('skipped') },
       { name: 'Promo Broadcast', fn: () => typeof window.syncPromoBroadcastWithGoogleCloud === 'function' ? window.syncPromoBroadcastWithGoogleCloud(true) : Promise.resolve('skipped') },
+      { name: 'Promo Bookings', fn: () => window.pmgPromoBookings && typeof window.pmgPromoBookings.pullBookingsFromCloud === 'function' ? window.pmgPromoBookings.pullBookingsFromCloud(true) : Promise.resolve('skipped') },
       { name: 'Smart Inventory', fn: () => typeof window.syncInventoryConfigWithGoogleCloud === 'function' ? window.syncInventoryConfigWithGoogleCloud(true) : Promise.resolve('skipped') },
       { name: 'Outlet Performance', fn: () => typeof window.syncPerformanceWithCloud === 'function' ? window.syncPerformanceWithCloud(false) : Promise.resolve('skipped') },
       { name: 'SKU Action Plans', fn: () => typeof window.syncSkuActionPlansWithCloud === 'function' ? window.syncSkuActionPlansWithCloud(false) : Promise.resolve('skipped') },

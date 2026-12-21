@@ -1,0 +1,1271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+  <title>Promo Item Booking — PMG Pharmacy Kota Sentosa (KS01)</title>
+  <meta name="description" content="Reserve promotional stock online at PMG Pharmacy Kota Sentosa (KS01). Instant sync to pharmacy counter hub.">
+  <meta name="theme-color" content="#047857">
+  <style>
+    :root {
+      --emerald-900: #064e3b;
+      --emerald-800: #065f46;
+      --emerald-700: #047857;
+      --emerald-600: #059669;
+      --emerald-500: #10b981;
+      --emerald-100: #d1fae5;
+      --emerald-50: #ecfdf5;
+      --amber-100: #fef3c7;
+      --amber-800: #92400e;
+      --rose-600: #e11d48;
+      --rose-100: #ffe4e6;
+      --rose-50: #fff1f2;
+      --slate-900: #0f172a;
+      --slate-700: #334155;
+      --slate-600: #475569;
+      --slate-500: #64748b;
+      --slate-300: #cbd5e1;
+      --slate-200: #e2e8f0;
+      --slate-100: #f1f5f9;
+      --slate-50: #f8fafc;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: linear-gradient(180deg, #ecfdf5 0%, #f8fafc 38%, #f1f5f9 100%);
+      color: var(--slate-900);
+      min-height: 100vh;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      max-width: 520px;
+      margin: 0 auto;
+      padding: 14px 14px 36px;
+    }
+    .topbar {
+      background: linear-gradient(135deg, var(--emerald-800), var(--emerald-600));
+      color: #fff;
+      border-radius: 18px;
+      padding: 16px;
+      box-shadow: 0 10px 25px -10px rgba(4, 120, 87, 0.45);
+      margin-bottom: 14px;
+    }
+    .topbar-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      margin-bottom: 6px;
+    }
+    .brand-title {
+      font-size: 18px;
+      font-weight: 800;
+      line-height: 1.25;
+    }
+    .brand-sub {
+      font-size: 12px;
+      color: #d1fae5;
+      margin-top: 3px;
+    }
+    .lang-switch {
+      display: inline-flex;
+      background: rgba(6, 78, 59, 0.45);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .lang-btn {
+      border: 0;
+      background: transparent;
+      color: #d1fae5;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 5px 8px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    .lang-btn.active {
+      background: #fff;
+      color: var(--emerald-800);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+    }
+    .card {
+      background: #fff;
+      border: 1px solid var(--slate-200);
+      border-radius: 18px;
+      padding: 16px;
+      box-shadow: 0 4px 16px -6px rgba(15, 23, 42, 0.08);
+      margin-bottom: 14px;
+    }
+    .promo-pill {
+      display: inline-block;
+      background: var(--amber-100);
+      color: var(--amber-800);
+      font-size: 11px;
+      font-weight: 800;
+      padding: 3px 10px;
+      border-radius: 999px;
+      margin-bottom: 8px;
+    }
+    .camp-title {
+      font-size: 17px;
+      font-weight: 800;
+      color: var(--slate-900);
+      margin-bottom: 4px;
+    }
+    .camp-period {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--emerald-700);
+      margin-bottom: 10px;
+    }
+    .item-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .item-card {
+      border: 2px solid var(--slate-200);
+      border-radius: 14px;
+      padding: 12px 14px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--slate-50);
+    }
+    .item-card.selected {
+      border-color: var(--emerald-600);
+      background: var(--emerald-50);
+    }
+    .item-left {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      min-width: 0;
+    }
+    .item-radio {
+      width: 18px;
+      height: 18px;
+      margin-top: 2px;
+      accent-color: var(--emerald-600);
+      flex-shrink: 0;
+    }
+    .item-name {
+      font-size: 14px;
+      font-weight: 800;
+      color: var(--slate-900);
+      line-height: 1.3;
+    }
+    .item-pack {
+      font-size: 11.5px;
+      color: var(--slate-600);
+      margin-top: 2px;
+    }
+    .item-price-box {
+      text-align: right;
+      flex-shrink: 0;
+    }
+    .price-promo {
+      font-size: 17px;
+      font-weight: 900;
+      color: var(--emerald-700);
+      white-space: nowrap;
+    }
+    .price-normal {
+      font-size: 11.5px;
+      color: var(--slate-500);
+      text-decoration: line-through;
+      white-space: nowrap;
+    }
+    .save-tag {
+      display: inline-block;
+      margin-top: 2px;
+      background: #dcfce7;
+      color: #166534;
+      font-size: 10px;
+      font-weight: 800;
+      padding: 1px 6px;
+      border-radius: 6px;
+    }
+    .field {
+      margin-bottom: 13px;
+    }
+    .label {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--slate-700);
+      margin-bottom: 5px;
+    }
+    .req { color: var(--rose-600); }
+    .input, .textarea {
+      width: 100%;
+      border: 1.5px solid var(--slate-300);
+      border-radius: 12px;
+      padding: 11px 13px;
+      font-size: 15px;
+      font-family: inherit;
+      color: var(--slate-900);
+      background: #fff;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .input:focus, .textarea:focus {
+      border-color: var(--emerald-600);
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+    }
+    .hint {
+      font-size: 11px;
+      color: var(--slate-500);
+      margin-top: 4px;
+    }
+    .qty-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--slate-50);
+      border: 1.5px solid var(--slate-200);
+      border-radius: 14px;
+      padding: 10px 12px;
+    }
+    .stepper {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .step-btn {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      border: 1.5px solid var(--slate-300);
+      background: #fff;
+      color: var(--slate-900);
+      font-size: 20px;
+      font-weight: 800;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .step-btn:active { background: var(--slate-100); }
+    .qty-input {
+      width: 56px;
+      height: 38px;
+      text-align: center;
+      font-size: 16px;
+      font-weight: 800;
+      border: 1.5px solid var(--slate-300);
+      border-radius: 10px;
+      background: #fff;
+    }
+    .total-box { text-align: right; }
+    .total-label { font-size: 11px; color: var(--slate-500); font-weight: 600; }
+    .total-val { font-size: 19px; font-weight: 900; color: var(--emerald-700); }
+    .btn {
+      width: 100%;
+      border: 0;
+      border-radius: 14px;
+      padding: 14px 16px;
+      font-size: 15px;
+      font-weight: 800;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      text-decoration: none;
+      transition: opacity 0.15s, transform 0.08s;
+    }
+    .btn:active { transform: scale(0.99); }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--emerald-700), var(--emerald-500));
+      color: #fff;
+      box-shadow: 0 8px 18px -6px rgba(5, 150, 105, 0.55);
+    }
+    .btn-wa {
+      background: #25d366;
+      color: #fff;
+      margin-top: 10px;
+    }
+    .btn-secondary {
+      background: var(--slate-100);
+      color: var(--slate-700);
+      border: 1px solid var(--slate-300);
+      margin-top: 10px;
+    }
+    .alert-err {
+      display: none;
+      background: var(--rose-50);
+      border: 1.5px solid #fda4af;
+      color: #9f1239;
+      border-radius: 14px;
+      padding: 12px 14px;
+      font-size: 13px;
+      margin-bottom: 12px;
+    }
+    .alert-err.show { display: block; }
+    .alert-err-title { font-weight: 800; margin-bottom: 4px; }
+    .success-card { display: none; }
+    .success-card.show { display: block; }
+    .hidden { display: none !important; }
+    .check-circle {
+      width: 58px;
+      height: 58px;
+      border-radius: 999px;
+      background: var(--emerald-100);
+      color: var(--emerald-700);
+      font-size: 30px;
+      font-weight: 900;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0 auto 10px;
+    }
+    .sync-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--emerald-50);
+      color: var(--emerald-800);
+      border: 1px solid #a7f3d0;
+      border-radius: 999px;
+      padding: 4px 12px;
+      font-size: 11.5px;
+      font-weight: 800;
+      margin: 8px 0 14px;
+    }
+    .summary-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 14px;
+      font-size: 13.5px;
+    }
+    .summary-table td {
+      padding: 7px 4px;
+      border-bottom: 1px solid var(--slate-100);
+      vertical-align: top;
+    }
+    .summary-table td:first-child {
+      color: var(--slate-500);
+      font-weight: 600;
+      width: 40%;
+    }
+    .summary-table td:last-child {
+      color: var(--slate-900);
+      font-weight: 800;
+      text-align: right;
+    }
+    .footer-note {
+      text-align: center;
+      font-size: 11.5px;
+      color: var(--slate-500);
+      margin-top: 8px;
+    }
+    .footer-note a { color: var(--emerald-700); font-weight: 700; text-decoration: none; }
+    .spinner {
+      width: 16px;
+      height: 16px;
+      border: 2.5px solid rgba(255,255,255,0.4);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      display: inline-block;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- HEADER -->
+    <header class="topbar">
+      <div class="topbar-row">
+        <div>
+          <div class="brand-badge">🏥 Official Promo Reservation · KS01</div>
+          <h1 class="brand-title">PMG Pharmacy Kota Sentosa</h1>
+          <p class="brand-sub" id="uiHeaderSub">Hotline: +6014-977 3924 · Kuching, Sarawak</p>
+        </div>
+        <div class="lang-switch" role="group" aria-label="Language selector">
+          <button type="button" class="lang-btn active" data-lang="en" onclick="setBookingLang('en')">EN</button>
+          <button type="button" class="lang-btn" data-lang="bm" onclick="setBookingLang('bm')">BM</button>
+          <button type="button" class="lang-btn" data-lang="zh" onclick="setBookingLang('zh')">中文</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- BOOKING FORM FLOW -->
+    <main id="bookingFormSection">
+      <!-- Campaign & Item Selector Card -->
+      <section class="card">
+        <span class="promo-pill" id="uiPromoPill">🔥 PROMO STOCK RESERVATION</span>
+        <h2 class="camp-title" id="uiCampaignTitle">PMG Pharmacy Kota Sentosa Special Promo</h2>
+        <p class="camp-period" id="uiCampaignPeriod">While stocks last</p>
+        <div class="item-list" id="uiItemList"></div>
+      </section>
+
+      <!-- Customer Details Form -->
+      <section class="card">
+        <form id="promoBookingForm" novalidate>
+          <div id="uiErrorBanner" class="alert-err" role="alert">
+            <div class="alert-err-title" id="uiErrorTitle">Could not complete booking</div>
+            <div id="uiErrorMsg"></div>
+            <div id="uiErrorActions" style="margin-top:8px;"></div>
+          </div>
+
+          <div class="field">
+            <label class="label" for="custNameInput"><span id="lblCustName">Customer Name</span> <span class="req">*</span></label>
+            <input id="custNameInput" name="customerName" type="text" class="input" autocomplete="name" maxlength="100" required placeholder="e.g. Tan Siew Lan / Ahmad Bin Ali">
+          </div>
+
+          <div class="field">
+            <label class="label" for="custPhoneInput"><span id="lblCustPhone">WhatsApp / Mobile Number</span> <span class="req">*</span></label>
+            <input id="custPhoneInput" name="phone" type="tel" class="input" autocomplete="tel" maxlength="20" required placeholder="e.g. 012-888 7766">
+            <p class="hint" id="hintPhone">We will notify you via WhatsApp when your promo stock is ready at PMG Pharmacy Kota Sentosa.</p>
+          </div>
+
+          <div class="field">
+            <label class="label" for="qtyInput"><span id="lblQty">Quantity to Reserve</span> <span class="req">*</span></label>
+            <div class="qty-row">
+              <div class="stepper">
+                <button type="button" class="step-btn" id="btnQtyMinus" aria-label="Decrease quantity">−</button>
+                <input id="qtyInput" name="qty" type="number" min="1" max="50" value="1" class="qty-input" inputmode="numeric">
+                <button type="button" class="step-btn" id="btnQtyPlus" aria-label="Increase quantity">+</button>
+              </div>
+              <div class="total-box">
+                <div class="total-label" id="lblEstTotal">Est. Total</div>
+                <div class="total-val" id="uiEstTotal">RM 0.00</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="label" for="notesInput"><span id="lblNotes">Pickup Time / Remarks (Optional)</span></label>
+            <textarea id="notesInput" name="notes" rows="2" class="textarea" maxlength="250" placeholder="e.g. Self pickup afternoon / 自取时间"></textarea>
+          </div>
+
+          <button type="submit" id="btnSubmitBooking" class="btn btn-primary">
+            <span id="uiSubmitText">Confirm Promo Booking</span>
+          </button>
+        </form>
+      </section>
+    </main>
+
+    <!-- VERIFIED CLOUD SUCCESS SCREEN -->
+    <section id="bookingSuccessSection" class="card success-card" aria-live="polite">
+      <div style="text-align:center;">
+        <div class="check-circle">✓</div>
+        <h2 class="camp-title" id="uiSuccessHeading">Booking Confirmed!</h2>
+        <div class="sync-badge" id="uiSyncBadge">✅ Synced live to PMG Pharmacy Kota Sentosa Hub</div>
+      </div>
+
+      <table class="summary-table">
+        <tr><td id="sumLblRef">Booking Ref</td><td id="sumRef">-</td></tr>
+        <tr><td id="sumLblBranch">Outlet</td><td>PMG Pharmacy Kota Sentosa (KS01)</td></tr>
+        <tr><td id="sumLblName">Customer Name</td><td id="sumName">-</td></tr>
+        <tr><td id="sumLblPhone">Phone Number</td><td id="sumPhone">-</td></tr>
+        <tr><td id="sumLblItem">Item Booking</td><td id="sumItem">-</td></tr>
+        <tr><td id="sumLblQty">Quantity</td><td id="sumQty">-</td></tr>
+        <tr><td id="sumLblTotal">Est. Total</td><td id="sumTotal">-</td></tr>
+      </table>
+
+      <a id="btnSuccessWa" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-wa">
+        💬 <span id="uiWaReceiptText">Send Confirmation to PMG WhatsApp</span>
+      </a>
+      <button type="button" id="btnBookAnother" class="btn btn-secondary">
+        <span id="uiBookAnotherText">Book Another Item</span>
+      </button>
+    </section>
+
+    <p class="footer-note">
+      <strong>PMG Pharmacy Kota Sentosa (KS01)</strong> · Hotline: <a href="https://wa.me/60149773924" target="_blank" rel="noopener noreferrer">+6014-977 3924</a><br>
+      <span id="uiPdpaNotice">PDPA Safe: For promo stock reservation only. Please do not enter NRIC or medical records.</span>
+    </p>
+  </div>
+
+  <script>
+    'use strict';
+
+    // ─── CONFIGURATION (ZERO CUSTOMER LISTS / ZERO PII / SELF-CONTAINED) ──────
+    const PMG_BOOKING_API_URL = (typeof window !== 'undefined' && window.PMG_SCHEDULE_API_URL)
+      || 'https://script.google.com/macros/s/AKfycbyYfM2i7OXo6WojdLv7KwohWD4qnPfwsq-dCH6ECoEhtPnfKJnM8jKCzOC_dB9hSljVdQ/exec';
+    const PMG_CATALOG_VAULT_KEY = 'PMG_PROMO_BOOKING_CATALOG_KS01';
+    const PMG_BRANCH_CODE = 'KS01';
+    const PMG_BRANCH_FULL = 'PMG Pharmacy Kota Sentosa';
+    const PMG_BRANCH_WA_PHONE = '60149773924';
+
+    const PMG_PDPA_FORBIDDEN_CLOUD_FIELDS = [
+      'ic', 'patientIc', 'nric', 'icReg', 'customerIc', 'renterIc', 'dob', 'dateOfBirth',
+      'medicalHistory', 'encounters', 'medications', 'activeMedications', 'vitals', 'vitalSigns',
+      'poctData', 'poct', 'lipidPanel', 'hba1c', 'glucose', 'uricAcid', 'renalPanel', 'liverPanel',
+      'allergies', 'chronicConditions', 'conditions', 'diagnoses', 'soapNotes', 'clinicalNotes',
+      'progressNotes', 'hsiScores', 'hsiScore', 'hsiTier', 'counselingNotes', 'prescriptions',
+      'labResults', 'medicalPdf', 'clinicalAttachments', 'customTests', 'patients', 'patientRecords',
+      'healthRecords', 'bloodPressure'
+    ];
+    const PMG_PDPA_FORBIDDEN_SET = new Set(PMG_PDPA_FORBIDDEN_CLOUD_FIELDS.map(k => k.toLowerCase()));
+
+    // Non-PII public product promo presets (instant render before optional cloud catalog hydration)
+    const BUILTIN_PROMO_CAMPAIGNS = {
+      oxxymax: {
+        slug: 'oxxymax',
+        campaignId: 'oxxymax-seniorcare-28dec2026',
+        campaignName: 'JH NUTRITION® OXXYMAX — SENIOR CARE+ ONE DAY SPECIAL (28 DEC 2026)',
+        promoPeriodEn: '28 December 2026 (Monday) — ONE DAY ONLY (Senior Care+ Day)',
+        promoPeriodBm: '28 Disember 2026 (Isnin) — 1 HARI SAHAJA (Hari Senior Care+)',
+        promoPeriodZh: '2026年12月28日（星期一）— 仅限一天（Senior Care+ 专属特惠日）',
+        items: [
+          {
+            itemCode: '116075',
+            itemName: 'JH NUTRITION® OXXYMAX (20 Sachet x 10g)',
+            packSize: '20 Sachet x 10g · New Look · Halal JAKIM & GMP',
+            promoPrice: 88.8,
+            normalPrice: 108.8
+          }
+        ]
+      },
+      flexsure: {
+        slug: 'flexsure',
+        campaignId: 'flexsure-gold-850g-seniorcare',
+        campaignName: 'FLEXSURE GOLD 850G — SENIORCARE ONE DAY SPECIAL',
+        promoPeriodEn: 'SeniorCare One Day Special · While stocks last',
+        promoPeriodBm: 'Tawaran Istimewa 1 Hari SeniorCare · Sementara stok masih ada',
+        promoPeriodZh: 'SeniorCare 乐龄会员一日特惠 · 售完即止',
+        items: [
+          {
+            itemCode: '145848',
+            itemName: 'NUTRIBRIDGE FLEXSURE GOLD 850G',
+            packSize: '850g Can · Limit 3 cans/customer',
+            promoPrice: 85,
+            normalPrice: 110
+          }
+        ]
+      },
+      sheep: {
+        slug: 'sheep',
+        campaignId: 'sheep-placenta-600mg',
+        campaignName: 'NUTRIBRIDGE SHEEP PLACENTA 600MG (E-STAMP BUY 6 FREE 1)',
+        promoPeriodEn: '16 Nov 2026 – 31 Dec 2027 · Buy 6 Get 1 Free E-Stamp',
+        promoPeriodBm: '16 Nov 2026 – 31 Dis 2027 · Beli 6 Percuma 1 E-Stamp',
+        promoPeriodZh: '2026年11月16日 – 2027年12月31日 · 买6送1电子印花',
+        items: [
+          {
+            itemCode: '120697',
+            itemName: 'NUTRIBRIDGE SHEEP PLACENTA 600MG WITH GRAPE SEED EXTRACT (BOX30)',
+            packSize: 'BOX30 · 1 BOX30 = 1 E-Stamp (Collect 6 Free 1)',
+            promoPrice: 299,
+            normalPrice: 299
+          }
+        ]
+      },
+      nutri: {
+        slug: 'nutri',
+        campaignId: 'nutri-alpha-800g',
+        campaignName: 'NUTRIBRIDGE NUTRI ALPHA 800GM SPECIAL',
+        promoPeriodEn: 'While stocks last · Buy 2 Tins RM210 + Free Shaker',
+        promoPeriodBm: 'Sementara stok masih ada · Beli 2 Tin RM210 + Percuma Shaker',
+        promoPeriodZh: '售完即止 · 买2罐 RM210 + 免费摇摇杯',
+        items: [
+          {
+            itemCode: '132249',
+            itemName: 'NUTRIBRIDGE NUTRI ALPHA 800GM',
+            packSize: '800gm Tin · Buy 2 at RM210 (Save RM20)',
+            promoPrice: 105,
+            normalPrice: 115
+          }
+        ]
+      }
+    };
+
+    const SLUG_ALIASES = {
+      'oxxymax-seniorcare-28dec2026': 'oxxymax',
+      'flexsure-gold-850g-seniorcare': 'flexsure',
+      'sheep-placenta': 'sheep',
+      'sheep-placenta-600mg': 'sheep',
+      'nutri-alpha': 'nutri',
+      'nutri-alpha-800g': 'nutri',
+      'nutrialpha': 'nutri'
+    };
+
+    const I18N = {
+      en: {
+        pill: '🔥 PROMO STOCK RESERVATION',
+        custName: 'Customer Name',
+        custPhone: 'WhatsApp / Mobile Number',
+        phoneHint: 'We will notify you via WhatsApp when your promo stock is ready at PMG Pharmacy Kota Sentosa.',
+        qty: 'Quantity to Reserve',
+        estTotal: 'Est. Total',
+        notes: 'Pickup Time / Remarks (Optional)',
+        submit: 'Confirm Promo Booking',
+        submitting: 'Syncing to PMG Pharmacy Kota Sentosa...',
+        successHead: 'Booking Confirmed!',
+        syncBadge: '✅ Synced live to PMG Pharmacy Kota Sentosa Hub',
+        waReceipt: 'Send Confirmation to PMG WhatsApp',
+        bookAnother: 'Book Another Item',
+        pdpa: 'PDPA Safe: For promo stock reservation only. Please do not enter NRIC or medical records.',
+        errName: 'Please enter your full name (at least 2 characters).',
+        errPhone: 'Please enter a valid Malaysian mobile number (e.g. 012-888 7766).',
+        errItem: 'Please select a promo item to book.',
+        errQty: 'Please enter a quantity between 1 and 50.',
+        errCloudTitle: 'Unable to reach PMG Pharmacy Cloud right now',
+        errCloudMsg: 'Your details are kept below. Please tap Retry or send your booking directly via WhatsApp.',
+        retryBtn: '↻ Retry Submit',
+        waFallbackBtn: '💬 Book via WhatsApp (+6014-977 3924)',
+        sumRef: 'Booking Ref',
+        sumBranch: 'Outlet',
+        sumName: 'Customer Name',
+        sumPhone: 'Phone Number',
+        sumItem: 'Item Booking',
+        sumQty: 'Quantity',
+        sumTotal: 'Est. Total'
+      },
+      bm: {
+        pill: '🔥 TEMPAHAN STOK PROMOSI',
+        custName: 'Nama Pelanggan',
+        custPhone: 'Nombor WhatsApp / Telefon',
+        phoneHint: 'Kami akan maklumkan melalui WhatsApp apabila stok promosi anda sedia di PMG Pharmacy Kota Sentosa.',
+        qty: 'Kuantiti Tempahan',
+        estTotal: 'Anggaran Jumlah',
+        notes: 'Masa Ambil / Catatan (Pilihan)',
+        submit: 'Sahkan Tempahan Promosi',
+        submitting: 'Menghantar ke PMG Pharmacy Kota Sentosa...',
+        successHead: 'Tempahan Disahkan!',
+        syncBadge: '✅ Synced live to PMG Pharmacy Kota Sentosa Hub',
+        waReceipt: 'Hantar Pengesahan ke WhatsApp PMG',
+        bookAnother: 'Tempah Item Lain',
+        pdpa: 'Selamat PDPA: Untuk tempahan stok promosi sahaja. Sila jangan masukkan no. IC atau rekod perubatan.',
+        errName: 'Sila masukkan nama penuh anda (sekurang-kurangnya 2 huruf).',
+        errPhone: 'Sila masukkan nombor telefon bimbit Malaysia yang sah (cth. 012-888 7766).',
+        errItem: 'Sila pilih item promosi untuk ditempah.',
+        errQty: 'Sila masukkan kuantiti antara 1 hingga 50.',
+        errCloudTitle: 'Tidak dapat menyambung ke PMG Pharmacy Cloud buat masa ini',
+        errCloudMsg: 'Maklumat anda masih disimpan di bawah. Sila tekan Cuba Semula atau hantar tempahan terus melalui WhatsApp.',
+        retryBtn: '↻ Cuba Hantar Semula',
+        waFallbackBtn: '💬 Tempah melalui WhatsApp (+6014-977 3924)',
+        sumRef: 'No. Rujukan',
+        sumBranch: 'Cawangan',
+        sumName: 'Nama Pelanggan',
+        sumPhone: 'No. Telefon',
+        sumItem: 'Item Tempahan',
+        sumQty: 'Kuantiti',
+        sumTotal: 'Anggaran Jumlah'
+      },
+      zh: {
+        pill: '🔥 促销存货在线预留',
+        custName: '顾客姓名',
+        custPhone: 'WhatsApp / 手机号码',
+        phoneHint: '留货确认后，PMG Pharmacy Kota Sentosa 将通过 WhatsApp 通知您到店领取。',
+        qty: '预订数量',
+        estTotal: '预计总额',
+        notes: '自取时间 / 备注（选填）',
+        submit: '确认预留促销名额',
+        submitting: '正在同步至 PMG Pharmacy Kota Sentosa...',
+        successHead: '预留已确认！',
+        syncBadge: '✅ Synced live to PMG Pharmacy Kota Sentosa Hub',
+        waReceipt: '发送预留凭证至 PMG WhatsApp',
+        bookAnother: '继续预订其他商品',
+        pdpa: 'PDPA 隐私保护：仅用于促销商品预留，请勿填写身份证号码（IC）或医疗记录。',
+        errName: '请输入您的姓名（至少 2 个字）。',
+        errPhone: '请输入有效的马来西亚手机号码（例如 012-888 7766）。',
+        errItem: '请选择要预订的促销商品。',
+        errQty: '预订数量须介于 1 至 50 之间。',
+        errCloudTitle: '暂时无法连接 PMG 药剂行云端系统',
+        errCloudMsg: '您填写的资料已保留。请点击“重试提交”，或一键通过 WhatsApp 留货。',
+        retryBtn: '↻ 重试提交',
+        waFallbackBtn: '💬 通过 WhatsApp 留货 (+6014-977 3924)',
+        sumRef: '预订编号',
+        sumBranch: '门店',
+        sumName: '顾客姓名',
+        sumPhone: '手机号码',
+        sumItem: '预订商品',
+        sumQty: '数量',
+        sumTotal: '预计总额'
+      }
+    };
+
+    let currentLang = 'en';
+    let activeCampaign = null;
+    let selectedItemIndex = 0;
+    let isSubmitting = false;
+
+    function escHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[ch]));
+    }
+
+    function redactMalaysiaNric(val) {
+      return String(val || '').replace(/\b\d{6}-?\d{2}-?\d{4}\b/g, '[REDACTED_IC]');
+    }
+
+    function normalizeMalaysiaPhone(raw) {
+      let digits = String(raw || '').replace(/\D/g, '');
+      if (!digits) return '';
+      if (digits.startsWith('6060')) digits = digits.slice(2);
+      if (digits.startsWith('0060')) digits = digits.slice(2);
+      if (digits.startsWith('01')) digits = '60' + digits.slice(1);
+      else if (digits.startsWith('1') && digits.length >= 9 && digits.length <= 10) digits = '60' + digits;
+      return digits;
+    }
+
+    function isValidMalaysiaMobile(raw) {
+      const p = normalizeMalaysiaPhone(raw);
+      return /^601[0-9]{8,9}$/.test(p);
+    }
+
+    function sanitizePromoBookingForCloud(input) {
+      const src = (input && typeof input === 'object') ? input : {};
+      const clean = {};
+      Object.keys(src).forEach(k => {
+        if (PMG_PDPA_FORBIDDEN_SET.has(String(k).toLowerCase())) return;
+        clean[k] = src[k];
+      });
+      const nowIso = new Date().toISOString();
+      const qtyNum = Math.max(1, Math.min(50, parseInt(clean.qty, 10) || 1));
+      const unitPriceNum = Math.max(0, Number(clean.unitPrice) || 0);
+      const custName = redactMalaysiaNric(String(clean.customerName || '').trim()).slice(0, 120);
+      return {
+        bookingId: String(clean.bookingId || ('PBK-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase())).trim(),
+        branch: PMG_BRANCH_CODE,
+        campaignId: String(clean.campaignId || '').trim().slice(0, 80),
+        campaignName: redactMalaysiaNric(String(clean.campaignName || '').trim()).slice(0, 160),
+        itemCode: String(clean.itemCode || '').trim().slice(0, 40),
+        itemName: redactMalaysiaNric(String(clean.itemName || '').trim()).slice(0, 180),
+        unitPrice: unitPriceNum,
+        qty: qtyNum,
+        customerName: custName,
+        phone: normalizeMalaysiaPhone(clean.phone || ''),
+        status: 'Booked',
+        statusUpdatedAt: clean.statusUpdatedAt || nowIso,
+        notes: redactMalaysiaNric(String(clean.notes || '').trim()).slice(0, 300),
+        source: 'customer_booking_link',
+        createdAt: clean.createdAt || nowIso,
+        updatedAt: nowIso,
+        updatedBy: 'Customer: ' + (custName || 'Guest')
+      };
+    }
+
+    function mapBookingToLegacyAppointmentRow(booking) {
+      const clean = sanitizePromoBookingForCloud(booking);
+      return {
+        id: clean.bookingId,
+        patientId: clean.campaignId || 'PROMO',
+        patientName: clean.customerName,
+        patientPhone: clean.phone,
+        branch: 'PROMO_BOOKING_KS01',
+        date: clean.createdAt.slice(0, 10),
+        time: 'QTY:' + clean.qty,
+        purpose: clean.itemName,
+        service: clean.itemCode || clean.campaignId,
+        pharmacist: clean.unitPrice > 0 ? ('RM' + clean.unitPrice.toFixed(2)) : '',
+        status: clean.status,
+        statusUpdatedAt: clean.statusUpdatedAt,
+        notes: JSON.stringify({
+          _pmgPromo: 1,
+          branch: clean.branch,
+          campaignId: clean.campaignId,
+          campaignName: clean.campaignName,
+          itemCode: clean.itemCode,
+          itemName: clean.itemName,
+          unitPrice: clean.unitPrice,
+          qty: clean.qty,
+          note: clean.notes,
+          source: clean.source
+        }),
+        bookingType: 'promo_item',
+        createdAt: clean.createdAt
+      };
+    }
+
+    async function fetchWithTimeout(url, opts, timeoutMs) {
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => { try { controller.abort(); } catch (_) {} }, timeoutMs) : null;
+      try {
+        const finalOpts = Object.assign({}, opts || {});
+        if (controller) finalOpts.signal = controller.signal;
+        return await fetch(url, finalOpts);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    async function postPromoBookingDualMode(rawBooking) {
+      const clean = sanitizePromoBookingForCloud(rawBooking);
+      const maxAttempts = 3;
+      const delays = [1200, 2400, 4200];
+      let lastError = 'Network error';
+
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          const res = await fetchWithTimeout(PMG_BOOKING_API_URL, {
+            method: 'POST',
+            mode: 'cors',
+            credentials: 'omit',
+            redirect: 'follow',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'submitPromoBooking',
+              branch: PMG_BRANCH_CODE,
+              updatedBy: clean.updatedBy,
+              booking: clean
+            })
+          }, 15000);
+
+          if (!res || !res.ok) {
+            throw new Error('HTTP ' + (res ? res.status : '0'));
+          }
+          const json = await res.json();
+          if (json && json.success === true) {
+            return { ok: true, mode: 'primary', booking: clean, response: json };
+          }
+          const errStr = String((json && json.error) || 'Cloud write rejected');
+
+          // Automatic zero-redeploy fallback when live GAS does not yet have submitPromoBooking
+          if (/No schedule or recognized action/i.test(errStr)) {
+            const legacyRow = mapBookingToLegacyAppointmentRow(clean);
+            const fbRes = await fetchWithTimeout(PMG_BOOKING_API_URL, {
+              method: 'POST',
+              mode: 'cors',
+              credentials: 'omit',
+              redirect: 'follow',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: 'saveAppointments',
+                branch: 'PROMO_BOOKING_KS01',
+                updatedBy: clean.updatedBy,
+                appointments: [legacyRow]
+              })
+            }, 15000);
+            if (!fbRes || !fbRes.ok) {
+              throw new Error('Fallback HTTP ' + (fbRes ? fbRes.status : '0'));
+            }
+            const fbJson = await fbRes.json();
+            if (fbJson && fbJson.success === true) {
+              return { ok: true, mode: 'fallback_appointments', booking: clean, response: fbJson };
+            }
+            const fbErr = String((fbJson && fbJson.error) || 'Fallback write rejected');
+            if (/BUSY_RETRY/i.test(fbErr) && attempt < maxAttempts - 1) {
+              lastError = fbErr;
+              await new Promise(r => setTimeout(r, delays[attempt] + Math.floor(Math.random() * 450)));
+              continue;
+            }
+            return { ok: false, error: fbErr, booking: clean };
+          }
+
+          if (/BUSY_RETRY/i.test(errStr) && attempt < maxAttempts - 1) {
+            lastError = errStr;
+            await new Promise(r => setTimeout(r, delays[attempt] + Math.floor(Math.random() * 450)));
+            continue;
+          }
+          return { ok: false, error: errStr, booking: clean };
+        } catch (err) {
+          lastError = (err && err.message) ? err.message : String(err);
+          if (attempt < maxAttempts - 1) {
+            await new Promise(r => setTimeout(r, delays[attempt] + Math.floor(Math.random() * 450)));
+            continue;
+          }
+        }
+      }
+      return { ok: false, error: lastError, booking: clean };
+    }
+
+    function resolveInitialCampaignFromUrl() {
+      const params = new URLSearchParams(window.location.search || '');
+      const rawSlug = (params.get('c') || params.get('book') || params.get('b') || params.get('campaign') || '').trim().toLowerCase();
+      const canonicalSlug = SLUG_ALIASES[rawSlug] || rawSlug;
+      const customItem = (params.get('item') || '').trim();
+      const customPrice = parseFloat(params.get('p') || params.get('price') || '0') || 0;
+
+      if (canonicalSlug && BUILTIN_PROMO_CAMPAIGNS[canonicalSlug]) {
+        return JSON.parse(JSON.stringify(BUILTIN_PROMO_CAMPAIGNS[canonicalSlug]));
+      }
+      if (customItem) {
+        return {
+          slug: canonicalSlug || 'custom',
+          campaignId: canonicalSlug || ('custom-' + Date.now().toString(36)),
+          campaignName: customItem + ' — PMG Pharmacy Kota Sentosa Promo',
+          promoPeriodEn: 'Limited Time Promo · While stocks last',
+          promoPeriodBm: 'Promosi Masa Terhad · Sementara stok masih ada',
+          promoPeriodZh: '限时促销 · 售完即止',
+          items: [{
+            itemCode: (params.get('code') || '').trim(),
+            itemName: customItem,
+            packSize: (params.get('pack') || 'Promo Unit').trim(),
+            promoPrice: customPrice,
+            normalPrice: parseFloat(params.get('np') || '0') || customPrice
+          }]
+        };
+      }
+      if (!canonicalSlug) {
+        // Default /book/ landing shows all active KS01 promos
+        return {
+          slug: 'all',
+          campaignId: 'oxxymax-seniorcare-28dec2026',
+          campaignName: 'PMG Pharmacy Kota Sentosa — Active Promo Offers',
+          promoPeriodEn: 'Select a promotional item below to reserve stock',
+          promoPeriodBm: 'Pilih item promosi di bawah untuk menempah stok',
+          promoPeriodZh: '请选择下方促销商品在线留货',
+          items: [
+            Object.assign({ campaignId: 'oxxymax-seniorcare-28dec2026' }, BUILTIN_PROMO_CAMPAIGNS.oxxymax.items[0]),
+            Object.assign({ campaignId: 'flexsure-gold-850g-seniorcare' }, BUILTIN_PROMO_CAMPAIGNS.flexsure.items[0]),
+            Object.assign({ campaignId: 'sheep-placenta-600mg' }, BUILTIN_PROMO_CAMPAIGNS.sheep.items[0]),
+            Object.assign({ campaignId: 'nutri-alpha-800g' }, BUILTIN_PROMO_CAMPAIGNS.nutri.items[0])
+          ]
+        };
+      }
+      // Unknown custom slug: temporary placeholder while background catalog hydrates
+      return {
+        slug: canonicalSlug,
+        campaignId: canonicalSlug,
+        campaignName: 'PMG Pharmacy Kota Sentosa Promo (' + canonicalSlug.toUpperCase() + ')',
+        promoPeriodEn: 'Loading latest promo details...',
+        promoPeriodBm: 'Memuatkan maklumat promosi terkini...',
+        promoPeriodZh: '正在加载最新促销详情...',
+        items: BUILTIN_PROMO_CAMPAIGNS.oxxymax.items.slice()
+      };
+    }
+
+    async function hydrateCloudCatalogInBackground(requestedSlug) {
+      if (typeof fetch !== 'function') return;
+      try {
+        const res = await fetchWithTimeout(
+          PMG_BOOKING_API_URL + '?branch=' + encodeURIComponent(PMG_CATALOG_VAULT_KEY),
+          { method: 'GET', mode: 'cors', credentials: 'omit', redirect: 'follow' },
+          10000
+        );
+        if (!res || !res.ok) return;
+        const json = await res.json();
+        const catalog = (json && json.success && json.schedule && typeof json.schedule === 'object') ? json.schedule : null;
+        if (!catalog || !catalog.campaigns || typeof catalog.campaigns !== 'object') return;
+
+        const slugLower = String(requestedSlug || '').trim().toLowerCase();
+        const entries = Object.keys(catalog.campaigns).map(k => catalog.campaigns[k]).filter(Boolean);
+        const match = entries.find(c => {
+          const cSlug = String(c.slug || '').trim().toLowerCase();
+          const cId = String(c.campaignId || '').trim().toLowerCase();
+          return (slugLower && (cSlug === slugLower || cId === slugLower))
+            || (activeCampaign && activeCampaign.campaignId && cId === activeCampaign.campaignId.toLowerCase());
+        });
+
+        if (match && Array.isArray(match.items) && match.items.length > 0) {
+          activeCampaign = {
+            slug: match.slug || activeCampaign.slug,
+            campaignId: match.campaignId || activeCampaign.campaignId,
+            campaignName: match.campaignName || activeCampaign.campaignName,
+            promoPeriodEn: match.promoPeriodEn || match.promoPeriod || activeCampaign.promoPeriodEn,
+            promoPeriodBm: match.promoPeriodBm || match.promoPeriod || activeCampaign.promoPeriodBm,
+            promoPeriodZh: match.promoPeriodZh || match.promoPeriod || activeCampaign.promoPeriodZh,
+            items: match.items.filter(it => it && it.active !== false).map(it => ({
+              itemCode: String(it.itemCode || it.id || '').trim(),
+              itemName: String(it.itemName || it.name || '').trim(),
+              packSize: String(it.packSize || '').trim(),
+              promoPrice: Number(it.promoPrice ?? it.unitPrice ?? 0) || 0,
+              normalPrice: Number(it.normalPrice ?? 0) || 0
+            })).filter(it => it.itemName)
+          };
+          if (selectedItemIndex >= activeCampaign.items.length) selectedItemIndex = 0;
+          renderCampaignAndItems();
+        }
+      } catch (_) {}
+    }
+
+    function getSelectedItem() {
+      if (!activeCampaign || !Array.isArray(activeCampaign.items) || activeCampaign.items.length === 0) return null;
+      return activeCampaign.items[selectedItemIndex] || activeCampaign.items[0];
+    }
+
+    function updateEstimatedTotal() {
+      const item = getSelectedItem();
+      const qtyEl = document.getElementById('qtyInput');
+      const totalEl = document.getElementById('uiEstTotal');
+      if (!qtyEl || !totalEl) return;
+      const qty = Math.max(1, Math.min(50, parseInt(qtyEl.value, 10) || 1));
+      const unitPrice = item ? (Number(item.promoPrice) || 0) : 0;
+      totalEl.textContent = unitPrice > 0 ? ('RM ' + (unitPrice * qty).toFixed(2)) : (qty + ' unit(s)');
+    }
+
+    function renderCampaignAndItems() {
+      if (!activeCampaign) return;
+      const titleEl = document.getElementById('uiCampaignTitle');
+      const periodEl = document.getElementById('uiCampaignPeriod');
+      const listEl = document.getElementById('uiItemList');
+      if (titleEl) titleEl.textContent = activeCampaign.campaignName || 'PMG Pharmacy Kota Sentosa Promo';
+      if (periodEl) {
+        const period = currentLang === 'zh'
+          ? (activeCampaign.promoPeriodZh || activeCampaign.promoPeriodEn)
+          : (currentLang === 'bm' ? (activeCampaign.promoPeriodBm || activeCampaign.promoPeriodEn) : activeCampaign.promoPeriodEn);
+        periodEl.textContent = period || '';
+      }
+      if (!listEl) return;
+      const items = activeCampaign.items || [];
+      listEl.innerHTML = items.map((it, idx) => {
+        const isSel = idx === selectedItemIndex;
+        const promoP = Number(it.promoPrice) || 0;
+        const normP = Number(it.normalPrice) || 0;
+        const save = (normP > promoP && promoP > 0) ? (normP - promoP) : 0;
+        return `
+          <label class="item-card ${isSel ? 'selected' : ''}" data-item-idx="${idx}">
+            <div class="item-left">
+              <input type="radio" name="promoItem" class="item-radio" value="${idx}" ${isSel ? 'checked' : ''} onchange="selectPromoItem(${idx})">
+              <div>
+                <div class="item-name">${escHtml(it.itemName)}</div>
+                ${it.packSize ? `<div class="item-pack">${escHtml(it.packSize)}</div>` : ''}
+              </div>
+            </div>
+            <div class="item-price-box">
+              ${promoP > 0 ? `<div class="price-promo">RM ${promoP.toFixed(2)}</div>` : ''}
+              ${normP > promoP ? `<div class="price-normal">RM ${normP.toFixed(2)}</div>` : ''}
+              ${save > 0 ? `<span class="save-tag">Save RM ${save.toFixed(2)}</span>` : ''}
+            </div>
+          </label>`;
+      }).join('');
+      updateEstimatedTotal();
+    }
+
+    function selectPromoItem(idx) {
+      selectedItemIndex = Number(idx) || 0;
+      renderCampaignAndItems();
+    }
+    window.selectPromoItem = selectPromoItem;
+
+    function setBookingLang(lang) {
+      currentLang = I18N[lang] ? lang : 'en';
+      const t = I18N[currentLang];
+      document.querySelectorAll('.lang-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-lang') === currentLang);
+      });
+      const setText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+      setText('uiPromoPill', t.pill);
+      setText('lblCustName', t.custName);
+      setText('lblCustPhone', t.custPhone);
+      setText('hintPhone', t.phoneHint);
+      setText('lblQty', t.qty);
+      setText('lblEstTotal', t.estTotal);
+      setText('lblNotes', t.notes);
+      if (!isSubmitting) setText('uiSubmitText', t.submit);
+      setText('uiSuccessHeading', t.successHead);
+      setText('uiSyncBadge', t.syncBadge);
+      setText('uiWaReceiptText', t.waReceipt);
+      setText('uiBookAnotherText', t.bookAnother);
+      setText('uiPdpaNotice', t.pdpa);
+      setText('sumLblRef', t.sumRef);
+      setText('sumLblBranch', t.sumBranch);
+      setText('sumLblName', t.sumName);
+      setText('sumLblPhone', t.sumPhone);
+      setText('sumLblItem', t.sumItem);
+      setText('sumLblQty', t.sumQty);
+      setText('sumLblTotal', t.sumTotal);
+      renderCampaignAndItems();
+    }
+    window.setBookingLang = setBookingLang;
+
+    function buildWhatsAppBookingUrl(booking) {
+      const total = booking.unitPrice > 0 ? ('RM ' + (booking.unitPrice * booking.qty).toFixed(2)) : '';
+      const lines = [
+        'Hello PMG Pharmacy Kota Sentosa! 👋',
+        'I would like to confirm my promo booking:',
+        '• Ref: ' + booking.bookingId,
+        '• Name: ' + booking.customerName,
+        '• Phone: ' + booking.phone,
+        '• Item: ' + booking.itemName,
+        '• Qty: ' + booking.qty + (total ? (' (' + total + ')') : ''),
+        booking.notes ? ('• Notes: ' + booking.notes) : ''
+      ].filter(Boolean);
+      return 'https://wa.me/' + PMG_BRANCH_WA_PHONE + '?text=' + encodeURIComponent(lines.join('\n'));
+    }
+
+    function showErrorBanner(title, message, fallbackBooking) {
+      const box = document.getElementById('uiErrorBanner');
+      const titleEl = document.getElementById('uiErrorTitle');
+      const msgEl = document.getElementById('uiErrorMsg');
+      const actEl = document.getElementById('uiErrorActions');
+      if (!box) return;
+      if (titleEl) titleEl.textContent = title || 'Error';
+      if (msgEl) msgEl.textContent = message || '';
+      if (actEl) {
+        if (fallbackBooking) {
+          const t = I18N[currentLang];
+          const waUrl = buildWhatsAppBookingUrl(fallbackBooking);
+          actEl.innerHTML = `
+            <button type="button" class="btn btn-primary" style="padding:10px 12px;font-size:13px;" onclick="document.getElementById('promoBookingForm').requestSubmit()">${escHtml(t.retryBtn)}</button>
+            <a href="${escHtml(waUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-wa" style="padding:10px 12px;font-size:13px;">${escHtml(t.waFallbackBtn)}</a>
+          `;
+        } else {
+          actEl.innerHTML = '';
+        }
+      }
+      box.classList.add('show');
+    }
+
+    function hideErrorBanner() {
+      const box = document.getElementById('uiErrorBanner');
+      if (box) box.classList.remove('show');
+    }
+
+    function showSuccessScreen(booking) {
+      const formSec = document.getElementById('bookingFormSection');
+      const okSec = document.getElementById('bookingSuccessSection');
+      if (formSec) formSec.classList.add('hidden');
+      if (okSec) okSec.classList.add('show');
+
+      const setText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+      setText('sumRef', booking.bookingId);
+      setText('sumName', booking.customerName);
+      setText('sumPhone', '+' + booking.phone);
+      setText('sumItem', booking.itemName);
+      setText('sumQty', String(booking.qty));
+      setText('sumTotal', booking.unitPrice > 0 ? ('RM ' + (booking.unitPrice * booking.qty).toFixed(2)) : (booking.qty + ' unit(s)'));
+
+      const waBtn = document.getElementById('btnSuccessWa');
+      if (waBtn) waBtn.href = buildWhatsAppBookingUrl(booking);
+      try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) {}
+    }
+
+    async function handleBookingFormSubmit(evt) {
+      if (evt && typeof evt.preventDefault === 'function') evt.preventDefault();
+      if (isSubmitting) return;
+      hideErrorBanner();
+
+      const t = I18N[currentLang];
+      const nameVal = (document.getElementById('custNameInput')?.value || '').trim();
+      const phoneVal = (document.getElementById('custPhoneInput')?.value || '').trim();
+      const qtyVal = parseInt(document.getElementById('qtyInput')?.value || '1', 10);
+      const notesVal = (document.getElementById('notesInput')?.value || '').trim();
+      const item = getSelectedItem();
+
+      if (!nameVal || nameVal.length < 2) {
+        showErrorBanner(t.custName, t.errName);
+        return;
+      }
+      if (!isValidMalaysiaMobile(phoneVal)) {
+        showErrorBanner(t.custPhone, t.errPhone);
+        return;
+      }
+      if (!item || !item.itemName) {
+        showErrorBanner(t.sumItem, t.errItem);
+        return;
+      }
+      if (!qtyVal || qtyVal < 1 || qtyVal > 50) {
+        showErrorBanner(t.qty, t.errQty);
+        return;
+      }
+
+      const payloadBooking = sanitizePromoBookingForCloud({
+        campaignId: item.campaignId || (activeCampaign && activeCampaign.campaignId) || 'promo',
+        campaignName: (activeCampaign && activeCampaign.campaignName) || item.itemName,
+        itemCode: item.itemCode || '',
+        itemName: item.itemName,
+        unitPrice: Number(item.promoPrice) || 0,
+        qty: qtyVal,
+        customerName: nameVal,
+        phone: phoneVal,
+        notes: notesVal
+      });
+
+      const btn = document.getElementById('btnSubmitBooking');
+      isSubmitting = true;
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner"></span> <span>' + escHtml(t.submitting) + '</span>';
+      }
+
+      const result = await postPromoBookingDualMode(payloadBooking);
+
+      isSubmitting = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = '<span id="uiSubmitText">' + escHtml(t.submit) + '</span>';
+      }
+
+      if (result && result.ok === true) {
+        showSuccessScreen(result.booking);
+      } else {
+        showErrorBanner(
+          t.errCloudTitle,
+          t.errCloudMsg + (result && result.error ? (' (' + result.error + ')') : ''),
+          payloadBooking
+        );
+      }
+    }
+
+    function initPromoBookingPortal() {
+      const params = new URLSearchParams(window.location.search || '');
+      const urlLang = (params.get('lang') || '').trim().toLowerCase();
+      if (urlLang === 'bm' || urlLang === 'zh' || urlLang === 'en') {
+        currentLang = urlLang;
+      }
+      activeCampaign = resolveInitialCampaignFromUrl();
+      setBookingLang(currentLang);
+
+      const qtyEl = document.getElementById('qtyInput');
+      const minusBtn = document.getElementById('btnQtyMinus');
+      const plusBtn = document.getElementById('btnQtyPlus');
+      if (minusBtn && qtyEl) {
+        minusBtn.addEventListener('click', () => {
+          qtyEl.value = String(Math.max(1, (parseInt(qtyEl.value, 10) || 1) - 1));
+          updateEstimatedTotal();
+        });
+      }
+      if (plusBtn && qtyEl) {
+        plusBtn.addEventListener('click', () => {
+          qtyEl.value = String(Math.min(50, (parseInt(qtyEl.value, 10) || 1) + 1));
+          updateEstimatedTotal();
+        });
+      }
+      if (qtyEl) {
+        qtyEl.addEventListener('input', updateEstimatedTotal);
+      }
+
+      const form = document.getElementById('promoBookingForm');
+      if (form) form.addEventListener('submit', handleBookingFormSubmit);
+
+      const anotherBtn = document.getElementById('btnBookAnother');
+      if (anotherBtn) {
+        anotherBtn.addEventListener('click', () => {
+          const okSec = document.getElementById('bookingSuccessSection');
+          const formSec = document.getElementById('bookingFormSection');
+          if (okSec) okSec.classList.remove('show');
+          if (formSec) formSec.classList.remove('hidden');
+          if (qtyEl) qtyEl.value = '1';
+          const notesEl = document.getElementById('notesInput');
+          if (notesEl) notesEl.value = '';
+          updateEstimatedTotal();
+        });
+      }
+
+      const rawSlug = (params.get('c') || params.get('book') || params.get('b') || params.get('campaign') || '').trim();
+      hydrateCloudCatalogInBackground(rawSlug);
+    }
+
+    // Export testable pure helpers for automated verification
+    window.PMG_PROMO_BOOKING_PORTAL = {
+      sanitizePromoBookingForCloud,
+      mapBookingToLegacyAppointmentRow,
+      postPromoBookingDualMode,
+      normalizeMalaysiaPhone,
+      isValidMalaysiaMobile,
+      resolveInitialCampaignFromUrl,
+      BUILTIN_PROMO_CAMPAIGNS
+    };
+
+    document.addEventListener('DOMContentLoaded', initPromoBookingPortal);
+  </script>
+</body>
+</html>

@@ -10,6 +10,12 @@ const TAB_PRICING = 'Pricing_Matrix';
 const TAB_RECRUITMENT = 'Job_Applicants';
 const TAB_PREFERENCES = 'Staff_Preferences';
 const TAB_SHORT_LINKS = 'Short_Links';
+const TAB_PROMO_BOOKINGS = 'Promo_Bookings';
+const PROMO_BOOKING_HEADERS = [
+  'BookingId', 'Branch', 'CampaignId', 'ItemCode', 'ItemName', 'UnitPrice', 'Qty',
+  'CustomerName', 'CustomerPhone', 'Status', 'StatusUpdatedAt', 'Notes', 'Source',
+  'CreatedAt', 'UpdatedAt', 'UpdatedBy'
+];
 
 // ── SHARDED DATABASE v3 REGISTRY (v105) ──
 const PMG_DB_REGISTRY_ID = '11-b-eXQ5aArWWkEB0PjUVuSyS5I_STAwlGEWGqOm8pw';
@@ -414,13 +420,20 @@ function doGet(e) {
     // ── 4b. ACTION: SHORTEN SINGLE URL (PDPA-SAFE + GOOGLE SHEETS CACHE) ──
     if (action === 'shortenUrl') {
       const targetUrl = String(e.parameter.url || '').trim();
-      const result = handleShortenUrlsBatch(ss, targetUrl ? [targetUrl] : []);
+      const aliasParam = String(e.parameter.alias || '').trim();
+      const aliases = (targetUrl && aliasParam) ? { [targetUrl]: aliasParam } : null;
+      const result = handleShortenUrlsBatch(ss, targetUrl ? [targetUrl] : [], aliases);
       return buildResponse({
         success: true,
         shortUrl: (result.map && result.map[targetUrl]) || targetUrl,
         map: result.map || {},
         skippedPdpa: result.skippedPdpa || []
       });
+    }
+
+    // ── 4c. ACTION: GET PROMO BOOKINGS (PERF_PROMO_ACTIVE + LEGACY PRE-REDEPLOY FALLBACK MERGE) ──
+    if (action === 'getPromoBookings') {
+      return handleGetPromoBookings_(ss, e.parameter || {});
     }
 
     // ── 5. DEFAULT: GET PHARMACIST SCHEDULE / VAULTS ──
@@ -518,12 +531,15 @@ function doPost(e) {
     const now = new Date().toISOString();
     const updatedBy = payload.updatedBy || 'Staff';
 
-    // ── 0. ACTION: SHORTEN URLS BATCH (PDPA-SAFE + SHORT_LINKS SHEET CACHE) ──
+    // ── 0. ACTION: SHORTEN URLS BATCH (PDPA-SAFE + SHORT_LINKS SHEET CACHE + READABLE ALIAS) ──
     if (action === 'shortenUrls' || action === 'shortenUrl') {
       const list = Array.isArray(payload.urls)
         ? payload.urls
         : (payload.url ? [payload.url] : []);
-      const result = handleShortenUrlsBatch(ss, list);
+      const aliases = (payload.aliases && typeof payload.aliases === 'object' && !Array.isArray(payload.aliases))
+        ? payload.aliases
+        : ((payload.url && payload.alias) ? { [String(payload.url).trim()]: String(payload.alias).trim() } : null);
+      const result = handleShortenUrlsBatch(ss, list, aliases);
       const firstUrl = list[0] ? String(list[0]).trim() : '';
       return buildResponse({
         success: true,
@@ -531,6 +547,16 @@ function doPost(e) {
         map: result.map || {},
         skippedPdpa: result.skippedPdpa || []
       });
+    }
+
+    // ── 0b. ACTION: SUBMIT PROMO ITEM BOOKING (ATOMIC PER-ROW UPSERT, PDPA-SAFE) ──
+    if (action === 'submitPromoBooking') {
+      return handleSubmitPromoBooking_(ss, payload, now, updatedBy);
+    }
+
+    // ── 0c. ACTION: UPDATE PROMO ITEM BOOKING STATUS / QTY / NOTES (MONOTONIC + LEGACY SYNC) ──
+    if (action === 'updatePromoBookingStatus') {
+      return handleUpdatePromoBookingStatus_(ss, payload, now, updatedBy);
     }
 
     // ── 1. ACTION: UPDATE APPOINTMENT STATUS (TICK / COMPLETE / MISSED) ──
@@ -1428,10 +1454,10 @@ function handleSaveStaffPreferences(payload) {
 }
 
 /**
- * PDPA-Safe URL Shortener Bridge (TinyURL primary + is.gd fallback)
+ * PDPA-Safe URL Shortener Bridge (Optional readable is.gd alias -> TinyURL primary -> is.gd random fallback)
  * Permanently caches shortened URLs in the Short_Links tab so all branch PCs share the same short links.
  */
-function handleShortenUrlsBatch(ss, rawUrls) {
+function handleShortenUrlsBatch(ss, rawUrls, aliases) {
   const resultMap = {};
   const skippedPdpa = [];
   if (!Array.isArray(rawUrls) || rawUrls.length === 0) {
@@ -1455,6 +1481,7 @@ function handleShortenUrlsBatch(ss, rawUrls) {
     }
   }
 
+  const aliasMap = (aliases && typeof aliases === 'object' && !Array.isArray(aliases)) ? aliases : {};
   const uniqueUrls = [];
   const seen = {};
   rawUrls.slice(0, 12).forEach(u => {
@@ -1482,22 +1509,42 @@ function handleShortenUrlsBatch(ss, rawUrls) {
     let shortUrl = '';
     let provider = '';
 
-    // 1. Primary: TinyURL free create API (preserves query strings & #hash routes via HTTP 301)
-    try {
-      const tinyRes = UrlFetchApp.fetch(
-        'https://tinyurl.com/api-create.php?url=' + encodeURIComponent(url),
-        { method: 'get', muteHttpExceptions: true, followRedirects: true }
-      );
-      if (tinyRes.getResponseCode() === 200) {
-        const txt = String(tinyRes.getContentText() || '').trim();
-        if (/^https?:\/\/tinyurl\.com\/[a-zA-Z0-9_-]+$/i.test(txt)) {
-          shortUrl = txt.replace(/^http:\/\//i, 'https://');
-          provider = 'tinyurl';
+    // 0. Optional Human-Readable Custom Alias via is.gd (e.g. https://is.gd/pmg_ks01_oxxymax)
+    const rawAlias = String(aliasMap[url] || '').trim();
+    if (rawAlias && /^[a-zA-Z0-9_]{5,30}$/.test(rawAlias)) {
+      try {
+        const aliasRes = UrlFetchApp.fetch(
+          'https://is.gd/create.php?format=simple&url=' + encodeURIComponent(url) + '&shorturl=' + encodeURIComponent(rawAlias),
+          { method: 'get', muteHttpExceptions: true, followRedirects: true }
+        );
+        if (aliasRes.getResponseCode() === 200) {
+          const txt = String(aliasRes.getContentText() || '').trim();
+          if (/^https?:\/\/is\.gd\/[a-zA-Z0-9_-]+$/i.test(txt)) {
+            shortUrl = txt.replace(/^http:\/\//i, 'https://');
+            provider = 'isgd_alias';
+          }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
 
-    // 2. Fallback: is.gd simple API
+    // 1. Primary fallback: TinyURL free create API (preserves query strings & #hash routes via HTTP 301)
+    if (!shortUrl) {
+      try {
+        const tinyRes = UrlFetchApp.fetch(
+          'https://tinyurl.com/api-create.php?url=' + encodeURIComponent(url),
+          { method: 'get', muteHttpExceptions: true, followRedirects: true }
+        );
+        if (tinyRes.getResponseCode() === 200) {
+          const txt = String(tinyRes.getContentText() || '').trim();
+          if (/^https?:\/\/tinyurl\.com\/[a-zA-Z0-9_-]+$/i.test(txt)) {
+            shortUrl = txt.replace(/^http:\/\//i, 'https://');
+            provider = 'tinyurl';
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 2. Secondary fallback: is.gd random simple API
     if (!shortUrl) {
       try {
         const isgdRes = UrlFetchApp.fetch(
@@ -2858,3 +2905,385 @@ function matchBranchScheduleRow_(rowCode, rowName, query) {
   if (isKs(q) && (isKs(code) || isKs(name))) return true;
   return false;
 }
+
+// ── v110: DEDICATED PROMO ITEM BOOKINGS (PERF_PROMO_ACTIVE -> Promo_Bookings + LEGACY MERGE) ──
+function redactMalaysiaNric_(val) {
+  return String(val || '').replace(/\b\d{6}-?\d{2}-?\d{4}\b/g, '[REDACTED_IC]');
+}
+
+function normalizePromoBookingStatus_(rawStatus) {
+  const s = String(rawStatus || '').trim();
+  const up = s.toUpperCase();
+  if (up === 'DELETED') return 'DELETED';
+  if (up === 'CONFIRMED') return 'Confirmed';
+  if (up === 'COLLECTED' || up === 'COMPLETED') return 'Collected';
+  if (up === 'CANCELLED' || up === 'CANCELED') return 'Cancelled';
+  return 'Booked';
+}
+
+function normalizePromoBranchCode_(rawBranch) {
+  const b = String(rawBranch || '').trim();
+  if (!b) return 'KS01';
+  const low = b.toLowerCase();
+  if (low === 'ks01' || low === 'kota sentosa' || low === 'pmg kota sentosa' || low === 'pmg pharmacy kota sentosa' || low === 'promo_booking_ks01') {
+    return 'KS01';
+  }
+  return b;
+}
+
+function rowToPromoBookingObj_(r) {
+  const toIso = (v) => v ? (v instanceof Date ? v.toISOString() : String(v).trim()) : '';
+  return {
+    bookingId: String(r[0] || '').trim(),
+    branch: normalizePromoBranchCode_(r[1] || 'KS01'),
+    campaignId: String(r[2] || '').trim(),
+    itemCode: String(r[3] || '').trim(),
+    itemName: String(r[4] || '').trim(),
+    unitPrice: Number(r[5]) || 0,
+    qty: Math.max(1, parseInt(r[6], 10) || 1),
+    customerName: String(r[7] || '').trim(),
+    phone: String(r[8] || '').trim(),
+    status: normalizePromoBookingStatus_(r[9] || 'Booked'),
+    statusUpdatedAt: toIso(r[10]),
+    notes: String(r[11] || '').trim(),
+    source: String(r[12] || 'customer_booking_link').trim(),
+    createdAt: toIso(r[13]),
+    updatedAt: toIso(r[14]) || toIso(r[10]) || toIso(r[13]),
+    updatedBy: String(r[15] || 'Customer').trim()
+  };
+}
+
+function parseLegacyPromoAppointmentRow_(row, off) {
+  const bookingId = String(row[0] || '').trim();
+  if (!bookingId) return null;
+  const rawBranch = String(row[4 + off] || '').trim();
+  const bookingType = String(row[13 + off] || '').trim().toLowerCase();
+  if (bookingType !== 'promo_item' && rawBranch.toUpperCase() !== 'PROMO_BOOKING_KS01') return null;
+
+  const toIso = (v) => v ? (v instanceof Date ? v.toISOString() : String(v).trim()) : '';
+  const rawNotes = String(row[12 + off] || '').trim();
+  let meta = null;
+  if (rawNotes && rawNotes.charAt(0) === '{') {
+    try {
+      const parsed = JSON.parse(rawNotes);
+      if (parsed && parsed._pmgPromo) meta = parsed;
+    } catch (_) {}
+  }
+
+  const timeStr = String(row[6 + off] || '').trim();
+  const qtyMatch = timeStr.match(/QTY:(\d+)/i);
+  const qty = Math.max(1, parseInt((meta && meta.qty) || (qtyMatch && qtyMatch[1]) || 1, 10) || 1);
+  const priceStr = String(row[9 + off] || '').replace(/[^0-9.]/g, '');
+  const unitPrice = (meta && meta.unitPrice !== undefined) ? (Number(meta.unitPrice) || 0) : (parseFloat(priceStr) || 0);
+  const status = normalizePromoBookingStatus_(row[10 + off] || 'Booked');
+  const statusUpdatedAt = toIso(row[11 + off]);
+  const createdAt = toIso(row[14 + off]);
+  const updatedAt = toIso(row[15 + off]) || statusUpdatedAt || createdAt;
+
+  return {
+    bookingId: bookingId,
+    branch: normalizePromoBranchCode_((meta && meta.branch) || rawBranch || 'KS01'),
+    campaignId: String((meta && meta.campaignId) || row[1] || '').trim(),
+    campaignName: String((meta && meta.campaignName) || '').trim(),
+    itemCode: String((meta && meta.itemCode) || row[8 + off] || '').trim(),
+    itemName: String((meta && meta.itemName) || row[7 + off] || '').trim(),
+    unitPrice: unitPrice,
+    qty: qty,
+    customerName: String(row[2] || '').trim(),
+    phone: String(row[3] || '').trim(),
+    status: status,
+    statusUpdatedAt: statusUpdatedAt || updatedAt,
+    notes: String((meta && meta.note !== undefined) ? meta.note : (meta ? '' : rawNotes)).trim(),
+    source: String((meta && meta.source) || 'customer_booking_link').trim(),
+    createdAt: createdAt || updatedAt,
+    updatedAt: updatedAt,
+    updatedBy: String(row[16 + off] || 'Customer').trim()
+  };
+}
+
+function handleSubmitPromoBooking_(opsSs, payload, now, updatedBy) {
+  const rawBooking = stripPdpaFields_((payload && payload.booking) || payload || {});
+  const customerName = redactMalaysiaNric_(String(rawBooking.customerName || rawBooking.name || '').trim()).slice(0, 120);
+  const phone = String(rawBooking.phone || rawBooking.customerPhone || '').replace(/[^\d+]/g, '').slice(0, 20);
+  const itemName = redactMalaysiaNric_(String(rawBooking.itemName || '').trim()).slice(0, 180);
+  const qty = parseInt(rawBooking.qty, 10);
+
+  if (!customerName || customerName.length < 2) {
+    return buildResponse({ success: false, error: 'Customer name is required.' });
+  }
+  if (!phone || phone.replace(/\D/g, '').length < 8) {
+    return buildResponse({ success: false, error: 'Valid customer phone number is required.' });
+  }
+  if (!itemName) {
+    return buildResponse({ success: false, error: 'Promo item name is required.' });
+  }
+  if (!qty || qty < 1 || qty > 999) {
+    return buildResponse({ success: false, error: 'Quantity must be between 1 and 999.' });
+  }
+
+  const bookingId = String(rawBooking.bookingId || '').trim() ||
+    ('PBK-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase());
+  const branch = normalizePromoBranchCode_(rawBooking.branch || payload.branch || 'KS01');
+  const campaignId = String(rawBooking.campaignId || '').trim().slice(0, 80);
+  const itemCode = String(rawBooking.itemCode || '').trim().slice(0, 40);
+  const unitPrice = Math.max(0, Number(rawBooking.unitPrice) || 0);
+  const status = normalizePromoBookingStatus_(rawBooking.status || 'Booked');
+  const statusUpdatedAt = String(rawBooking.statusUpdatedAt || now).trim();
+  const notes = redactMalaysiaNric_(String(rawBooking.notes || '').trim()).slice(0, 400);
+  const source = String(rawBooking.source || 'customer_booking_link').trim().slice(0, 60);
+  const createdAt = String(rawBooking.createdAt || now).trim();
+  const safeUpdatedBy = redactMalaysiaNric_(String(rawBooking.updatedBy || updatedBy || ('Customer: ' + customerName)).trim()).slice(0, 100);
+
+  const promoSs = openDomainSs_('PERF_PROMO_ACTIVE') || opsSs || SpreadsheetApp.getActiveSpreadsheet();
+  const sh = getOrCreateSheetTab_(promoSs, TAB_PROMO_BOOKINGS, PROMO_BOOKING_HEADERS);
+
+  const rowVals = [
+    bookingId, branch, campaignId, itemCode, itemName, unitPrice, qty,
+    customerName, phone, status, statusUpdatedAt, notes, source,
+    createdAt, now, safeUpdatedBy
+  ];
+
+  const last = sh.getLastRow();
+  let updatedRow = 0;
+  if (last > 1) {
+    const ids = sh.getRange(2, 1, last - 1, 1).getValues();
+    for (let i = 0; i < ids.length; i++) {
+      if (String(ids[i][0] || '').trim() === bookingId) {
+        updatedRow = i + 2;
+        break;
+      }
+    }
+  }
+
+  if (updatedRow > 1) {
+    sh.getRange(updatedRow, 1, 1, PROMO_BOOKING_HEADERS.length).setValues([rowVals]);
+  } else {
+    sh.appendRow(rowVals);
+  }
+  SpreadsheetApp.flush();
+
+  const savedBooking = rowToPromoBookingObj_(rowVals);
+  if (rawBooking.campaignName) savedBooking.campaignName = String(rawBooking.campaignName).trim();
+
+  return buildResponse({
+    success: true,
+    promoBookingsApi: true,
+    bookingId: bookingId,
+    booking: savedBooking,
+    serverNow: now
+  });
+}
+
+function handleGetPromoBookings_(opsSs, params) {
+  const branchParam = normalizePromoBranchCode_((params && params.branch) || '');
+  const filterByBranch = Boolean(params && params.branch && String(params.branch).trim().toLowerCase() !== 'all');
+  const campaignFilter = String((params && params.campaignId) || '').trim().toLowerCase();
+  const includeDeleted = String((params && params.includeDeleted) || '') === '1';
+
+  const byId = {};
+
+  // 1. Read dedicated PERF_PROMO_ACTIVE -> Promo_Bookings tab
+  try {
+    const promoSs = openDomainSs_('PERF_PROMO_ACTIVE') || opsSs;
+    const sh = promoSs ? promoSs.getSheetByName(TAB_PROMO_BOOKINGS) : null;
+    if (sh && sh.getLastRow() > 1) {
+      const rows = sh.getRange(2, 1, sh.getLastRow() - 1, PROMO_BOOKING_HEADERS.length).getValues();
+      for (let i = 0; i < rows.length; i++) {
+        if (!rows[i] || !rows[i][0]) continue;
+        const rec = rowToPromoBookingObj_(rows[i]);
+        if (!rec.bookingId) continue;
+        byId[rec.bookingId] = rec;
+      }
+    }
+  } catch (_) {}
+
+  // 2. Merge any pre-redeploy fallback rows from OPS_HR_ACTIVE -> Patient_Appointments (PROMO_BOOKING_KS01)
+  try {
+    const aptSheet = opsSs ? opsSs.getSheetByName(TAB_APPOINTMENTS) : null;
+    if (aptSheet && aptSheet.getLastRow() > 1) {
+      const data = aptSheet.getDataRange().getValues();
+      const hasLegacyIcCol = data.length > 0 && String(data[0][4] || '').trim().toLowerCase() === 'patientic';
+      const off = hasLegacyIcCol ? 1 : 0;
+      for (let i = 1; i < data.length; i++) {
+        const legacyRec = parseLegacyPromoAppointmentRow_(data[i], off);
+        if (!legacyRec || !legacyRec.bookingId) continue;
+        const existing = byId[legacyRec.bookingId];
+        if (!existing) {
+          byId[legacyRec.bookingId] = legacyRec;
+        } else {
+          const exTs = parseIsoMsV3_(existing.updatedAt || existing.statusUpdatedAt || existing.createdAt);
+          const legTs = parseIsoMsV3_(legacyRec.updatedAt || legacyRec.statusUpdatedAt || legacyRec.createdAt);
+          if (legTs > exTs) {
+            byId[legacyRec.bookingId] = legacyRec;
+          } else if (!existing.campaignName && legacyRec.campaignName) {
+            existing.campaignName = legacyRec.campaignName;
+          }
+        }
+      }
+    }
+  } catch (_) {}
+
+  const bookings = Object.keys(byId).map(k => byId[k]).filter(b => {
+    if (!includeDeleted && String(b.status || '').toUpperCase() === 'DELETED') return false;
+    if (filterByBranch && normalizePromoBranchCode_(b.branch) !== branchParam) return false;
+    if (campaignFilter && String(b.campaignId || '').toLowerCase() !== campaignFilter) return false;
+    return true;
+  });
+
+  bookings.sort((a, b) => parseIsoMsV3_(b.createdAt || b.updatedAt) - parseIsoMsV3_(a.createdAt || a.updatedAt));
+
+  return buildResponse({
+    success: true,
+    promoBookingsApi: true,
+    count: bookings.length,
+    bookings: bookings,
+    serverNow: new Date().toISOString()
+  });
+}
+
+function handleUpdatePromoBookingStatus_(opsSs, payload, now, updatedBy) {
+  const bookingId = String((payload && payload.bookingId) || '').trim();
+  if (!bookingId) {
+    return buildResponse({ success: false, error: 'bookingId is required.' });
+  }
+  const newStatus = normalizePromoBookingStatus_(payload.status || 'Confirmed');
+  const statusUpdatedAt = String(payload.statusUpdatedAt || now).trim();
+  const incomingMs = parseIsoMsV3_(statusUpdatedAt) || parseIsoMsV3_(now);
+  const safeUpdatedBy = redactMalaysiaNric_(String(updatedBy || 'Staff').trim()).slice(0, 100);
+  const hasQty = payload.qty !== undefined && payload.qty !== null && payload.qty !== '';
+  const nextQty = hasQty ? Math.max(1, Math.min(999, parseInt(payload.qty, 10) || 1)) : null;
+  const hasNotes = payload.notes !== undefined && payload.notes !== null;
+  const nextNotes = hasNotes ? redactMalaysiaNric_(String(payload.notes).trim()).slice(0, 400) : null;
+
+  const promoSs = openDomainSs_('PERF_PROMO_ACTIVE') || opsSs || SpreadsheetApp.getActiveSpreadsheet();
+  const sh = getOrCreateSheetTab_(promoSs, TAB_PROMO_BOOKINGS, PROMO_BOOKING_HEADERS);
+
+  let foundPromoRow = 0;
+  let existingRec = null;
+  const last = sh.getLastRow();
+  if (last > 1) {
+    const rows = sh.getRange(2, 1, last - 1, PROMO_BOOKING_HEADERS.length).getValues();
+    for (let i = 0; i < rows.length; i++) {
+      if (String(rows[i][0] || '').trim() === bookingId) {
+        foundPromoRow = i + 2;
+        existingRec = rowToPromoBookingObj_(rows[i]);
+        break;
+      }
+    }
+  }
+
+  // Monotonic statusUpdatedAt guard
+  if (existingRec) {
+    const prevMs = parseIsoMsV3_(existingRec.statusUpdatedAt || existingRec.updatedAt);
+    if (prevMs > 0 && incomingMs > 0 && incomingMs < prevMs) {
+      return buildResponse({
+        success: true,
+        promoBookingsApi: true,
+        staleIgnored: true,
+        bookingId: bookingId,
+        status: existingRec.status,
+        statusUpdatedAt: existingRec.statusUpdatedAt,
+        serverNow: now
+      });
+    }
+  }
+
+  // Also check legacy Patient_Appointments row (so pre-redeploy bookings migrate & never resurrect)
+  let legacyRec = null;
+  let legacyRowNum = 0;
+  let legacyOff = 0;
+  const aptSheet = opsSs ? opsSs.getSheetByName(TAB_APPOINTMENTS) : null;
+  if (aptSheet && aptSheet.getLastRow() > 1) {
+    const aData = aptSheet.getDataRange().getValues();
+    const hasLegacyIcCol = aData.length > 0 && String(aData[0][4] || '').trim().toLowerCase() === 'patientic';
+    legacyOff = hasLegacyIcCol ? 1 : 0;
+    for (let i = 1; i < aData.length; i++) {
+      if (String(aData[i][0] || '').trim() === bookingId) {
+        legacyRowNum = i + 1;
+        legacyRec = parseLegacyPromoAppointmentRow_(aData[i], legacyOff);
+        break;
+      }
+    }
+  }
+
+  if (foundPromoRow > 1) {
+    const updatedRowVals = [
+      existingRec.bookingId,
+      existingRec.branch,
+      existingRec.campaignId,
+      existingRec.itemCode,
+      existingRec.itemName,
+      existingRec.unitPrice,
+      nextQty !== null ? nextQty : existingRec.qty,
+      existingRec.customerName,
+      existingRec.phone,
+      newStatus,
+      statusUpdatedAt,
+      nextNotes !== null ? nextNotes : existingRec.notes,
+      existingRec.source,
+      existingRec.createdAt,
+      now,
+      safeUpdatedBy
+    ];
+    sh.getRange(foundPromoRow, 1, 1, PROMO_BOOKING_HEADERS.length).setValues([updatedRowVals]);
+  } else if (legacyRec) {
+    const migratedVals = [
+      legacyRec.bookingId,
+      legacyRec.branch,
+      legacyRec.campaignId,
+      legacyRec.itemCode,
+      legacyRec.itemName,
+      legacyRec.unitPrice,
+      nextQty !== null ? nextQty : legacyRec.qty,
+      legacyRec.customerName,
+      legacyRec.phone,
+      newStatus,
+      statusUpdatedAt,
+      nextNotes !== null ? nextNotes : legacyRec.notes,
+      legacyRec.source,
+      legacyRec.createdAt,
+      now,
+      safeUpdatedBy
+    ];
+    sh.appendRow(migratedVals);
+  }
+
+  // Sync status/qty/notes to legacy Patient_Appointments row too so it never resurrects
+  if (legacyRowNum > 1 && aptSheet) {
+    aptSheet.getRange(legacyRowNum, 11 + legacyOff).setValue(newStatus);
+    aptSheet.getRange(legacyRowNum, 12 + legacyOff).setValue(statusUpdatedAt);
+    if (nextQty !== null) {
+      aptSheet.getRange(legacyRowNum, 7 + legacyOff).setValue('QTY:' + nextQty);
+    }
+    if (nextNotes !== null && legacyRec) {
+      const updatedMeta = JSON.stringify({
+        _pmgPromo: 1,
+        branch: legacyRec.branch,
+        campaignId: legacyRec.campaignId,
+        campaignName: legacyRec.campaignName || '',
+        itemCode: legacyRec.itemCode,
+        itemName: legacyRec.itemName,
+        unitPrice: legacyRec.unitPrice,
+        qty: nextQty !== null ? nextQty : legacyRec.qty,
+        note: nextNotes,
+        source: legacyRec.source
+      });
+      aptSheet.getRange(legacyRowNum, 13 + legacyOff).setValue(updatedMeta);
+    }
+    aptSheet.getRange(legacyRowNum, 16 + legacyOff).setValue(now);
+    aptSheet.getRange(legacyRowNum, 17 + legacyOff).setValue(safeUpdatedBy);
+  }
+
+  SpreadsheetApp.flush();
+
+  return buildResponse({
+    success: true,
+    promoBookingsApi: true,
+    bookingId: bookingId,
+    status: newStatus,
+    statusUpdatedAt: statusUpdatedAt,
+    updatedAt: now,
+    serverNow: now
+  });
+}
+

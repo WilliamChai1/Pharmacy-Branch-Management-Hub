@@ -133,7 +133,7 @@
       <div>
         <h1 class="text-base font-bold tracking-wide leading-tight flex items-center flex-wrap gap-1.5">
           <span>PMG Branch Operations &amp; Management Hub</span>
-          <span id="pmgAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50" title="Active PMG Hub build version">v109</span>
+          <span id="pmgAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50" title="Active PMG Hub build version">v110</span>
         </h1>
         <p class="text-blue-300 text-xs leading-tight hidden sm:block">Retail Pharmacy Operations Platform</p>
       </div>
@@ -270,6 +270,7 @@
         <i class="fa-brands fa-whatsapp text-sm text-emerald-600"></i>
         <span>Promo WhatsApp Broadcaster</span>
         <span class="text-xs bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-bold">OFFERS</span>
+        <span id="hubPromoBookingsTabBadge" class="hidden text-[11px] bg-rose-600 text-white px-1.5 py-0.5 rounded-full font-extrabold shadow-2xs" title="Live Customer Promo Item Bookings">0</span>
       </button>
       <button onclick="switchTab('performance')" id="tab-performance"
         class="tab-btn whitespace-nowrap py-3.5 px-4 border-b-2 text-sm flex items-center gap-2">
@@ -1946,7 +1947,7 @@
           <div>
             <h3 class="text-base font-bold flex items-center gap-2">
               <span>Universal OneDrive Live Sync Engine</span>
-              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v109</span>
+              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v110</span>
             </h3>
             <p class="text-xs text-blue-200">Synchronizes Patient Care, Recruitment, Credit Notes, Pricing &amp; Expiries</p>
           </div>
@@ -4245,43 +4246,59 @@
        MODULE 8: CUSTOMER PROMO & WHATSAPP BROADCASTER
        (Special Offers, Multilingual WhatsApp Outreach, CSV Campaign Importer)
   ───────────────────────────────────────────────────────────────────────────── -->
-    <div id="content-promo-broadcast" class="tab-content hidden">
-      <div class="bg-white rounded-2xl shadow-sm border border-emerald-200 p-8 text-center max-w-2xl mx-auto my-12">
-        <div class="w-16 h-16 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-white mx-auto shadow-md mb-4 text-3xl">
-          <i class="fa-brands fa-whatsapp"></i>
-        </div>
-        <h2 class="text-2xl font-black text-gray-900 mb-2">Customer WhatsApp Broadcaster</h2>
-        <span class="inline-block text-xs bg-emerald-100 text-emerald-800 font-extrabold px-3 py-1 rounded-full border border-emerald-200 mb-4">
-          ⚡ Standalone High-Speed Mode (~15MB RAM)
-        </span>
-        <p class="text-sm text-gray-600 mb-6 leading-relaxed">
-          To protect counter computer RAM and prevent browser lag during customer outreach, the Promotional WhatsApp Broadcaster now runs in its own dedicated lightweight webapp.
-        </p>
-        
-        <div class="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4 mb-6 text-left space-y-2">
-          <div class="flex items-center gap-2 text-xs font-bold text-emerald-900">
-            <i class="fa-solid fa-microchip text-emerald-600"></i>
-            <span>Performance & Memory Optimizations:</span>
+    <div id="content-promo-broadcast" class="tab-content hidden space-y-5">
+      <!-- Compact Broadcaster Launch Banner -->
+      <div class="bg-white rounded-2xl shadow-sm border border-emerald-200 p-5 flex items-center justify-between gap-4 flex-wrap">
+        <div class="flex items-center gap-3.5 min-w-0">
+          <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-white shadow-md text-2xl shrink-0">
+            <i class="fa-brands fa-whatsapp"></i>
           </div>
-          <ul class="text-xs text-emerald-800 space-y-1.5 list-disc list-inside">
-            <li><strong>Single-Tab WhatsApp Reuse:</strong> Capping memory by reusing one WhatsApp tab instead of opening 50 tabs (saves up to 10GB RAM).</li>
-            <li><strong>Live Dynamic Script Binding:</strong> Real-time script & offer synchronization without lag.</li>
-            <li><strong>Auto-Language Matching:</strong> BM for Malay/Dayak customers, Mandarin for Chinese customers.</li>
-            <li><strong>Direct Web Dispatch:</strong> Eliminates weird diamond replacement characters with crystal-clear emojis.</li>
-          </ul>
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <h2 class="text-lg font-black text-gray-900">PMG Pharmacy Kota Sentosa — WhatsApp Promo Broadcaster</h2>
+              <span class="text-[10px] bg-emerald-100 text-emerald-800 font-extrabold px-2.5 py-0.5 rounded-full border border-emerald-200">
+                ⚡ Standalone High-Speed Mode (~15MB RAM)
+              </span>
+            </div>
+            <p class="text-xs text-gray-500 mt-0.5">
+              Send personalized EN/BM/中文 offers with short online booking links. All customer promo reservations sync live below!
+            </p>
+          </div>
         </div>
 
-        <div class="flex items-center justify-center gap-3 flex-wrap">
+        <div class="flex items-center gap-2 flex-wrap">
+          <button type="button" onclick="const u = window.pmgPromoBookings?.copyQuickBookingLink('oxxymax'); if (u) alert('Copied short booking link:\n' + u);"
+            class="px-3.5 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer">
+            <i class="fa-solid fa-link text-amber-600"></i>
+            <span>Copy Short Booking Link</span>
+          </button>
+          <a href="book/?c=oxxymax" target="_blank" rel="noopener noreferrer"
+            class="px-3.5 py-2.5 rounded-xl bg-white hover:bg-gray-50 text-gray-700 border border-gray-300 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer">
+            <i class="fa-solid fa-mobile-screen-button text-emerald-600"></i>
+            <span>Open Booking Portal ↗</span>
+          </a>
           <a href="promo/" target="_blank"
-            class="px-6 py-3.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-black text-sm flex items-center gap-2 shadow-md hover:shadow-lg transition cursor-pointer">
+            class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-black text-xs flex items-center gap-1.5 shadow-sm transition cursor-pointer">
             <i class="fa-solid fa-arrow-up-right-from-square"></i>
             <span>Launch Broadcaster (New Window)</span>
           </a>
           <a href="promo/"
-            class="px-5 py-3.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-sm transition cursor-pointer">
+            class="px-3.5 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs transition cursor-pointer">
             <span>Open in This Tab</span>
           </a>
         </div>
+      </div>
+
+      <!-- Live Customer Promo Item Bookings Dashboard -->
+      <div id="hubPromoBookingsSection" class="space-y-3">
+        <div class="flex items-center justify-between gap-2 flex-wrap px-1">
+          <div class="flex items-center gap-2">
+            <span class="text-xs font-extrabold uppercase tracking-wider text-emerald-800">📦 Customer Promo Reservations (KS01 Cloud)</span>
+            <span id="hubPromoBookingsCountBadge" class="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">0 Bookings</span>
+          </div>
+          <span id="hubPromoBookingsLastSync" class="text-[11px] text-gray-500 font-medium">Ready to sync</span>
+        </div>
+        <div id="hubPromoBookingsContainer"></div>
       </div>
     </div>
 
@@ -5190,6 +5207,7 @@ ItemCode,Description,Brand,Category,Cost,SellingPrice,Supplier
 <script src="js/recruitment.js?v=20261121_full_audit_v4"></script>
 <script src="js/admin-assets.js?v=20261024_v7"></script>
 <script src="js/commercial-admin.js?v=20261214_incident_v96"></script>
+<script src="js/promo-bookings.js?v=20261221_promo_booking_v110"></script>
 <!-- Promo Broadcaster extracted to standalone /promo/ webapp for zero-lag performance -->
 
 <script>
@@ -5235,8 +5253,11 @@ function switchTab(tab) {
   if (tab === 'admin-utils' && window.pmgAdminUtils && typeof window.pmgAdminUtils.init === 'function') {
     window.pmgAdminUtils.init();
   }
-  if (tab === 'promo-broadcast' && typeof initPromoBroadcastModule === 'function') {
-    initPromoBroadcastModule();
+  if (tab === 'promo-broadcast') {
+    if (typeof initPromoBroadcastModule === 'function') initPromoBroadcastModule();
+    if (window.pmgPromoBookings && typeof window.pmgPromoBookings.onHubTabActivated === 'function') {
+      window.pmgPromoBookings.onHubTabActivated();
+    }
   }
 }
 
@@ -5949,6 +5970,7 @@ document.addEventListener('DOMContentLoaded', () => {
   try { initScheduler(); } catch (e) { console.error('[Boot] initScheduler error:', e); }
   try { initExpiryModule(); } catch (e) { console.error('[Boot] initExpiryModule error:', e); }
   try { if (typeof initPricingIntelligence === 'function') initPricingIntelligence(); } catch (e) { console.error('[Boot] initPricingIntelligence error:', e); }
+  try { if (window.pmgPromoBookings && typeof window.pmgPromoBookings.initHubBookings === 'function') window.pmgPromoBookings.initHubBookings(); } catch (e) { console.error('[Boot] pmgPromoBookings error:', e); }
 
   // Fetch live data from Google Sheets (non-blocking background fetch).
   try { loadLiveSheetData(); } catch (e) { console.error('[Boot] loadLiveSheetData error:', e); }
@@ -5972,7 +5994,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // PWA service worker with auto-update detection
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js?v=20261103_v45').then(reg => {
+    navigator.serviceWorker.register('sw.js?v=20261221_v110').then(reg => {
       reg.update().catch(() => {});
     }).catch(() => {});
 
