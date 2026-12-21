@@ -4234,6 +4234,75 @@
           if (hIconEl) hIconEl.className = 'fa-brands fa-microsoft text-sky-300';
         }
       }
+
+      // 3. Persistent top alert banner (index.html & patient/index.html)
+      const alertBanner = document.getElementById('oneDriveWriteAlertBanner');
+      if (alertBanner) {
+        const dirtyCnt = Number(this.dirtyPatientEdits) || 0;
+        const shouldShow =
+          status === 'READONLY' ||
+          status === 'PROMPT_NEEDED' ||
+          status === 'PERMISSION_NEEDED' ||
+          status === 'ANCHOR_MISMATCH' ||
+          (status === 'DISCONNECTED' && dirtyCnt > 0);
+        if (status === 'CONNECTED' && dirtyCnt === 0) {
+          alertBanner.classList.add('hidden');
+        } else if (!shouldShow && status !== 'SYNCING') {
+          alertBanner.classList.add('hidden');
+        } else if (shouldShow) {
+          alertBanner.classList.remove('hidden');
+          const alertTitle = document.getElementById('oneDriveWriteAlertTitle');
+          const alertDesc = document.getElementById('oneDriveWriteAlertDesc');
+          const alertIcon = document.getElementById('oneDriveWriteAlertIcon');
+          const dirtyBadge = document.getElementById('oneDriveDirtyCountBadge');
+          const resumeBtn = document.getElementById('btnOneDriveBannerResume');
+          const isMismatch = status === 'ANCHOR_MISMATCH';
+          const isDisconn = status === 'DISCONNECTED';
+
+          alertBanner.className = isMismatch
+            ? 'bg-rose-50 border-b-2 border-rose-400 text-rose-950'
+            : 'bg-amber-50 border-b-2 border-amber-400 text-amber-950';
+          if (alertIcon) {
+            alertIcon.className = isMismatch ? 'fa-solid fa-triangle-exclamation text-rose-700' : 'fa-solid fa-lock text-amber-800';
+          }
+          if (alertTitle) {
+            alertTitle.textContent = isMismatch
+              ? 'Wrong OneDrive Folder Connected!'
+              : isDisconn
+              ? 'OneDrive Not Connected (Unsynced Edits)'
+              : status === 'READONLY'
+              ? 'OneDrive Write Access Paused (Read-Only)'
+              : 'OneDrive Write Access Paused';
+          }
+          if (alertDesc) {
+            alertDesc.textContent = isMismatch
+              ? 'This PC is linked to a different folder than your branch anchor. Click Fix Folder to re-select the shared KOTA SENTOSA folder.'
+              : isDisconn
+              ? 'Connect your shared KOTA SENTOSA OneDrive folder so patient edits sync to all PCs.'
+              : 'Click Resume Write Access to re-enable multi-PC OneDrive sync so edits reach all computers.';
+          }
+          if (dirtyBadge) {
+            if (dirtyCnt > 0) {
+              dirtyBadge.textContent = `${dirtyCnt} unsynced`;
+              dirtyBadge.classList.remove('hidden');
+            } else {
+              dirtyBadge.classList.add('hidden');
+            }
+          }
+          if (resumeBtn) {
+            if (isMismatch) {
+              resumeBtn.textContent = '📂 Fix Folder';
+              resumeBtn.onclick = () => this.connectFolder();
+            } else if (isDisconn) {
+              resumeBtn.textContent = '📂 Connect OneDrive Folder';
+              resumeBtn.onclick = () => this.connectFolder();
+            } else {
+              resumeBtn.textContent = '🔓 Resume Write Access';
+              resumeBtn.onclick = () => this.resumeAutoBackupAfterRestart();
+            }
+          }
+        }
+      }
     }
   }
 
@@ -4580,6 +4649,13 @@
       }
     }
 
+    const modalResumeBtn = document.getElementById('btnModalResumeWrite');
+    if (modalResumeBtn) {
+      const shouldShowResume = Boolean(window.pmgOneDriveSync.rootHandle && permSt !== 'READWRITE' && permSt !== 'ANCHOR_MISMATCH');
+      if (shouldShowResume) modalResumeBtn.classList.remove('hidden');
+      else modalResumeBtn.classList.add('hidden');
+    }
+
     if (folderEl) {
       folderEl.textContent = window.pmgOneDriveSync.rootHandle
         ? window.pmgOneDriveSync.rootHandle.name
@@ -4667,8 +4743,16 @@
     }
 
     try {
-      const cloudRes = await window.triggerGoogleCloudEcosystemSync({ manual: true });
       const isOneDriveLinked = Boolean(window.pmgOneDriveSync && window.pmgOneDriveSync.rootHandle && window.pmgOneDriveSync.mode !== 'DISCONNECTED');
+      // Request readwrite permission immediately while Chrome's click user-gesture is still active!
+      if (isOneDriveLinked && window.pmgOneDriveSync.permissionState !== 'READWRITE' && typeof window.pmgOneDriveSync._verifyPermission === 'function') {
+        const granted = await window.pmgOneDriveSync._verifyPermission(window.pmgOneDriveSync.rootHandle, true, true);
+        if (granted) {
+          window.pmgOneDriveSync.permissionState = 'READWRITE';
+          if (typeof window.pmgOneDriveSync._hideOneDriveResumeBanner === 'function') window.pmgOneDriveSync._hideOneDriveResumeBanner();
+        }
+      }
+      const cloudRes = await window.triggerGoogleCloudEcosystemSync({ manual: true });
 
       if (!isOneDriveLinked) {
         updateSyncModalInfo();

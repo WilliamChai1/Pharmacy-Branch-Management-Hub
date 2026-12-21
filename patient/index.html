@@ -137,7 +137,7 @@
       <div class="flex items-center gap-2 shrink-0">
         <button id="btnOneDriveBannerResume" type="button" onclick="window.pmgOneDriveSync?.resumeAutoBackupAfterRestart()"
           class="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-extrabold rounded-xl shadow-xs transition cursor-pointer">
-          🔓 Resume Multi-PC Sync
+          🔓 Resume Write Access
         </button>
         <button type="button" onclick="openOneDriveSyncModal()"
           class="px-2.5 py-1.5 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold rounded-xl transition cursor-pointer">
@@ -3297,7 +3297,11 @@ Date visit: 06.01.2026
           class="px-3 py-2 text-rose-600 hover:text-rose-800 text-xs font-semibold">
           Disconnect Sync
         </button>
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 flex-wrap">
+          <button id="btnModalResumeWrite" type="button" onclick="window.pmgOneDriveSync.resumeAutoBackupAfterRestart().then(() => updateSyncModalInfo())"
+            class="hidden px-4 py-2 bg-amber-500 hover:bg-amber-600 text-amber-950 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 shadow-sm cursor-pointer">
+            <span>🔓 Resume Write Access</span>
+          </button>
           <button id="btnModalSyncNow" type="button" onclick="triggerManualSyncFromModal()"
             class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm">
             <i class="fa-solid fa-arrows-rotate"></i> <span>Sync All Modules Now</span>
@@ -3796,7 +3800,7 @@ Date visit: 06.01.2026
   <script src="../js/db.js?v=20261220_sharded_v105"></script>
   <script src="../js/fy2027-kpi-engine.js?v=20261220_sharded_v105"></script>
   <script src="../js/patient.js?v=20261220_sharded_v105"></script>
-  <script src="../js/onedrive-sync.js?v=20261220_sharded_v105"></script>
+  <script src="../js/onedrive-sync.js?v=20261221_onedrive_ui_v108"></script>
 
   <script>
     // Compatibility alias for New Patient modal

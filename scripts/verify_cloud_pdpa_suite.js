@@ -6759,6 +6759,28 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(barcodeOnly[0].lineId, 'L22');
   });
 
+  test('v108 OneDrive Resume Write Access banner & modal button wired in Hub & Patient Care with active user-gesture ordering', () => {
+    const idxHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    const ptHtml = fs.readFileSync(path.join(ROOT, 'patient', 'index.html'), 'utf8');
+    const od = fs.readFileSync(path.join(ROOT, 'js', 'onedrive-sync.js'), 'utf8');
+    const hubSw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+
+    for (const [name, html] of [['index.html', idxHtml], ['patient/index.html', ptHtml]]) {
+      assert(html.includes('id="btnModalResumeWrite"'), `${name} missing btnModalResumeWrite`);
+      assert(html.includes('id="oneDriveWriteAlertBanner"'), `${name} missing oneDriveWriteAlertBanner`);
+      assert(html.includes('id="btnOneDriveBannerResume"'), `${name} missing btnOneDriveBannerResume`);
+    }
+    assert(ptHtml.includes('onedrive-sync.js?v=20261221_onedrive_ui_v108'), 'patient/index.html must load v108 onedrive-sync.js');
+    assert(hubSw.includes('pmg-hub-cache-v108'), 'sw.js must be bumped to pmg-hub-cache-v108');
+    assert(od.includes("getElementById('oneDriveWriteAlertBanner')"), '_updateBadge must toggle oneDriveWriteAlertBanner');
+    assert(od.includes("getElementById('btnModalResumeWrite')"), 'updateSyncModalInfo must toggle btnModalResumeWrite');
+
+    const trigBlock = od.slice(od.indexOf('window.triggerManualSyncFromModal ='), od.indexOf('if (!isOneDriveLinked)'));
+    const permPos = trigBlock.indexOf('_verifyPermission(window.pmgOneDriveSync.rootHandle, true, true)');
+    const cloudPos = trigBlock.indexOf('triggerGoogleCloudEcosystemSync');
+    assert(permPos !== -1 && cloudPos !== -1 && permPos < cloudPos, 'triggerManualSyncFromModal must request OneDrive readwrite permission BEFORE await triggerGoogleCloudEcosystemSync');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();
