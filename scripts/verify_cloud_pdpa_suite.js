@@ -6688,7 +6688,8 @@ function createBrowserSandbox(fetchImpl) {
     assert(!exp.includes("removeClearedExpiryKey('151766')") && !exp.includes("KOTA SENTOSA|151766|26001|15/04/2028"), 'js/expiry.js must not hard-unblock 151766');
     assert(mob.includes('update_action_plan') && mob.includes('getExpiryEditsDelta') && mob.includes('loadExpiryArchiveFromCloud'), 'expiry/expiry-mobile.js must support 2-way action plan sync & archive');
     assert(!mob.includes("'151766'") && !mob.includes("KOTA SENTOSA|151766|26001|15/04/2028"), 'expiry/expiry-mobile.js must not hard-unblock 151766');
-    assert(expSw.includes('pmg-expiry-cache-v106'), 'expiry/sw.js must be bumped to pmg-expiry-cache-v106');
+    const expSwVer = Number(((expSw.match(/pmg-expiry-cache-v(\d+)/) || [])[1]) || 0);
+    assert(expSwVer >= 106, 'expiry/sw.js must be bumped to >= pmg-expiry-cache-v106');
 
     const inv = fs.readFileSync(path.join(ROOT, 'js', 'inventory.js'), 'utf8');
     assert(inv.includes('pmg_inv_local_updated_at'), 'js/inventory.js must guard stale cloud params with pmg_inv_local_updated_at');
@@ -6703,10 +6704,11 @@ function createBrowserSandbox(fetchImpl) {
     assert(rec.includes('ANTI-CLOBBER') || rec.includes('!remote'), 'js/ssj-receiving.js must guard against overwriting cloud when remote read fails');
     assert(rec.includes('toggleBarcodePrint') && rec.includes('getBarcodePrintQueue') && rec.includes('exportXilnexBarcodePrintCsv'), 'js/ssj-receiving.js must expose barcode print toggle, queue, and Xilnex export');
     assert(rec.includes('barcode_queue') && rec.includes('renderHubBarcodeQueueView'), 'js/ssj-receiving.js must include Hub Barcode Print Queue tab & view');
-    assert(recHtml.includes('v107') && recHtml.includes('barcode-catalog.js'), 'receiving/index.html must load v107 and barcode-catalog.js');
+    assert(recHtml.includes('barcode-catalog.js') && /v(10[7-9]|1[1-9]\d)/.test(recHtml), 'receiving/index.html must load >= v107 and barcode-catalog.js');
     assert(recHtml.includes('recTab_BARCODE') && recHtml.includes('cnt_BARCODE'), 'receiving/index.html must include top Barcode (N) filter pill');
     assert(!recHtml.includes('renderList();'), 'receiving/index.html must use renderSkuList()/renderAll() instead of undefined renderList()');
-    assert(recSw.includes('pmg-receiving-cache-v107'), 'receiving/sw.js must be bumped to pmg-receiving-cache-v107');
+    const recSwVer = Number(((recSw.match(/pmg-receiving-cache-v(\d+)/) || [])[1]) || 0);
+    assert(recSwVer >= 107, 'receiving/sw.js must be bumped to >= pmg-receiving-cache-v107');
   });
 
   test('v105 Barcode Catalog skips Xilnex banner, infers STRIP<K>, calculates print qty & exports exact Xilnex CSV', () => {
@@ -6753,7 +6755,8 @@ function createBrowserSandbox(fetchImpl) {
     const scMob = fs.readFileSync(path.join(ROOT, 'stock-count', 'stock-count-mobile.js'), 'utf8');
     const scSw = fs.readFileSync(path.join(ROOT, 'stock-count', 'sw.js'), 'utf8');
     assert(scMob.includes('blinded: false') && scMob.includes('System Qty'), 'Mobile Stock Count must keep System Qty visible (blinded: false)');
-    assert(scSw.includes('pmg-stock-count-cache-v106'), 'stock-count/sw.js must be bumped to pmg-stock-count-cache-v106');
+    const scSwVer = Number(((scSw.match(/pmg-stock-count-cache-v(\d+)/) || [])[1]) || 0);
+    assert(scSwVer >= 106, 'stock-count/sw.js must be bumped to >= pmg-stock-count-cache-v106');
 
     // Zero ../ references in standalone expiry/ and stock-count/ directories
     for (const dirName of ['expiry', 'stock-count']) {
@@ -7503,6 +7506,67 @@ function createBrowserSandbox(fetchImpl) {
       assert.strictEqual(sb.win.getCustomerSentStatus('oxxymax-seniorcare-28dec2026', 'OX_CUST_9').sent, true, `${rel} must recover legacy sent row via appId fallback`);
       assert(requests.some(r => r.method === 'POST' && r.body && r.body.branch === 'PMG_PROMO_PROGRESS_VAULT_KS01'), `${rel} must auto-bootstrap PC1 local progress into PMG_PROMO_PROGRESS_VAULT_KS01`);
     }
+  });
+
+  test('v112 Universal iPhone/iOS Camera Barcode Scanner (ZXing-C++ WASM Ponyfill + Built-In Offline EAN-13/EAN-8 Decoder + Mirror Parity Across Hub/Receiving/Expiry/Stock Count)', () => {
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'js', 'barcode-scanner.js'), 'utf8');
+    const expSrc = fs.readFileSync(path.join(ROOT, 'expiry', 'barcode-scanner.js'), 'utf8');
+    const scSrc = fs.readFileSync(path.join(ROOT, 'stock-count', 'barcode-scanner.js'), 'utf8');
+
+    assert.strictEqual(mainSrc, expSrc, 'expiry/barcode-scanner.js must match js/barcode-scanner.js byte-for-byte');
+    assert.strictEqual(mainSrc, scSrc, 'stock-count/barcode-scanner.js must match js/barcode-scanner.js byte-for-byte');
+    assert(!mainSrc.includes('../'), 'barcode-scanner.js must stay 100% self-contained with zero ../ parent paths');
+    assert(mainSrc.includes('barcode-detector@3/dist/iife/ponyfill.min.js'), 'Must load barcode-detector@3 ZXing-C++ WASM ponyfill for iOS');
+    assert(mainSrc.includes('BarcodeDetectionAPI'), 'Must read BarcodeDetectionAPI.BarcodeDetector global from ponyfill');
+    assert(mainSrc.includes('webkit-playsinline'), 'Must include webkit-playsinline for iOS Safari/PWA');
+    assert(!mainSrc.includes('Live camera barcode API not built into this browser'), 'Must remove old Android-only dead-end message');
+
+    // Verify all 4 SW caches bumped to >= v112
+    for (const [swRel, prefix] of [
+      ['sw.js', 'pmg-hub-cache-v'],
+      ['receiving/sw.js', 'pmg-receiving-cache-v'],
+      ['expiry/sw.js', 'pmg-expiry-cache-v'],
+      ['stock-count/sw.js', 'pmg-stock-count-cache-v']
+    ]) {
+      const txt = fs.readFileSync(path.join(ROOT, swRel), 'utf8');
+      const m = txt.match(new RegExp(`${prefix}(\\d+)`));
+      assert(m && Number(m[1]) >= 112, `${swRel} must be bumped to >= ${prefix}112`);
+    }
+
+    // Load scanner module and test GS1 check digit + synthetic EAN-13 image decoding (exact barcode from iPhone photo: 8992858590227)
+    const scanner = require(path.join(ROOT, 'js', 'barcode-scanner.js'));
+    assert.strictEqual(scanner.isValidEanCheckDigit('8992858590227'), true, '8992858590227 must have valid EAN-13 check digit');
+    assert.strictEqual(scanner.isValidEanCheckDigit('8992858590228'), false, '8992858590228 must fail EAN-13 check digit');
+
+    const L_BITS = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+    const G_BITS = ['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111'];
+    const R_BITS = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100'];
+    const PARITY = ['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL'];
+    const renderEan13ImageData = (digits, upsideDown = false) => {
+      const p = PARITY[Number(digits[0])];
+      let bits = '000000000000' + '101';
+      for (let i = 0; i < 6; i++) bits += (p[i] === 'L' ? L_BITS : G_BITS)[Number(digits[i + 1])];
+      bits += '01010';
+      for (let i = 0; i < 6; i++) bits += R_BITS[Number(digits[i + 7])];
+      bits += '101' + '000000000000';
+      if (upsideDown) bits = bits.split('').reverse().join('');
+      const pxPerMod = 3;
+      const w = bits.length * pxPerMod;
+      const h = 40;
+      const data = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const isBlack = bits[Math.floor(x / pxPerMod)] === '1';
+          const lum = isBlack ? 18 : 242;
+          const idx = (y * w + x) * 4;
+          data[idx] = lum; data[idx + 1] = lum; data[idx + 2] = lum; data[idx + 3] = 255;
+        }
+      }
+      return { width: w, height: h, data };
+    };
+
+    assert.strictEqual(scanner.decodeEanFromImageData(renderEan13ImageData('8992858590227', false)), '8992858590227', 'Must decode upright EAN-13 8992858590227 offline');
+    assert.strictEqual(scanner.decodeEanFromImageData(renderEan13ImageData('8992858590227', true)), '8992858590227', 'Must decode upside-down EAN-13 8992858590227 offline');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
