@@ -7943,6 +7943,107 @@ function createBrowserSandbox(fetchImpl) {
     assert(recHtml.includes('ssj-receiving.js?v=20261222_atomic_tally_sync_v115'), 'receiving/index.html must load v115 ssj-receiving.js');
   });
 
+  await testAsync('v116 PC Hub Stock Expiry Paginated Sync Fetches All 7,908+ Active Rows (No 500-Row Truncation) & Fails Closed on Mid-Page Errors', async () => {
+    const expSrc = fs.readFileSync(path.join(ROOT, 'js', 'expiry.js'), 'utf8');
+    const mobSrc = fs.readFileSync(path.join(ROOT, 'expiry', 'expiry-mobile.js'), 'utf8');
+
+    const makeItems = (start, count) => Array.from({ length: count }, (_, i) => {
+      const idx = start + i;
+      return {
+        rowId: idx + 2,
+        itemKey: `KOTA SENTOSA|SKU${idx}|B${idx}|01/05/2027`,
+        branch: 'Kota Sentosa',
+        itemCode: `SKU${idx}`,
+        batchNumber: `B${idx}`,
+        itemDescription: `TEST MED ${idx}`,
+        expiryDate: '01/05/2027',
+        quantity: 2,
+        status: 'Active'
+      };
+    });
+
+    const pages = {
+      0: makeItems(0, 500),
+      500: makeItems(500, 500),
+      1000: makeItems(1000, 250)
+    };
+    const seenOffsets = [];
+    const mockPaginatedFetch = async (url) => {
+      const u = String(url || '');
+      if (u.includes('action=getExpiry')) {
+        const m = u.match(/offset=(\d+)/);
+        const off = m ? Number(m[1]) : 0;
+        seenOffsets.push(off);
+        const items = pages[off] || [];
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            total: 1250,
+            offset: off,
+            limit: 2000,
+            hasMore: off + items.length < 1250,
+            items
+          })
+        };
+      }
+      return { ok: true, json: async () => ({ success: false }) };
+    };
+
+    const sb = createBrowserSandbox(mockPaginatedFetch);
+    sb.ctx.alert = sb.win.alert = () => {};
+    vm.runInContext(expSrc, sb.ctx);
+
+    const allFetched = await vm.runInContext('_fetchExpiryRowsFromSheet("all", 5000)', sb.ctx);
+    assert(Array.isArray(allFetched), '_fetchExpiryRowsFromSheet must return an array on full paginated success');
+    assert.strictEqual(allFetched.length, 1250, 'PC Hub must collect ALL 1,250 items across all 3 pages (not truncate at 500!)');
+    assert.deepStrictEqual(seenOffsets, [0, 500, 1000], 'Must advance offset by actual returned batch.length (0 -> 500 -> 1000)');
+
+    // Mid-pagination failure must fail closed (return null, never truncate local PC list to page 0!)
+    let page1Calls = 0;
+    const mockFailMidPageFetch = async (url) => {
+      const u = String(url || '');
+      if (u.includes('action=getExpiry')) {
+        const m = u.match(/offset=(\d+)/);
+        const off = m ? Number(m[1]) : 0;
+        if (off === 0) {
+          return {
+            ok: true,
+            json: async () => ({ success: true, total: 1250, offset: 0, limit: 2000, hasMore: true, items: pages[0] })
+          };
+        }
+        page1Calls++;
+        return { ok: false, json: async () => ({ success: false }) };
+      }
+      return { ok: true, json: async () => ({ success: false }) };
+    };
+
+    const sbFail = createBrowserSandbox(mockFailMidPageFetch);
+    sbFail.ctx.alert = sbFail.win.alert = () => {};
+    vm.runInContext(expSrc, sbFail.ctx);
+
+    const failResult = await vm.runInContext('_fetchExpiryRowsFromSheet("all", 5000)', sbFail.ctx);
+    assert.strictEqual(failResult, null, 'PC Hub must return null (fail closed) if a subsequent page fails after retry');
+    assert.strictEqual(page1Calls, 2, 'PC Hub must retry a failed page once (2 attempts total)');
+
+    // Verify Mobile App parity & SW cache/script bumps to >= v116
+    assert(mobSrc.includes('const limit = 2000;') && mobSrc.includes('offset += data.items.length;'), 'expiry-mobile.js must paginate with limit=2000 and offset += data.items.length');
+    assert(mobSrc.includes('if (!data) {\n        return null;\n      }'), 'expiry-mobile.js must fail closed to null on incomplete page');
+
+    for (const [swRel, prefix] of [
+      ['sw.js', 'pmg-hub-cache-v'],
+      ['expiry/sw.js', 'pmg-expiry-cache-v']
+    ]) {
+      const txt = fs.readFileSync(path.join(ROOT, swRel), 'utf8');
+      const m = txt.match(new RegExp(`${prefix}(\\d+)`));
+      assert(m && Number(m[1]) >= 116, `${swRel} must be bumped to >= ${prefix}116`);
+    }
+    const idxHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    assert(idxHtml.includes('js/expiry.js?v=20261222_paginated_sync_v116'), 'index.html must load js/expiry.js?v=20261222_paginated_sync_v116');
+    const expHtml = fs.readFileSync(path.join(ROOT, 'expiry', 'index.html'), 'utf8');
+    assert(expHtml.includes('./expiry-mobile.js?v=20261222_paginated_sync_v116'), 'expiry/index.html must load ./expiry-mobile.js?v=20261222_paginated_sync_v116');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

@@ -3216,26 +3216,71 @@ function calculateExpiryHorizon(dateVal, overrideTodayMs) {
 
 // ─── GOOGLE SHEETS SINGLE-SOURCE-OF-TRUTH SYNC & MASTER PUBLISHER ────────────
 
-function _fetchExpiryRowsFromSheet(branchParam = 'all', timeoutMs = 30000) {
-  const url = `${PMG_EXPIRY_API_URL}?action=getExpiry&branch=${encodeURIComponent(branchParam || 'all')}`;
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeout = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  return fetch(url, controller ? { method: 'GET', signal: controller.signal } : { method: 'GET' })
-    .then(async res => {
-      if (timeout) clearTimeout(timeout);
-      if (res && res.ok) {
-        const data = await res.json().catch(() => null);
-        if (data && data.success && Array.isArray(data.items)) {
-          return data.items;
+async function _fetchExpiryRowsFromSheet(branchParam = 'all', timeoutMs = 30000) {
+  const allItems = [];
+  let offset = 0;
+  const limit = 2000;
+  const maxPages = 40;
+  const seenKeys = new Set();
+
+  for (let page = 0; page < maxPages; page++) {
+    const url = `${PMG_EXPIRY_API_URL}?action=getExpiry&branch=${encodeURIComponent(branchParam || 'all')}&status=Active&offset=${offset}&limit=${limit}&_t=${Date.now()}`;
+    let pageData = null;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeout = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      try {
+        const res = await fetch(url, controller ? { method: 'GET', signal: controller.signal } : { method: 'GET' });
+        if (timeout) clearTimeout(timeout);
+        if (res && res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data && data.success && Array.isArray(data.items)) {
+            pageData = data;
+            break;
+          }
+        }
+      } catch (err) {
+        if (timeout) clearTimeout(timeout);
+        if (attempt === 1) {
+          console.warn('[PMG Expiry] Sheets fetch notice:', err);
         }
       }
+      if (attempt === 0) {
+        await new Promise(resolve => {
+          const h = setTimeout(resolve, 400);
+          if (!h) resolve();
+        });
+      }
+    }
+
+    if (!pageData) {
+      // Fail closed on incomplete pagination so local dataset is never truncated!
       return null;
-    })
-    .catch(err => {
-      if (timeout) clearTimeout(timeout);
-      console.warn('[PMG Expiry] Sheets fetch notice:', err);
-      return null;
-    });
+    }
+
+    const batch = pageData.items;
+    for (let i = 0; i < batch.length; i++) {
+      const it = batch[i];
+      if (!it) continue;
+      const key = it.itemKey
+        ? String(it.itemKey).toUpperCase()
+        : (typeof getExpiryItemKey === 'function' ? String(getExpiryItemKey(it) || '').toUpperCase() : '');
+      const dedupeId = key ? `${key}|${it.rowId || ''}` : '';
+      if (dedupeId) {
+        if (seenKeys.has(dedupeId)) continue;
+        seenKeys.add(dedupeId);
+      }
+      allItems.push(it);
+    }
+
+    if (!pageData.hasMore || batch.length === 0) {
+      break;
+    }
+    offset += batch.length;
+  }
+
+  return allItems;
 }
 
 /**

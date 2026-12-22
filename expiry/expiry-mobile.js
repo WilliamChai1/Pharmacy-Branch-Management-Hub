@@ -1235,31 +1235,48 @@
   async function _fetchSheetRows(branchParam = 'all', timeoutMs = 25000) {
     const allItems = [];
     let offset = 0;
-    const limit = 1000;
-    for (let page = 0; page < 20; page++) {
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-      try {
-        const res = await fetch(
-          `${PMG_EXPIRY_API_URL}?action=getExpiry&branch=${encodeURIComponent(branchParam || 'all')}&status=Active&offset=${offset}&limit=${limit}&_t=${Date.now()}`,
-          controller ? { method: 'GET', signal: controller.signal } : { method: 'GET' }
-        );
-        if (timer) clearTimeout(timer);
-        if (!res || !res.ok) return page === 0 ? null : allItems;
-        const data = await res.json().catch(() => null);
-        if (!data || !data.success || !Array.isArray(data.items)) return page === 0 ? null : allItems;
-        data.items.forEach(x => allItems.push(x));
-        if (Array.isArray(data.tombstones) || data.archiveWatermark) {
-          const archKeys = (data.tombstones || []).filter(t => t && t.action === 'ARCHIVED').map(t => t.key);
-          if (archKeys.length || data.archiveWatermark) purgeArchivedExpiryKeys(archKeys, data.archiveWatermark);
+    const limit = 2000;
+    for (let page = 0; page < 40; page++) {
+      let data = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+        try {
+          const res = await fetch(
+            `${PMG_EXPIRY_API_URL}?action=getExpiry&branch=${encodeURIComponent(branchParam || 'all')}&status=Active&offset=${offset}&limit=${limit}&_t=${Date.now()}`,
+            controller ? { method: 'GET', signal: controller.signal } : { method: 'GET' }
+          );
+          if (timer) clearTimeout(timer);
+          if (res && res.ok) {
+            const parsed = await res.json().catch(() => null);
+            if (parsed && parsed.success && Array.isArray(parsed.items)) {
+              data = parsed;
+              break;
+            }
+          }
+        } catch (err) {
+          if (timer) clearTimeout(timer);
+          if (attempt === 1) {
+            console.warn('[Expiry Mobile] Sheet fetch notice:', err?.message || err);
+          }
         }
-        if (!data.hasMore || data.items.length < limit) break;
-        offset += limit;
-      } catch (err) {
-        if (timer) clearTimeout(timer);
-        console.warn('[Expiry Mobile] Sheet fetch notice:', err?.message || err);
-        return page === 0 ? null : allItems;
+        if (attempt === 0) {
+          await new Promise(resolve => {
+            const h = setTimeout(resolve, 400);
+            if (!h) resolve();
+          });
+        }
       }
+      if (!data) {
+        return null;
+      }
+      data.items.forEach(x => allItems.push(x));
+      if (Array.isArray(data.tombstones) || data.archiveWatermark) {
+        const archKeys = (data.tombstones || []).filter(t => t && t.action === 'ARCHIVED').map(t => t.key);
+        if (archKeys.length || data.archiveWatermark) purgeArchivedExpiryKeys(archKeys, data.archiveWatermark);
+      }
+      if (!data.hasMore || data.items.length === 0) break;
+      offset += data.items.length;
     }
     return allItems;
   }
