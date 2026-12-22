@@ -626,6 +626,21 @@
     savePendingOpsQueue(ops);
   }
 
+  function isTerminalCountMode(mode) {
+    const m = String(mode || '').toUpperCase();
+    return m === 'DIRECT_TALLY' || m === 'DIRECT_DISCREPANCY' || m === 'RESET';
+  }
+
+  function getTerminalDecisionTs(line) {
+    if (!line) return 0;
+    const explicitTs = new Date(line.directDecisionAt || 0).getTime() || 0;
+    if (explicitTs > 0) return explicitTs;
+    if (isTerminalCountMode(line.countMode)) {
+      return new Date(line.lastCheckedAt || line.updatedAt || 0).getTime() || 0;
+    }
+    return 0;
+  }
+
   function recomputeLineFromBoxCountsAndAction(line) {
     if (!line) return line;
     const boxes = Array.isArray(line.boxCounts) ? line.boxCounts.filter(b => b && !b.deleted) : [];
@@ -644,6 +659,10 @@
       seenCheckers.forEach((qtySum, name) => {
         checkerParts.push(seenCheckers.size > 1 || boxes.length > 1 ? `${name} (+${qtySum})` : name);
       });
+      const modeUpper = String(line.countMode || '').toUpperCase();
+      if (isTerminalCountMode(modeUpper) && modeUpper !== 'RESET' && line.lastCheckedBy && !seenCheckers.has(line.lastCheckedBy)) {
+        checkerParts.push(`${line.lastCheckedBy} (${modeUpper === 'DIRECT_TALLY' ? 'Tallied' : 'Verified'})`);
+      }
       line.checkedBySummary = checkerParts.join(', ');
     } else if (line.lastCheckedBy) {
       line.checkedBySummary = line.lastCheckedBy;
@@ -738,12 +757,45 @@
     // Preserve HQ follow-up resolution status across manager PCs
     mergeHqResolutionMetadata(merged, lineA, lineB);
 
-    // If neither side placed a terminal override ('DIRECT_TALLY' or 'DIRECT_DISCREPANCY' or 'RESET') newer than a box addition,
-    // recompute multi-box sum so concurrent Box 1 + Box 2 additions auto-tally cleanly!
-    const latestBoxTs = merged.boxCounts.reduce((mx, b) => Math.max(mx, new Date(b.timestamp || 0).getTime()), 0);
-    const terminalTs = new Date(newer.directDecisionAt || 0).getTime();
-    if (merged.boxCounts.length > 0 && latestBoxTs > terminalTs) {
+    // Resolve terminal decisions ('DIRECT_TALLY', 'DIRECT_DISCREPANCY', 'RESET') across BOTH sides,
+    // falling back to lastCheckedAt || updatedAt when Sharded DB v3 omits directDecisionAt.
+    const activeBoxes = merged.boxCounts.filter(b => b && !b.deleted);
+    const latestActiveBoxTs = activeBoxes.reduce((mx, b) => Math.max(mx, new Date(b.timestamp || 0).getTime() || 0), 0);
+    const termTsA = getTerminalDecisionTs(lineA);
+    const termTsB = getTerminalDecisionTs(lineB);
+    const terminalTs = Math.max(termTsA, termTsB);
+    let termSrc = null;
+    if (termTsB > termTsA) {
+      termSrc = lineB;
+    } else if (termTsA > termTsB) {
+      termSrc = lineA;
+    } else if (terminalTs > 0) {
+      termSrc = isTerminalCountMode(newer.countMode) ? newer : (isTerminalCountMode(older.countMode) ? older : null);
+    }
+
+    if (activeBoxes.length > 0 && latestActiveBoxTs > terminalTs) {
       merged.countMode = 'BOX_ACCUM';
+      if (terminalTs > 0 && !merged.directDecisionAt) {
+        merged.directDecisionAt = new Date(terminalTs).toISOString();
+      }
+    } else if (terminalTs > 0 && termSrc) {
+      merged.countMode = termSrc.countMode;
+      merged.directDecisionAt = termSrc.directDecisionAt || new Date(terminalTs).toISOString();
+      merged.status = termSrc.status;
+      merged.physicalQty = termSrc.physicalQty;
+      merged.complainReason = termSrc.complainReason || '';
+      merged.customRemark = termSrc.customRemark || '';
+      merged.lastCheckedBy = termSrc.lastCheckedBy || '';
+      merged.lastCheckedByEmpId = termSrc.lastCheckedByEmpId || '';
+      merged.lastCheckedAt = termSrc.lastCheckedAt || '';
+      if (String(merged.countMode || '').toUpperCase() === 'RESET') {
+        merged.boxCounts = merged.boxCounts.map(b => {
+          if (!b) return b;
+          const bTs = new Date(b.timestamp || 0).getTime() || 0;
+          return bTs <= terminalTs ? { ...b, deleted: true } : b;
+        });
+        merged.checkedBySummary = '';
+      }
     }
 
     recomputeLineFromBoxCountsAndAction(merged);
@@ -1171,11 +1223,11 @@
 
     _syncInFlight = (async () => {
       try {
-        const local = loadLocalVault();
         const remote = await readReceivingCloudVault();
-        let merged = local;
+        const latestLocal = loadLocalVault();
+        let merged = latestLocal;
         if (remote) {
-          merged = mergeReceivingVaults(local, remote);
+          merged = mergeReceivingVaults(latestLocal, remote);
           saveLocalVault(merged);
         }
 

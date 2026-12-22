@@ -7569,6 +7569,154 @@ function createBrowserSandbox(fetchImpl) {
     assert.strictEqual(scanner.decodeEanFromImageData(renderEan13ImageData('8992858590227', true)), '8992858590227', 'Must decode upside-down EAN-13 8992858590227 offline');
   });
 
+  test('v113 SSJ Multi-Box Terminal Decisions (Tally/Short/Reset) Survive Sharded DB v3 Without directDecisionAt + syncWithCloud Race Fix', () => {
+    const recPath = path.join(ROOT, 'js', 'ssj-receiving.js');
+    const recSrc = fs.readFileSync(recPath, 'utf8');
+    const ssjRec = require(recPath);
+
+    // 1. Exact U-LITE (SSJ_455595_L44_103325) scenario
+    const pennyBox = {
+      id: 'bx_1797856237788_56eaw',
+      qty: 6,
+      boxLabel: 'Box #1',
+      checkerName: 'Muhammad Nur Farizin (Penny)',
+      timestamp: '2026-12-21T12:30:37.788Z'
+    };
+    const stalePartial = {
+      lineId: 'SSJ_455595_L44_103325',
+      invoiceNo: '455595',
+      lineNo: 44,
+      itemCode: '103325',
+      itemDescription: "U-LITE ORANGE EFFERVESCENT GRANULES 4.1G SAC 12'S /BOX",
+      invoicedQty: 7,
+      status: 'PARTIAL',
+      countMode: 'BOX_ACCUM',
+      physicalQty: 6,
+      boxCounts: [pennyBox],
+      checkedBySummary: 'Muhammad Nur Farizin (Penny)',
+      lastCheckedBy: 'Muhammad Nur Farizin (Penny)',
+      lastCheckedAt: '2026-12-21T12:30:37.788Z',
+      updatedAt: '2026-12-21T12:30:37.788Z'
+    };
+    const localTallied = {
+      ...stalePartial,
+      status: 'TALLIED',
+      countMode: 'DIRECT_TALLY',
+      directDecisionAt: '2026-12-22T06:04:47.363Z',
+      physicalQty: 7,
+      complainReason: '',
+      customRemark: '',
+      lastCheckedBy: 'William Chai',
+      lastCheckedAt: '2026-12-22T06:04:47.363Z',
+      updatedAt: '2026-12-22T06:04:47.363Z'
+    };
+    const remoteTalliedNoDirectTs = { ...localTallied };
+    delete remoteTalliedNoDirectTs.directDecisionAt; // Exact Sharded DB v3 shape
+
+    const m1 = ssjRec.mergeTwoReceivingLines(localTallied, remoteTalliedNoDirectTs);
+    const m2 = ssjRec.mergeTwoReceivingLines(remoteTalliedNoDirectTs, localTallied);
+    const m3 = ssjRec.mergeTwoReceivingLines(stalePartial, remoteTalliedNoDirectTs);
+
+    for (const [label, res] of [['local+remote', m1], ['remote+local', m2], ['stale+remote', m3]]) {
+      assert.strictEqual(res.status, 'TALLIED', `${label} must stay TALLIED, not revert to PARTIAL`);
+      assert.strictEqual(res.physicalQty, 7, `${label} must keep physicalQty === 7`);
+      assert.strictEqual(res.countMode, 'DIRECT_TALLY', `${label} must keep countMode === DIRECT_TALLY`);
+      assert(res.checkedBySummary.includes('Penny') && res.checkedBySummary.includes('William Chai'), `${label} must credit both Penny and William Chai`);
+    }
+
+    // 2. Short / Discrepancy (DIRECT_DISCREPANCY) without directDecisionAt
+    const remoteShortNoDirectTs = {
+      ...stalePartial,
+      status: 'NOT_TALLY',
+      countMode: 'DIRECT_DISCREPANCY',
+      physicalQty: 6,
+      complainReason: 'SHORT SUPPLIED',
+      lastCheckedBy: 'William Chai',
+      lastCheckedAt: '2026-12-22T06:10:00.000Z',
+      updatedAt: '2026-12-22T06:10:00.000Z'
+    };
+    const mShort = ssjRec.mergeTwoReceivingLines(stalePartial, remoteShortNoDirectTs);
+    assert.strictEqual(mShort.status, 'NOT_TALLY', 'DIRECT_DISCREPANCY without directDecisionAt must stay NOT_TALLY');
+    assert.strictEqual(mShort.physicalQty, 6, 'DIRECT_DISCREPANCY must keep physicalQty === 6');
+    assert.strictEqual(mShort.complainReason, 'SHORT SUPPLIED', 'DIRECT_DISCREPANCY must keep complainReason');
+
+    // 3. Reset Check (RESET) without directDecisionAt must suppress stale pre-reset Box #1
+    const remoteResetNoDirectTs = {
+      ...stalePartial,
+      status: 'PENDING',
+      countMode: 'RESET',
+      physicalQty: null,
+      boxCounts: [],
+      complainReason: '',
+      customRemark: '',
+      checkedBySummary: '',
+      lastCheckedBy: '',
+      lastCheckedAt: '',
+      updatedAt: '2026-12-22T06:15:00.000Z'
+    };
+    const mReset = ssjRec.mergeTwoReceivingLines(stalePartial, remoteResetNoDirectTs);
+    assert.strictEqual(mReset.status, 'PENDING', 'RESET without directDecisionAt must stay PENDING');
+    assert.strictEqual(mReset.physicalQty, null, 'RESET must keep physicalQty === null');
+    assert.strictEqual(mReset.boxCounts.length, 0, 'RESET must not resurrect stale pre-reset boxCounts');
+
+    // 4. Genuinely NEW + Box added strictly AFTER Tally or Reset transitions back to BOX_ACCUM
+    const newBoxAfterReset = {
+      ...remoteResetNoDirectTs,
+      countMode: 'BOX_ACCUM',
+      status: 'PARTIAL',
+      physicalQty: 3,
+      boxCounts: [{
+        id: 'bx_after_reset',
+        qty: 3,
+        boxLabel: 'Box #1',
+        checkerName: 'Fiona',
+        timestamp: '2026-12-22T06:20:00.000Z'
+      }],
+      lastCheckedBy: 'Fiona',
+      lastCheckedAt: '2026-12-22T06:20:00.000Z',
+      updatedAt: '2026-12-22T06:20:00.000Z'
+    };
+    const mAfterReset = ssjRec.mergeTwoReceivingLines(remoteResetNoDirectTs, newBoxAfterReset);
+    assert.strictEqual(mAfterReset.countMode, 'BOX_ACCUM', 'New box after RESET must enter BOX_ACCUM');
+    assert.strictEqual(mAfterReset.status, 'PARTIAL', 'New box (3/7) after RESET must be PARTIAL');
+    assert.strictEqual(mAfterReset.physicalQty, 3, 'New box after RESET must sum to 3');
+
+    const newBoxAfterTally = {
+      ...remoteTalliedNoDirectTs,
+      countMode: 'BOX_ACCUM',
+      status: 'PARTIAL',
+      physicalQty: 8,
+      boxCounts: [pennyBox, {
+        id: 'bx_after_tally',
+        qty: 2,
+        boxLabel: 'Box #2',
+        checkerName: 'Fiona',
+        timestamp: '2026-12-22T06:25:00.000Z'
+      }],
+      lastCheckedBy: 'Fiona',
+      lastCheckedAt: '2026-12-22T06:25:00.000Z',
+      updatedAt: '2026-12-22T06:25:00.000Z'
+    };
+    const mAfterTally = ssjRec.mergeTwoReceivingLines(remoteTalliedNoDirectTs, newBoxAfterTally);
+    assert.strictEqual(mAfterTally.countMode, 'BOX_ACCUM', 'New box after DIRECT_TALLY must enter BOX_ACCUM');
+    assert.strictEqual(mAfterTally.physicalQty, 8, 'New box after DIRECT_TALLY must sum active boxes (6+2=8)');
+
+    // 5. Verify syncWithCloud re-reads local vault AFTER awaiting remote read
+    const readIdx = recSrc.indexOf('const remote = await readReceivingCloudVault();');
+    const reReadIdx = recSrc.indexOf('const latestLocal = loadLocalVault();', readIdx);
+    assert(readIdx > -1 && reReadIdx > readIdx, 'syncWithCloud must reload local vault after awaiting readReceivingCloudVault()');
+
+    // 6. Verify receiving/sw.js and sw.js bumped to >= v113
+    for (const [swRel, prefix] of [
+      ['sw.js', 'pmg-hub-cache-v'],
+      ['receiving/sw.js', 'pmg-receiving-cache-v']
+    ]) {
+      const txt = fs.readFileSync(path.join(ROOT, swRel), 'utf8');
+      const m = txt.match(new RegExp(`${prefix}(\\d+)`));
+      assert(m && Number(m[1]) >= 113, `${swRel} must be bumped to >= ${prefix}113`);
+    }
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();
