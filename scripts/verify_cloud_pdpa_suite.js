@@ -7797,6 +7797,152 @@ function createBrowserSandbox(fetchImpl) {
     assert(idxTxt.includes('js/returns-cn.js?v=20261222_doproof_v114'), 'index.html must load js/returns-cn.js?v=20261222_doproof_v114');
   });
 
+  await testAsync('v115 SSJ Atomic 1-Row upsertSsjLine Sync, Final Tally Completion Box (v112 Immunity) & Auto-Heal Corrupted PARTIAL Cloud Rows', async () => {
+    const recSrc = fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8');
+    const batchId = 'KS01_SHIP_20261219_1740';
+    const pennyBox = {
+      id: 'bx_1797856237788_56eaw',
+      qty: 6,
+      boxLabel: 'Box #1',
+      checkerName: 'Muhammad Nur Farizin (Penny)',
+      checkerEmpId: 'PMG02694',
+      timestamp: '2026-12-21T12:30:37.788Z'
+    };
+    const uLitePartial = {
+      lineId: 'SSJ_455595_L44_103325',
+      batchId,
+      invoiceNo: '455595',
+      lineNo: 44,
+      itemCode: '103325',
+      itemDescription: "U-LITE ORANGE EFFERVESCENT GRANULES 4.1G SAC 12'S /BOX",
+      invoicedQty: 7,
+      status: 'PARTIAL',
+      countMode: 'BOX_ACCUM',
+      physicalQty: 6,
+      boxCounts: [pennyBox],
+      checkedBySummary: 'Muhammad Nur Farizin (Penny)',
+      lastCheckedBy: 'Muhammad Nur Farizin (Penny)',
+      lastCheckedAt: '2026-12-21T12:30:37.788Z',
+      updatedAt: '2026-12-22T06:19:34.434Z'
+    };
+
+    let serverLine = JSON.parse(JSON.stringify(uLitePartial));
+    const postActions = [];
+    const upsertedLines = [];
+
+    const mockFetch = async (url, opts = {}) => {
+      const u = String(url || '');
+      if (opts.method === 'POST' && opts.body) {
+        const body = JSON.parse(opts.body);
+        postActions.push(body.action || 'legacy_vault');
+        if (body.action === 'upsertSsjLine' && body.line) {
+          upsertedLines.push(JSON.parse(JSON.stringify(body.line)));
+          serverLine = JSON.parse(JSON.stringify(body.line));
+          return { ok: true, json: async () => ({ success: true, lineId: body.line.lineId }) };
+        }
+        if (body.action === 'ingestSsjShipment') {
+          return { ok: true, json: async () => ({ success: true, shardedV3: true }) };
+        }
+        return { ok: true, json: async () => ({ success: true }) };
+      }
+      if (u.includes('action=getSsjReceivingActive')) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            version: 3,
+            activeBatchId: batchId,
+            batches: {
+              [batchId]: {
+                batchId,
+                title: 'SSJ Dec',
+                status: 'OPEN',
+                updatedAt: '2026-12-22T07:03:16.993Z',
+                items: [JSON.parse(JSON.stringify(serverLine))]
+              }
+            }
+          })
+        };
+      }
+      return { ok: true, json: async () => ({ success: false }) };
+    };
+
+    const waitTicks = () => new Promise(r => setTimeout(r, 30));
+
+    // Part 1: Tapping Tally (7) adds Final Tally (+1) box so sum === 7 (v112 immune) and pushes via 1-row upsertSsjLine ONLY
+    const sb1 = createBrowserSandbox(mockFetch);
+    sb1.ctx.localStorage.setItem('pmg_ssj_receiving_vault_v1', JSON.stringify({
+      version: 3,
+      activeBatchId: batchId,
+      updatedAt: '2026-12-22T06:19:34.434Z',
+      batches: { [batchId]: { batchId, title: 'SSJ Dec', status: 'OPEN', updatedAt: '2026-12-22T06:19:34.434Z', items: [uLitePartial] } }
+    }));
+    sb1.ctx.localStorage.setItem('pmg_ssj_receiving_session_v1', JSON.stringify({ displayName: 'William Chai', empId: 'PMG00001' }));
+    vm.runInContext(recSrc, sb1.ctx);
+
+    const resTally = await sb1.win.pmgSsjReceiving.markItemTallied('SSJ_455595_L44_103325', {
+      batchId,
+      checker: { displayName: 'William Chai', empId: 'PMG00001' }
+    });
+    await waitTicks();
+
+    assert.strictEqual(resTally.success, true, 'markItemTallied must succeed');
+    assert.strictEqual(resTally.line.status, 'TALLIED', 'U-LITE must be TALLIED');
+    assert.strictEqual(resTally.line.physicalQty, 7, 'U-LITE physicalQty must be 7');
+    assert.strictEqual(resTally.line.boxCounts.length, 2, 'U-LITE must have Box #1 (+6) + Final Tally (+1)');
+    const boxSum = resTally.line.boxCounts.reduce((s, b) => s + Number(b.qty || 0), 0);
+    assert.strictEqual(boxSum, 7, 'Sum of active boxes must equal invoicedQty (7) so un-refreshed v112 devices stay TALLIED');
+    assert(resTally.line.boxCounts.some(b => b.boxLabel === 'Final Tally' && Number(b.qty) === 1 && b.checkerName === 'William Chai'), 'Final Tally completion box must credit William Chai');
+    assert(postActions.includes('upsertSsjLine'), 'markItemTallied must push via atomic 1-row upsertSsjLine');
+    assert(!postActions.includes('ingestSsjShipment'), 'markItemTallied must NOT trigger 510-row ingestSsjShipment overwrite');
+
+    // Part 2: Auto-heal when William's v115 phone polls & sees cloud row corrupted back to PARTIAL (6/7)
+    serverLine = JSON.parse(JSON.stringify(uLitePartial)); // simulate v112 device clobbering cloud back to PARTIAL
+    postActions.length = 0;
+    upsertedLines.length = 0;
+
+    const sb2 = createBrowserSandbox(mockFetch);
+    const localTalliedPreV115 = {
+      ...uLitePartial,
+      status: 'TALLIED',
+      countMode: 'DIRECT_TALLY',
+      directDecisionAt: '2026-12-22T06:19:34.434Z',
+      physicalQty: 7,
+      lastCheckedBy: 'William Chai',
+      lastCheckedAt: '2026-12-22T06:19:34.434Z',
+      updatedAt: '2026-12-22T06:19:34.434Z'
+    };
+    sb2.ctx.localStorage.setItem('pmg_ssj_receiving_vault_v1', JSON.stringify({
+      version: 3,
+      activeBatchId: batchId,
+      updatedAt: '2026-12-22T06:19:34.434Z',
+      batches: { [batchId]: { batchId, title: 'SSJ Dec', status: 'OPEN', updatedAt: '2026-12-22T06:19:34.434Z', items: [localTalliedPreV115] } }
+    }));
+    sb2.ctx.localStorage.setItem('pmg_ssj_receiving_session_v1', JSON.stringify({ displayName: 'William Chai', empId: 'PMG00001' }));
+    vm.runInContext(recSrc, sb2.ctx);
+
+    await sb2.win.pmgSsjReceiving.syncWithCloud({ push: false });
+
+    assert(upsertedLines.length >= 1, 'Normal background poll must auto-heal corrupted PARTIAL cloud row via upsertSsjLine');
+    const healed = upsertedLines[upsertedLines.length - 1];
+    assert.strictEqual(healed.status, 'TALLIED', 'Auto-healed cloud row must be TALLIED');
+    assert.strictEqual(healed.boxCounts.reduce((s, b) => s + Number(b.qty || 0), 0), 7, 'Auto-healed cloud row must complete boxCounts sum to 7');
+    assert(new Date(healed.updatedAt).getTime() > new Date('2026-12-22T06:19:34.434Z').getTime(), 'Auto-healed cloud row must bump updatedAt so upsertSsjLine overwrites');
+    assert(!postActions.includes('ingestSsjShipment'), 'Auto-heal must NOT trigger 510-row ingestSsjShipment');
+
+    // Part 3: Verify SW caches & script tags bumped to >= v115
+    for (const [swRel, prefix] of [
+      ['sw.js', 'pmg-hub-cache-v'],
+      ['receiving/sw.js', 'pmg-receiving-cache-v']
+    ]) {
+      const txt = fs.readFileSync(path.join(ROOT, swRel), 'utf8');
+      const m = txt.match(new RegExp(`${prefix}(\\d+)`));
+      assert(m && Number(m[1]) >= 115, `${swRel} must be bumped to >= ${prefix}115`);
+    }
+    const recHtml = fs.readFileSync(path.join(ROOT, 'receiving', 'index.html'), 'utf8');
+    assert(recHtml.includes('ssj-receiving.js?v=20261222_atomic_tally_sync_v115'), 'receiving/index.html must load v115 ssj-receiving.js');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

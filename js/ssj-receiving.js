@@ -626,6 +626,63 @@
     savePendingOpsQueue(ops);
   }
 
+  const LINE_ONLY_OP_TYPES = new Set([
+    'tally', 'add_box', 'remove_box', 'not_tally', 'reset',
+    'edit_expiry', 'barcode_toggle', 'resolve_hq_issue', 'reopen_hq_issue'
+  ]);
+
+  function completeBoxCountsForDirectTally(line, checkerName, checkerEmpId, nowIso) {
+    if (!line || !Array.isArray(line.boxCounts)) return false;
+    const activeBoxes = line.boxCounts.filter(b => b && !b.deleted);
+    if (activeBoxes.length === 0) return false;
+    const invQty = Number(line.invoicedQty) || 0;
+    const currentBoxSum = activeBoxes.reduce((acc, b) => acc + (Number(b.qty) || 0), 0);
+    if (invQty > 0 && currentBoxSum < invQty) {
+      const remainder = Number((invQty - currentBoxSum).toFixed(4));
+      line.boxCounts.push({
+        id: `bx_tally_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        qty: remainder,
+        boxLabel: 'Final Tally',
+        checkerName: checkerName || 'Staff',
+        checkerEmpId: checkerEmpId || '',
+        timestamp: nowIso || new Date().toISOString()
+      });
+      return true;
+    }
+    if (invQty >= 0 && currentBoxSum > invQty) {
+      const ts = nowIso || new Date().toISOString();
+      line.boxCounts.forEach(b => {
+        if (b && !b.deleted) {
+          b.deleted = true;
+          b.timestamp = ts;
+        }
+      });
+      return true;
+    }
+    return false;
+  }
+
+  async function pushSingleLineAndClearOp(line, batchId, opType) {
+    if (!line || !line.lineId) return false;
+    const ok = await postSingleSsjLineV3(line, batchId || line.batchId);
+    if (ok) {
+      const remaining = loadPendingOpsQueue().filter(
+        op => !(op && op.lineId === line.lineId && (!opType || op.type === opType))
+      );
+      savePendingOpsQueue(remaining);
+      _lastSyncStatus = {
+        state: remaining.length === 0 ? 'synced' : _lastSyncStatus.state,
+        pendingOps: remaining.length,
+        lastSyncedAt: new Date().toISOString(),
+        error: ''
+      };
+      notifyListeners();
+      return true;
+    }
+    syncWithCloud({ push: true }).catch(() => {});
+    return false;
+  }
+
   function isTerminalCountMode(mode) {
     const m = String(mode || '').toUpperCase();
     return m === 'DIRECT_TALLY' || m === 'DIRECT_DISCREPANCY' || m === 'RESET';
@@ -1226,8 +1283,30 @@
         const remote = await readReceivingCloudVault();
         const latestLocal = loadLocalVault();
         let merged = latestLocal;
+        const healedLines = [];
         if (remote) {
           merged = mergeReceivingVaults(latestLocal, remote);
+          // Auto-heal any remote line corrupted back to PARTIAL by an un-refreshed v112 client
+          const openBId = merged.activeBatchId;
+          const mOpen = openBId && merged.batches ? merged.batches[openBId] : null;
+          const rOpen = openBId && remote.batches ? remote.batches[openBId] : null;
+          if (mOpen && rOpen && Array.isArray(mOpen.items) && Array.isArray(rOpen.items)) {
+            const rMap = new Map(rOpen.items.filter(x => x && x.lineId).map(x => [x.lineId, x]));
+            const healNowIso = new Date().toISOString();
+            mOpen.items.forEach(mLine => {
+              if (!mLine || !mLine.lineId) return;
+              const rLine = rMap.get(mLine.lineId);
+              if (rLine && rLine.status === 'PARTIAL' && mLine.status !== 'PARTIAL' && isTerminalCountMode(mLine.countMode)) {
+                if (String(mLine.countMode || '').toUpperCase() === 'DIRECT_TALLY') {
+                  completeBoxCountsForDirectTally(mLine, mLine.lastCheckedBy || 'Staff', mLine.lastCheckedByEmpId || '', healNowIso);
+                }
+                mLine.directDecisionAt = healNowIso;
+                mLine.updatedAt = healNowIso;
+                recomputeLineFromBoxCountsAndAction(mLine);
+                healedLines.push({ line: mLine, batchId: openBId });
+              }
+            });
+          }
           saveLocalVault(merged);
         }
 
@@ -1236,34 +1315,61 @@
           purgeArchivedFromLocalVault(merged, remote.archivedBatchIds, remote.deletedBatches);
           saveLocalVault(merged);
         }
+        if (healedLines.length > 0) {
+          for (const h of healedLines) {
+            try { await postSingleSsjLineV3(h.line, h.batchId); } catch (_) {}
+          }
+        }
         const pendingOps = loadPendingOpsQueue();
         // v105 ANTI-CLOBBER: NEVER overwrite cloud when remote read failed (!remote)!
         const shouldWrite = pushChanges || pendingOps.length > 0;
         if (shouldWrite) {
-          // Push active shipment lines atomically to Sharded DB v3 when available
+          // Route line-only pending ops via fast atomic 1-row upsertSsjLine instead of 510-row ingestSsjShipment
           let v3Pushed = false;
-          try {
-            const openB = merged.activeBatchId && merged.batches ? merged.batches[merged.activeBatchId] : null;
-            if (openB && Array.isArray(openB.items) && openB.items.length > 0) {
-              const r = await fetch(RECEIVING_CLOUD_API_URL, {
-                method: 'POST',
-                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify({
-                  action: 'ingestSsjShipment',
-                  clientVersion: RECEIVING_CLIENT_VERSION,
-                  batch: openB,
-                  updatedBy: getReceivingSession()?.displayName || 'Kota Sentosa Receiving'
-                }),
-                redirect: 'follow'
-              });
-              const j = r && r.ok ? await r.json().catch(() => null) : null;
-              if (j && j.error === 'CLIENT_OUTDATED') {
-                _lastSyncStatus = { state: 'outdated', pendingOps: pendingOps.length, lastSyncedAt: _lastSyncStatus.lastSyncedAt, error: 'Please refresh app to v105!' };
-                return merged;
+          const allLineOnlyOps = pendingOps.length > 0 && pendingOps.every(op => op && LINE_ONLY_OP_TYPES.has(op.type) && op.lineId);
+          if (allLineOnlyOps) {
+            const seenIds = new Set();
+            const targets = [];
+            pendingOps.forEach(op => {
+              if (!op || !op.lineId || seenIds.has(op.lineId)) return;
+              seenIds.add(op.lineId);
+              const { batch: tBatch, line: tLine } = findLineInVault(merged, op.batchId, op.lineId);
+              if (tBatch && tLine) targets.push({ line: tLine, batchId: tBatch.batchId });
+            });
+            if (targets.length > 0) {
+              let allOk = true;
+              for (const t of targets) {
+                const oneOk = await postSingleSsjLineV3(t.line, t.batchId);
+                if (!oneOk) { allOk = false; break; }
               }
-              v3Pushed = Boolean(j && j.success === true && j.shardedV3 === true);
+              v3Pushed = allOk;
             }
-          } catch (_) {}
+          }
+          // Structural batch ops or fallback push active shipment to Sharded DB v3
+          if (!v3Pushed && !allLineOnlyOps) {
+            try {
+              const openB = merged.activeBatchId && merged.batches ? merged.batches[merged.activeBatchId] : null;
+              if (openB && Array.isArray(openB.items) && openB.items.length > 0) {
+                const r = await fetch(RECEIVING_CLOUD_API_URL, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                  body: JSON.stringify({
+                    action: 'ingestSsjShipment',
+                    clientVersion: RECEIVING_CLIENT_VERSION,
+                    batch: openB,
+                    updatedBy: getReceivingSession()?.displayName || 'Kota Sentosa Receiving'
+                  }),
+                  redirect: 'follow'
+                });
+                const j = r && r.ok ? await r.json().catch(() => null) : null;
+                if (j && j.error === 'CLIENT_OUTDATED') {
+                  _lastSyncStatus = { state: 'outdated', pendingOps: pendingOps.length, lastSyncedAt: _lastSyncStatus.lastSyncedAt, error: 'Please refresh app to v105!' };
+                  return merged;
+                }
+                v3Pushed = Boolean(j && j.success === true && j.shardedV3 === true);
+              }
+            } catch (_) {}
+          }
           const ok = v3Pushed || await writeReceivingCloudVault(merged);
           if (ok) {
             savePendingOpsQueue([]);
@@ -1941,6 +2047,7 @@
     line.lastCheckedByEmpId = checker.empId || '';
     line.lastCheckedAt = nowIso;
     line.updatedAt = nowIso;
+    completeBoxCountsForDirectTally(line, checker.displayName, checker.empId || '', nowIso);
     recomputeLineFromBoxCountsAndAction(line);
     if (!line.checkedBySummary) line.checkedBySummary = checker.displayName;
 
@@ -1949,9 +2056,9 @@
 
     await syncLineExpiryAdjustmentToCloudAndHub(line, checker.displayName);
     saveLocalVault(vault);
-    enqueuePendingOp({ type: 'tally', lineId, by: checker.displayName });
+    enqueuePendingOp({ type: 'tally', batchId: batch.batchId, lineId, by: checker.displayName });
     if (!options.skipCloudSync) {
-      syncWithCloud({ push: true }).catch(() => {});
+      pushSingleLineAndClearOp(line, batch.batchId, 'tally').catch(() => {});
     }
     return { success: true, line };
   }
@@ -1999,9 +2106,9 @@
     }
 
     saveLocalVault(vault);
-    enqueuePendingOp({ type: 'add_box', lineId, qty: addQty, by: checker.displayName });
+    enqueuePendingOp({ type: 'add_box', batchId: batch.batchId, lineId, qty: addQty, by: checker.displayName });
     if (!options.skipCloudSync) {
-      syncWithCloud({ push: true }).catch(() => {});
+      pushSingleLineAndClearOp(line, batch.batchId, 'add_box').catch(() => {});
     }
     return { success: true, line, boxEntry };
   }
@@ -2028,9 +2135,9 @@
     batch.updatedAt = nowIso;
     vault.updatedAt = nowIso;
     saveLocalVault(vault);
-    enqueuePendingOp({ type: 'remove_box', lineId, boxEntryId, by: checker.displayName });
+    enqueuePendingOp({ type: 'remove_box', batchId: batch.batchId, lineId, boxEntryId, by: checker.displayName });
     if (!options.skipCloudSync) {
-      syncWithCloud({ push: true }).catch(() => {});
+      pushSingleLineAndClearOp(line, batch.batchId, 'remove_box').catch(() => {});
     }
     return { success: true, line };
   }
@@ -2073,9 +2180,9 @@
     await syncLineExpiryAdjustmentToCloudAndHub(line, checker.displayName);
 
     saveLocalVault(vault);
-    enqueuePendingOp({ type: 'not_tally', lineId, physicalQty: physQty, by: checker.displayName });
+    enqueuePendingOp({ type: 'not_tally', batchId: batch.batchId, lineId, physicalQty: physQty, by: checker.displayName });
     if (!options.skipCloudSync) {
-      syncWithCloud({ push: true }).catch(() => {});
+      pushSingleLineAndClearOp(line, batch.batchId, 'not_tally').catch(() => {});
     }
     return { success: true, line };
   }
@@ -2127,9 +2234,9 @@
 
     await syncLineExpiryAdjustmentToCloudAndHub(line, checker.displayName);
     saveLocalVault(vault);
-    enqueuePendingOp({ type: 'reset', lineId, by: checker.displayName });
+    enqueuePendingOp({ type: 'reset', batchId: batch.batchId, lineId, by: checker.displayName });
     if (!options.skipCloudSync) {
-      syncWithCloud({ push: true }).catch(() => {});
+      pushSingleLineAndClearOp(line, batch.batchId, 'reset').catch(() => {});
     }
     return { success: true, line };
   }
@@ -2162,9 +2269,9 @@
     await syncLineExpiryAdjustmentToCloudAndHub(line, checker.displayName);
 
     saveLocalVault(vault);
-    enqueuePendingOp({ type: 'edit_expiry', lineId, expiryDate: normExp, batchNumber: line.batchNumber, by: checker.displayName });
+    enqueuePendingOp({ type: 'edit_expiry', batchId: batch.batchId, lineId, expiryDate: normExp, batchNumber: line.batchNumber, by: checker.displayName });
     if (!options.skipCloudSync) {
-      syncWithCloud({ push: true }).catch(() => {});
+      pushSingleLineAndClearOp(line, batch.batchId, 'edit_expiry').catch(() => {});
     }
     return { success: true, line };
   }
@@ -3992,7 +4099,7 @@
         redirect: 'follow'
       });
       const json = res && res.ok ? await res.json().catch(() => null) : null;
-      return Boolean(json && json.success === true);
+      return Boolean(json && json.success === true && String(json.lineId || '') === String(line.lineId || ''));
     } catch (_) {
       return false;
     }
