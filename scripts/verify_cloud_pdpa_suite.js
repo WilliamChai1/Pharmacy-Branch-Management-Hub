@@ -7717,6 +7717,86 @@ function createBrowserSandbox(fetchImpl) {
     }
   });
 
+  await testAsync('v114 Supplier DO Proof Portal Loads From Sharded DB v3 Active/Archive When Legacy chunkedDocId Hits Max-Size Error & Mirrors Writes to saveReturnsDelta', async () => {
+    const returnsSrc = fs.readFileSync(path.join(ROOT, 'js', 'returns-cn.js'), 'utf8');
+    const activeItem = {
+      id: 'ret-1796353775405-488',
+      doNumber: 'DO-KS-2612-431',
+      branch: 'Kota Sentosa',
+      supplier: 'SSJ PHARMA SDN BHD',
+      status: 'awaiting_cn',
+      updatedAt: '2026-12-07T09:28:10.249Z',
+      signedProof: {
+        fileName: 'L.jpeg',
+        cloudDocId: 'DO_PROOF_ret-1796353775405-488_signedDoProof_1796635688726',
+        mimeType: 'image/jpeg'
+      }
+    };
+    const archivedItem = {
+      id: 'ret-archived-2026-001',
+      doNumber: 'DO-KS-2601-001',
+      branch: 'Kota Sentosa',
+      supplier: 'PHARMANIAGA LOGISTICS',
+      status: 'completed'
+    };
+    const deltaWrites = [];
+    const mockFetch = async (url, opts = {}) => {
+      const u = String(url || '');
+      if (opts.method === 'POST' && opts.body) {
+        const body = JSON.parse(opts.body);
+        if (body.action === 'saveReturnsDelta') {
+          deltaWrites.push(body);
+          return { ok: true, json: async () => ({ success: true, saved: (body.items || []).length }) };
+        }
+        return { ok: true, json: async () => ({ success: true }) };
+      }
+      if (u.includes('action=getReturnsActive')) {
+        return { ok: true, json: async () => ({ success: true, serverNow: '2026-12-22T06:20:00.000Z', items: [activeItem] }) };
+      }
+      if (u.includes('action=getReturnsArchive')) {
+        return { ok: true, json: async () => ({ success: true, items: [archivedItem] }) };
+      }
+      if (u.includes('branch=PMG_RETURNS_VAULT_Kota%20Sentosa')) {
+        return { ok: true, json: async () => ({ success: true, schedule: { chunkedDocId: 'PMG_RETURNS_VAULT_Kota Sentosa_returnsVault_1797918413079' } }) };
+      }
+      if (u.includes('docId=PMG_RETURNS_VAULT_Kota%20Sentosa_returnsVault_1797918413079')) {
+        return { ok: true, json: async () => ({ success: false, error: 'Requested data exceeds the maximum allowed size. Please get a smaller range of cells.' }) };
+      }
+      return { ok: true, json: async () => ({ success: false, error: 'Not found' }) };
+    };
+
+    // External supplier phone (completely empty localStorage!)
+    const sbSupplier = createBrowserSandbox(mockFetch);
+    sbSupplier.ctx.alert = sbSupplier.win.alert = () => {};
+    vm.runInContext(returnsSrc, sbSupplier.ctx);
+
+    const foundActive = await sbSupplier.win.pmgReturns.fetchReturnRecordForProofPortal('ret-1796353775405-488', 'Kota Sentosa');
+    assert(foundActive, 'Supplier phone must resolve ret-1796353775405-488 from Sharded DB v3 Active_Returns');
+    assert.strictEqual(foundActive.doNumber, 'DO-KS-2612-431', 'Must match DO-KS-2612-431');
+    assert.strictEqual(foundActive.signedProof.cloudDocId, 'DO_PROOF_ret-1796353775405-488_signedDoProof_1796635688726', 'Must preserve signedProof cloudDocId');
+
+    // Legacy readReturnsVaultFromCloud must fall back gracefully when chunkedDocId hits max-size error
+    const fallbackVault = await sbSupplier.win.pmgReturns.readReturnsVaultFromCloud('PMG_RETURNS_VAULT_Kota Sentosa');
+    assert(fallbackVault && fallbackVault.shardedV3 === true, 'readReturnsVaultFromCloud must recover via Sharded DB v3 fallback');
+    assert(fallbackVault.schedule.branchReturns.some(r => r.id === 'ret-1796353775405-488'), 'Fallback vault must contain DO-KS-2612-431');
+
+    // Archived DO proof link must resolve via getReturnsArchive fallback
+    const foundArchived = await sbSupplier.win.pmgReturns.fetchReturnRecordForProofPortal('ret-archived-2026-001', 'Kota Sentosa');
+    assert(foundArchived && foundArchived.doNumber === 'DO-KS-2601-001', 'Archived DO proof link must resolve via getReturnsArchive');
+
+    // Hub writes must mirror to saveReturnsDelta so suppliers immediately see newly created DOs
+    await sbSupplier.win.pmgReturns.setReturnsData([{ ...activeItem, id: 'ret-new-114', doNumber: 'DO-KS-2612-999' }]);
+    await sbSupplier.win.pmgReturns.syncWithGoogleSheets(true);
+    assert(deltaWrites.some(w => (w.items || []).some(it => it.id === 'ret-new-114')), 'syncWithGoogleSheets must mirror returns to saveReturnsDelta');
+
+    // Verify SW cache & script tag bumped to v114
+    const swTxt = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+    const swM = swTxt.match(/pmg-hub-cache-v(\d+)/);
+    assert(swM && Number(swM[1]) >= 114, 'sw.js must be bumped to >= pmg-hub-cache-v114');
+    const idxTxt = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    assert(idxTxt.includes('js/returns-cn.js?v=20261222_doproof_v114'), 'index.html must load js/returns-cn.js?v=20261222_doproof_v114');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   process.exit(failed > 0 ? 1 : 0);
 })();

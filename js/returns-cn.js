@@ -1294,6 +1294,41 @@
       return json;
     } catch (_) { return null; }
   }
+  async function loadReturnsArchiveYearV3(year) {
+    if (!PMG_SCHEDULE_API_URL || typeof fetch !== 'function') return null;
+    const y = String(year || new Date().getFullYear());
+    try {
+      const res = await fetch(`${PMG_SCHEDULE_API_URL}?action=getReturnsArchive&year=${encodeURIComponent(y)}&offset=0&limit=500&_t=${Date.now()}`);
+      if (!res || !res.ok) return null;
+      const json = await res.json().catch(() => null);
+      if (!json || !json.success || !Array.isArray(json.items)) return null;
+      return json;
+    } catch (_) { return null; }
+  }
+  async function saveReturnsDeltaV3(items, deletedIds, updatedBy) {
+    if (!PMG_SCHEDULE_API_URL || typeof fetch !== 'function') return false;
+    try {
+      const cleanItems = Array.isArray(items) ? items.filter(r => r && r.id) : [];
+      const cleanDel = Array.isArray(deletedIds) ? deletedIds.filter(Boolean).map(String) : [];
+      if (!cleanItems.length && !cleanDel.length) return false;
+      const res = await fetch(PMG_SCHEDULE_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'saveReturnsDelta',
+          items: cleanItems,
+          deletedIds: cleanDel,
+          updatedBy: updatedBy || getCurrentUserDisplayName() || 'Pharmacist'
+        }),
+        redirect: 'follow'
+      });
+      if (!res || !res.ok) return false;
+      const j = await res.json().catch(() => null);
+      return Boolean(j && j.success === true);
+    } catch (_) {
+      return false;
+    }
+  }
   async function archiveCompletedReturnsToCloud() {
     try {
       const res = await fetch(PMG_SCHEDULE_API_URL, {
@@ -1329,34 +1364,60 @@
 
   async function readReturnsVaultFromCloud(vaultKey) {
     if (!PMG_SCHEDULE_API_URL || !vaultKey || typeof fetch !== 'function') return null;
+
+    const readV3Fallback = async () => {
+      const v3 = await loadReturnsActiveV3();
+      if (v3 && Array.isArray(v3.items) && v3.items.length > 0) {
+        const branchFilter = String(vaultKey || '').replace(/^PMG_RETURNS_VAULT_/i, '').trim().toLowerCase();
+        const filtered = v3.items.filter(r => {
+          if (!r) return false;
+          if (!branchFilter || branchFilter === 'all' || !r.branch) return true;
+          return normalizeBranchForSheets(r.branch).toLowerCase() === branchFilter;
+        });
+        const matched = filtered.length > 0 ? filtered : v3.items;
+        return {
+          schedule: {
+            branchCode: branchFilter || 'Kota Sentosa',
+            branchReturns: matched,
+            lastUpdated: v3.serverNow || new Date().toISOString()
+          },
+          wasChunked: false,
+          shardedV3: true,
+          rawLength: 0,
+          chunkedDocId: ''
+        };
+      }
+      return null;
+    };
+
     try {
       const vRes = await fetch(`${PMG_SCHEDULE_API_URL}?branch=${encodeURIComponent(vaultKey)}`);
-      if (!vRes || !vRes.ok) return null;
+      if (!vRes || !vRes.ok) return await readV3Fallback();
       const vData = await vRes.json().catch(() => null);
       if (!vData || !(vData.success || vData.status === 'success') || !vData.schedule || typeof vData.schedule !== 'object') {
-        return null;
+        return await readV3Fallback();
       }
       const raw = vData.schedule;
       if (raw.chunkedDocId) {
         const docRes = await fetch(`${PMG_SCHEDULE_API_URL}?action=getApplicantDoc&docId=${encodeURIComponent(raw.chunkedDocId)}`);
-        if (!docRes || !docRes.ok) return null;
+        if (!docRes || !docRes.ok) return await readV3Fallback();
         const docData = await docRes.json().catch(() => null);
         const rawB64 = docData && (docData.data || docData.base64Data);
-        if (!rawB64) return null;
+        if (!rawB64) return await readV3Fallback();
         const decodedStr = decodeReturnsVaultBase64ToUtf8(rawB64);
         const parsed = JSON.parse(decodedStr);
         if (parsed && typeof parsed === 'object' && Array.isArray(parsed.branchReturns)) {
-          return { schedule: parsed, wasChunked: true, rawLength: decodedStr.length, chunkedDocId: raw.chunkedDocId };
+          return { schedule: parsed, wasChunked: true, shardedV3: false, rawLength: decodedStr.length, chunkedDocId: raw.chunkedDocId };
         }
-        return null;
+        return await readV3Fallback();
       }
       if (Array.isArray(raw.branchReturns)) {
-        return { schedule: raw, wasChunked: false, rawLength: JSON.stringify(raw).length, chunkedDocId: '' };
+        return { schedule: raw, wasChunked: false, shardedV3: false, rawLength: JSON.stringify(raw).length, chunkedDocId: '' };
       }
-      return null;
+      return await readV3Fallback();
     } catch (err) {
       console.warn(`[PMG Returns] Vault read notice (${vaultKey}):`, err && err.message ? err.message : err);
-      return null;
+      return await readV3Fallback();
     }
   }
 
@@ -1367,6 +1428,9 @@
     const cleanSched = sanitizeReturnsVaultForCloud(vaultSched);
     const jsonStr = JSON.stringify(cleanSched);
     const actor = updatedBy || getCurrentUserDisplayName() || 'Pharmacist';
+
+    // Mirror active returns to Sharded DB v3 (Active_Returns) so external DO proof links & Hub always stay in sync
+    const v3Saved = await saveReturnsDeltaV3(cleanSched.branchReturns, [], actor);
 
     const uploadChunked = async () => {
       const b64Payload = encodeReturnsVaultUtf8ToBase64(jsonStr);
@@ -1422,33 +1486,47 @@
     };
 
     try {
+      let legacyRes;
       if (jsonStr.length > RETURNS_VAULT_INLINE_LIMIT) {
-        return await uploadChunked();
-      }
-
-      const res = await fetch(PMG_SCHEDULE_API_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          branch: vaultKey,
-          schedule: cleanSched,
-          updatedBy: actor
-        }),
-        redirect: 'follow'
-      });
-      if (!res || !res.ok) {
-        return { success: false, error: `Cloud save HTTP ${res ? res.status : 'error'}` };
-      }
-      const resJson = await res.json().catch(() => null);
-      if (resJson && resJson.success === false) {
-        const errMsg = String(resJson.error || '');
-        if (/50000|maximum|character/i.test(errMsg)) {
-          return await uploadChunked();
+        legacyRes = await uploadChunked();
+      } else {
+        const res = await fetch(PMG_SCHEDULE_API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            branch: vaultKey,
+            schedule: cleanSched,
+            updatedBy: actor
+          }),
+          redirect: 'follow'
+        });
+        if (!res || !res.ok) {
+          legacyRes = { success: false, error: `Cloud save HTTP ${res ? res.status : 'error'}` };
+        } else {
+          const resJson = await res.json().catch(() => null);
+          if (resJson && resJson.success === false) {
+            const errMsg = String(resJson.error || '');
+            if (/50000|maximum|character/i.test(errMsg)) {
+              legacyRes = await uploadChunked();
+            } else {
+              legacyRes = { success: false, error: errMsg || 'Google Cloud rejected returns vault save' };
+            }
+          } else {
+            legacyRes = { success: true, chunked: false };
+          }
         }
-        return { success: false, error: errMsg || 'Google Cloud rejected returns vault save' };
       }
-      return { success: true, chunked: false };
+      if (legacyRes && legacyRes.success) {
+        return { ...legacyRes, shardedV3: v3Saved };
+      }
+      if (v3Saved) {
+        return { success: true, chunked: false, shardedV3: true };
+      }
+      return legacyRes || { success: false, error: 'Google Cloud rejected returns vault save' };
     } catch (err) {
+      if (v3Saved) {
+        return { success: true, chunked: false, shardedV3: true };
+      }
       return { success: false, error: (err && err.message) ? err.message : String(err) };
     }
   }
@@ -1459,15 +1537,53 @@
     const branchName = normalizeBranchForSheets(rawBranch);
     const returnsVaultKey = `PMG_RETURNS_VAULT_${branchName}`;
     try {
-      // 1. Read from dedicated returns vault row (inline or chunkedDocId), falling back to legacy branch row if empty
+      // 1. Read from dedicated returns vault row (inline or chunkedDocId), falling back to legacy branch row / Sharded DB v3
       let vaultResult = await readReturnsVaultFromCloud(returnsVaultKey);
       let cloudSchedule = vaultResult ? vaultResult.schedule : null;
 
       if (!cloudSchedule) {
         const legacyResult = await readReturnsVaultFromCloud(branchName);
         if (legacyResult) {
+          vaultResult = legacyResult;
           cloudSchedule = legacyResult.schedule;
         }
+      }
+
+      // Also merge Active_Returns from Sharded DB v3 whenever vault came from legacy row
+      if (vaultResult && !vaultResult.shardedV3) {
+        try {
+          const activeV3 = await loadReturnsActiveV3();
+          if (activeV3 && Array.isArray(activeV3.items) && activeV3.items.length > 0) {
+            const branchLower = branchName.toLowerCase();
+            const mergedMap = new Map();
+            const baseList = (cloudSchedule && Array.isArray(cloudSchedule.branchReturns)) ? cloudSchedule.branchReturns : [];
+            baseList.forEach(r => { if (r && r.id) mergedMap.set(r.id, r); });
+            activeV3.items.forEach(r => {
+              if (!r || !r.id) return;
+              if (r.branch && normalizeBranchForSheets(r.branch).toLowerCase() !== branchLower) return;
+              if (!mergedMap.has(r.id)) {
+                mergedMap.set(r.id, r);
+              } else {
+                const prev = mergedMap.get(r.id);
+                const prevT = prev.updatedAt || prev.createdAt || '';
+                const curT = r.updatedAt || r.createdAt || '';
+                const curConfirmed = Boolean(r.transferReceivedAt && !prev.transferReceivedAt);
+                const curHasMoreProof = countCloudDocIdsOnProof(r.signedProof) > countCloudDocIdsOnProof(prev.signedProof);
+                if (curT > prevT || curConfirmed) {
+                  const mergedProof = mergeSignedProofMetadata(r.signedProof, prev.signedProof);
+                  mergedMap.set(r.id, { ...prev, ...r, ...(mergedProof ? { signedProof: mergedProof } : {}) });
+                } else if (curHasMoreProof) {
+                  const mergedProof = mergeSignedProofMetadata(prev.signedProof, r.signedProof);
+                  mergedMap.set(r.id, { ...prev, signedProof: mergedProof });
+                }
+              }
+            });
+            cloudSchedule = {
+              ...(cloudSchedule && typeof cloudSchedule === 'object' ? cloudSchedule : { branchCode: branchName }),
+              branchReturns: Array.from(mergedMap.values())
+            };
+          }
+        } catch (_) {}
       }
 
       // Merge cloud-saved supplier WhatsApp contacts if present
@@ -5414,38 +5530,68 @@
     const cleanId = String(returnId || '').trim();
     if (!cleanId) return null;
 
-    // 1. Try live Google Cloud Vault first so suppliers on external devices get latest record
-    const branchCandidates = Array.from(new Set([
-      branchHint ? normalizeBranchForSheets(branchHint) : '',
-      'Kota Sentosa'
-    ].filter(Boolean)));
-
+    const matchReturn = (r) => r && (r.id === cleanId || r.doNumber === cleanId);
     let cloudRecord = null;
-    for (const br of branchCandidates) {
-      const vaultKeys = [`PMG_RETURNS_VAULT_${br}`, br];
-      for (const vk of vaultKeys) {
+
+    // 1. Primary fast path: Sharded DB v3 Active_Returns (avoids oversized legacy Applicant_Documents chunks)
+    try {
+      const activeV3 = await loadReturnsActiveV3();
+      if (activeV3 && Array.isArray(activeV3.items)) {
+        cloudRecord = activeV3.items.find(matchReturn) || null;
+      }
+    } catch (_) {}
+
+    // 2. Vault fallback (legacy PMG_RETURNS_VAULT_<branch> / branch row)
+    if (!cloudRecord) {
+      const branchCandidates = Array.from(new Set([
+        branchHint ? normalizeBranchForSheets(branchHint) : '',
+        'Kota Sentosa'
+      ].filter(Boolean)));
+
+      for (const br of branchCandidates) {
+        const vaultKeys = [`PMG_RETURNS_VAULT_${br}`, br];
+        for (const vk of vaultKeys) {
+          try {
+            const vaultResult = await readReturnsVaultFromCloud(vk);
+            const list = vaultResult && vaultResult.schedule && Array.isArray(vaultResult.schedule.branchReturns)
+              ? vaultResult.schedule.branchReturns : [];
+            const found = list.find(matchReturn);
+            if (found) {
+              cloudRecord = found;
+              break;
+            }
+          } catch (_) {}
+        }
+        if (cloudRecord) break;
+      }
+    }
+
+    // 3. Sharded DB v3 Archive fallback so older archived DO proof links keep working
+    if (!cloudRecord) {
+      const curYear = new Date().getFullYear();
+      const years = Array.from(new Set([curYear, curYear - 1]));
+      for (const y of years) {
         try {
-          const vaultResult = await readReturnsVaultFromCloud(vk);
-          const list = vaultResult && vaultResult.schedule && Array.isArray(vaultResult.schedule.branchReturns)
-            ? vaultResult.schedule.branchReturns : [];
-          const found = list.find(r => r && (r.id === cleanId || r.doNumber === cleanId));
-          if (found) {
-            cloudRecord = found;
-            break;
+          const arch = await loadReturnsArchiveYearV3(y);
+          if (arch && Array.isArray(arch.items)) {
+            const found = arch.items.find(matchReturn);
+            if (found) {
+              cloudRecord = found;
+              break;
+            }
           }
         } catch (_) {}
       }
-      if (cloudRecord) break;
     }
 
-    // 2. Also check local cache / memory so same-device previews inherit any newly attached proof metadata immediately
+    // 4. Also check local cache / memory so same-device previews inherit any newly attached proof metadata immediately
     let localRecord = null;
     try {
       const cached = JSON.parse(localStorage.getItem('pmg_returns_records_v1') || '[]');
-      localRecord = cached.find(r => r && (r.id === cleanId || r.doNumber === cleanId)) || null;
+      localRecord = cached.find(matchReturn) || null;
     } catch (_) {}
     if (!localRecord) {
-      localRecord = (returnsData || []).find(r => r && (r.id === cleanId || r.doNumber === cleanId)) || null;
+      localRecord = (returnsData || []).find(matchReturn) || null;
     }
 
     if (cloudRecord && localRecord) {
@@ -5455,7 +5601,7 @@
     if (cloudRecord) return cloudRecord;
     if (localRecord) return localRecord;
 
-    return SEED_RETURNS.find(r => r && (r.id === cleanId || r.doNumber === cleanId)) || null;
+    return SEED_RETURNS.find(matchReturn) || null;
   }
 
   async function renderPdfPagesIntoContainer(cleanBase64, pagesContainerId, iframeFallbackId, pageBadgeId) {
@@ -6139,6 +6285,7 @@
       const branchOnlyData = returnsData.filter(r => (r.branch || '').toUpperCase() === ret.branch.toUpperCase() && !deletedIds.includes(r.id));
       await window.pmgOneDriveSync.saveReturnsDatabaseToOneDrive(ret.branch, branchOnlyData);
     }
+    saveReturnsDeltaV3([], [returnId], getCurrentUserDisplayName() || 'Pharmacist').catch(() => {});
     syncReturnsWithGoogleSheets(ret.branch, true);
 
     renderReturnsUI();
