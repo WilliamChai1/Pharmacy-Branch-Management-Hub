@@ -7940,7 +7940,8 @@ function createBrowserSandbox(fetchImpl) {
       assert(m && Number(m[1]) >= 115, `${swRel} must be bumped to >= ${prefix}115`);
     }
     const recHtml = fs.readFileSync(path.join(ROOT, 'receiving', 'index.html'), 'utf8');
-    assert(recHtml.includes('ssj-receiving.js?v=20261222_atomic_tally_sync_v115'), 'receiving/index.html must load v115 ssj-receiving.js');
+    const rm = recHtml.match(/ssj-receiving\.js\?v=[^"']*v(\d+)/);
+    assert(rm && Number(rm[1]) >= 115, 'receiving/index.html must load >= v115 ssj-receiving.js');
   });
 
   await testAsync('v116 PC Hub Stock Expiry Paginated Sync Fetches All 7,908+ Active Rows (No 500-Row Truncation) & Fails Closed on Mid-Page Errors', async () => {
@@ -8042,6 +8043,206 @@ function createBrowserSandbox(fetchImpl) {
     assert(idxHtml.includes('js/expiry.js?v=20261222_paginated_sync_v116'), 'index.html must load js/expiry.js?v=20261222_paginated_sync_v116');
     const expHtml = fs.readFileSync(path.join(ROOT, 'expiry', 'index.html'), 'utf8');
     assert(expHtml.includes('./expiry-mobile.js?v=20261222_paginated_sync_v116'), 'expiry/index.html must load ./expiry-mobile.js?v=20261222_paginated_sync_v116');
+  });
+
+  await testAsync('v117 SSJ Close/Reopen Header Sync to Sharded DB v3 Active_Shipments, PIC/Pharmacist Reopen Role Fix & Auto-Heal Stale OPEN Cloud Header', async () => {
+    const recSrc = fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8');
+    const batchId = 'KS01_SHIP_20261219_1740';
+
+    // Shared mock Sharded DB v3 server preserving Active_Lines when ingestSsjShipment receives items: []
+    let serverShipments = {
+      [batchId]: {
+        batchId,
+        title: 'SSJ Shipment · 19 Dec 2026',
+        branch: 'Kota Sentosa',
+        status: 'OPEN',
+        createdAt: '2026-12-19T09:40:02.920Z',
+        updatedAt: '2026-12-23T05:19:01.839Z',
+        closedAt: '',
+        closedBy: '',
+        closeReason: '',
+        reopenedAt: '',
+        reopenedBy: '',
+        hqReportExportedAt: '',
+        hqReportExportedBy: '',
+        invoices: { '455393': { invoiceNo: '455393', uploadedAt: '2026-12-19T09:40:02.920Z' } },
+        deletedInvoices: {}
+      }
+    };
+    const serverLines = [
+      {
+        lineId: 'SSJ_455393_L1_137360',
+        batchId,
+        invoiceNo: '455393',
+        lineNo: 1,
+        itemCode: '137360',
+        itemDescription: "NO MORE PAIN-PAIN STOMACH DISCOMFORT RELIEF PATCH 2'S/PACK",
+        invoicedQty: 3,
+        physicalQty: 0,
+        status: 'NOT_TALLY',
+        countMode: 'DIRECT_DISCREPANCY',
+        complainReason: 'LACK OF SUPPLIED',
+        updatedAt: '2026-12-23T05:19:01.839Z'
+      }
+    ];
+    const headerPosts = [];
+
+    const mockV3Fetch = async (url, opts = {}) => {
+      const u = String(url || '');
+      if (opts.method === 'POST' && opts.body) {
+        const body = JSON.parse(opts.body);
+        if (body.action === 'ingestSsjShipment' && body.batch && body.batch.batchId) {
+          const b = body.batch;
+          headerPosts.push({ batchId: b.batchId, status: b.status, itemsLen: Array.isArray(b.items) ? b.items.length : -1, reopenedAt: b.reopenedAt || '', closedAt: b.closedAt || '' });
+          serverShipments[b.batchId] = {
+            ...(serverShipments[b.batchId] || {}),
+            ...b,
+            items: undefined
+          };
+          // Preserve Active_Lines untouched when header-only (items: [])
+          return { ok: true, json: async () => ({ success: true, shardedV3: true, batchId: b.batchId, lineCount: (b.items || []).length }) };
+        }
+        return { ok: true, json: async () => ({ success: true }) };
+      }
+      if (u.includes('action=getSsjReceivingActive')) {
+        const batchesOut = {};
+        let openId = '';
+        Object.keys(serverShipments).forEach(k => {
+          const s = serverShipments[k];
+          batchesOut[k] = {
+            ...s,
+            items: serverLines.filter(l => l.batchId === k).map(l => JSON.parse(JSON.stringify(l)))
+          };
+          if (s.status === 'OPEN') openId = k;
+        });
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            version: 3,
+            activeBatchId: openId,
+            archivedBatchIds: [],
+            deletedBatches: {},
+            batches: batchesOut
+          })
+        };
+      }
+      return { ok: true, json: async () => ({ success: false }) };
+    };
+
+    // Part 1: Role check (PIC, Pharmacist, ABM, BM, AM, PRP, Assistant Branch Manager allowed; Pharmacist Assistant & Trainee rejected)
+    const sbRole = createBrowserSandbox(mockV3Fetch);
+    vm.runInContext(recSrc, sbRole.ctx);
+    const isMgr = sbRole.win.pmgSsjReceiving.isManagerReceivingRole;
+    assert.strictEqual(isMgr({ role: 'PIC', position: 'Pharmacist-in-Charge' }), true, 'William Chai PIC session must be allowed');
+    assert.strictEqual(isMgr('PIC'), true, 'Plain string PIC must be allowed');
+    assert.strictEqual(isMgr('Pharmacist'), true, 'Plain string Pharmacist must be allowed');
+    assert.strictEqual(isMgr('ABM'), true, 'Plain string ABM must be allowed');
+    assert.strictEqual(isMgr('BM'), true, 'Plain string BM must be allowed');
+    assert.strictEqual(isMgr('AM'), true, 'Plain string AM must be allowed');
+    assert.strictEqual(isMgr('PRP'), true, 'Plain string PRP must be allowed');
+    assert.strictEqual(isMgr({ role: 'BM', position: 'Assistant Branch Manager' }), true, 'Assistant Branch Manager must be allowed');
+    assert.strictEqual(isMgr({ role: 'Staff', position: 'Pharmacist Assistant' }), false, 'Pharmacist Assistant must be rejected');
+    assert.strictEqual(isMgr({ role: 'Staff', position: 'Trainee' }), false, 'Trainee must be rejected');
+    assert.strictEqual(isMgr({ role: 'Staff' }), false, 'Staff must be rejected');
+
+    // Part 2: Close Shipment syncs CLOSED header-only (items: []) to Active_Shipments even when activeBatchId === ''
+    const williamHubSession = {
+      username: 'williamchai',
+      displayName: 'Chai Yee Sian (William)',
+      role: 'PIC',
+      position: 'Pharmacist-in-Charge',
+      branch: 'Kota Sentosa',
+      empId: 'PMG00831'
+    };
+    const sbHub = createBrowserSandbox(mockV3Fetch);
+    sbHub.ctx.localStorage.setItem('pmg_session', JSON.stringify(williamHubSession));
+    sbHub.ctx.window.getSession = () => williamHubSession;
+    vm.runInContext(recSrc, sbHub.ctx);
+    await sbHub.win.pmgSsjReceiving.syncWithCloud({ push: false });
+    assert.strictEqual(sbHub.win.pmgSsjReceiving.getOpenBatch().batchId, batchId, 'Hub starts with OPEN batch');
+
+    const closeRes = await sbHub.win.pmgSsjReceiving.closeBatchManually(batchId, { reason: 'MANUAL' });
+    assert.strictEqual(closeRes.success, true, 'closeBatchManually must succeed');
+    assert.strictEqual(serverShipments[batchId].status, 'CLOSED', 'Server Active_Shipments must immediately update to CLOSED');
+    assert(headerPosts.some(p => p.batchId === batchId && p.status === 'CLOSED' && p.itemsLen === 0), 'Close must push header-only (items: [])');
+
+    // Teammate phone polls -> must immediately clear (getOpenBatch() === null)
+    const sbPhone = createBrowserSandbox(mockV3Fetch);
+    sbPhone.ctx.localStorage.setItem('pmg_receiving_session', JSON.stringify({ username: 'Fiona', displayName: 'Fiona', role: 'Staff' }));
+    vm.runInContext(recSrc, sbPhone.ctx);
+    await sbPhone.win.pmgSsjReceiving.syncWithCloud({ push: false });
+    assert.strictEqual(sbPhone.win.pmgSsjReceiving.getOpenBatch(), null, 'Teammate phone must clear immediately once shipment is CLOSED in Active_Shipments');
+
+    // Staff cannot reopen
+    const staffReopen = await sbPhone.win.pmgSsjReceiving.reopenBatch(batchId);
+    assert.strictEqual(staffReopen.success, false, 'Staff must be blocked from reopening closed shipment');
+
+    // Part 3: William Chai (PIC) CAN reopen closed shipment & header syncs back to OPEN on server + phone
+    headerPosts.length = 0;
+    const picReopen = await sbHub.win.pmgSsjReceiving.reopenBatch(batchId);
+    assert.strictEqual(picReopen.success, true, 'William Chai (PIC) must be allowed to reopen closed shipment');
+    assert.strictEqual(picReopen.batch.status, 'OPEN', 'Reopened batch must be OPEN');
+    assert.strictEqual(serverShipments[batchId].status, 'OPEN', 'Server Active_Shipments must update back to OPEN');
+    assert(headerPosts.some(p => p.batchId === batchId && p.status === 'OPEN' && p.itemsLen === 0 && Boolean(p.reopenedAt)), 'Reopen must push header-only OPEN with reopenedAt');
+
+    await sbPhone.win.pmgSsjReceiving.syncWithCloud({ push: false });
+    assert.strictEqual(sbPhone.win.pmgSsjReceiving.getOpenBatch().batchId, batchId, 'Teammate phone must see reopened batch again');
+
+    // Part 4: Auto-heal when PC Hub has CLOSED locally (no pending ops) while server Active_Shipments is still stale OPEN
+    serverShipments[batchId] = {
+      ...serverShipments[batchId],
+      status: 'OPEN',
+      closedAt: '',
+      closedBy: '',
+      closeReason: '',
+      reopenedAt: '',
+      reopenedBy: ''
+    };
+    headerPosts.length = 0;
+    const sbHeal = createBrowserSandbox(mockV3Fetch);
+    sbHeal.ctx.localStorage.setItem('pmg_session', JSON.stringify(williamHubSession));
+    sbHeal.ctx.localStorage.setItem('pmg_ssj_receiving_vault_v1', JSON.stringify({
+      version: 3,
+      activeBatchId: '',
+      updatedAt: '2026-12-23T05:20:18.000Z',
+      batches: {
+        [batchId]: {
+          ...serverShipments[batchId],
+          status: 'CLOSED',
+          closedAt: '2026-12-23T05:20:18.000Z',
+          closedBy: 'Chai Yee Sian (William)',
+          closeReason: 'AUTO_EXPORTED',
+          hqReportExportedAt: '2026-12-23T05:20:18.000Z',
+          items: serverLines
+        }
+      }
+    }));
+    vm.runInContext(recSrc, sbHeal.ctx);
+    await sbHeal.win.pmgSsjReceiving.syncWithCloud({ push: false });
+    assert.strictEqual(serverShipments[batchId].status, 'CLOSED', 'Auto-heal must update stale OPEN Active_Shipments to CLOSED');
+    assert(headerPosts.some(p => p.batchId === batchId && p.status === 'CLOSED' && p.itemsLen === 0), 'Auto-heal must send header-only CLOSED push');
+
+    // Ensure no redundant second push when Dates match within 1s
+    headerPosts.length = 0;
+    serverShipments[batchId].closedAt = 'Wed Dec 23 2026 13:20:18 GMT+0800 (Singapore Standard Time)';
+    serverShipments[batchId].hqReportExportedAt = 'Wed Dec 23 2026 13:20:18 GMT+0800 (Singapore Standard Time)';
+    await sbHeal.win.pmgSsjReceiving.syncWithCloud({ push: false });
+    assert.strictEqual(headerPosts.length, 0, 'Must NOT trigger redundant header push when Sheets Date string matches within 1s');
+
+    // Part 5: Cache & script bumps >= v117
+    for (const [swRel, prefix] of [
+      ['sw.js', 'pmg-hub-cache-v'],
+      ['receiving/sw.js', 'pmg-receiving-cache-v']
+    ]) {
+      const txt = fs.readFileSync(path.join(ROOT, swRel), 'utf8');
+      const m = txt.match(new RegExp(`${prefix}(\\d+)`));
+      assert(m && Number(m[1]) >= 117, `${swRel} must be bumped to >= ${prefix}117`);
+    }
+    const idxHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    const recHtml = fs.readFileSync(path.join(ROOT, 'receiving', 'index.html'), 'utf8');
+    assert(idxHtml.includes('js/ssj-receiving.js?v=20261223_close_reopen_v117'), 'index.html must load v117 ssj-receiving.js');
+    assert(recHtml.includes('../js/ssj-receiving.js?v=20261223_close_reopen_v117'), 'receiving/index.html must load v117 ssj-receiving.js');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

@@ -322,10 +322,23 @@
     return base;
   }
 
-  function isManagerReceivingRole(session) {
-    if (!session) return false;
-    const r = String(session.role || session.position || '').toLowerCase();
-    return r === 'am' || r === 'pic' || r === 'bm' || r === 'abm' || r.includes('manager') || r.includes('pharmacist');
+  function isManagerReceivingRole(sessionOrRole) {
+    if (!sessionOrRole) return false;
+    const candidates = typeof sessionOrRole === 'string'
+      ? [sessionOrRole]
+      : [sessionOrRole.role, sessionOrRole.position];
+    const normalized = candidates
+      .map(v => String(v || '').trim().toLowerCase())
+      .filter(Boolean);
+    if (normalized.length === 0) return false;
+    // Reject Pharmacist Assistant and Trainee, while still allowing Assistant Branch Manager (ABM)
+    if (normalized.some(v => v.includes('trainee') || (v.includes('assistant') && !v.includes('manager')))) {
+      return false;
+    }
+    return normalized.some(r =>
+      r === 'am' || r === 'pic' || r === 'bm' || r === 'abm' || r === 'prp' ||
+      r.includes('manager') || r.includes('pharmacist') || r.includes('in-charge') || r.includes('in charge')
+    );
   }
 
   async function loginReceivingStaff(usernameInput, passwordInput) {
@@ -629,6 +642,9 @@
   const LINE_ONLY_OP_TYPES = new Set([
     'tally', 'add_box', 'remove_box', 'not_tally', 'reset',
     'edit_expiry', 'barcode_toggle', 'resolve_hq_issue', 'reopen_hq_issue'
+  ]);
+  const HEADER_ONLY_OP_TYPES = new Set([
+    'close_batch', 'reopen_batch', 'hq_report_exported'
   ]);
 
   function completeBoxCountsForDirectTally(line, checkerName, checkerEmpId, nowIso) {
@@ -1284,8 +1300,37 @@
         const latestLocal = loadLocalVault();
         let merged = latestLocal;
         const healedLines = [];
+        const healedHeaders = [];
         if (remote) {
           merged = mergeReceivingVaults(latestLocal, remote);
+          // Auto-heal any remote batch header lifecycle mismatch (e.g. CLOSED locally while cloud Active_Shipments stayed OPEN)
+          if (merged.batches && remote.batches) {
+            const toMs = (v) => {
+              if (!v) return 0;
+              const t = new Date(v).getTime();
+              return Number.isFinite(t) ? t : 0;
+            };
+            const sameLifecycleTs = (a, b) => {
+              const ta = toMs(a);
+              const tb = toMs(b);
+              if (ta === 0 && tb === 0) return true;
+              if (ta === 0 || tb === 0) return false;
+              return Math.abs(ta - tb) <= 1000;
+            };
+            Object.keys(merged.batches).forEach(bId => {
+              const mB = merged.batches[bId];
+              const rB = remote.batches[bId];
+              if (!mB || !rB) return;
+              if (
+                mB.status !== rB.status ||
+                !sameLifecycleTs(mB.closedAt, rB.closedAt) ||
+                !sameLifecycleTs(mB.reopenedAt, rB.reopenedAt) ||
+                !sameLifecycleTs(mB.hqReportExportedAt, rB.hqReportExportedAt)
+              ) {
+                healedHeaders.push(mB);
+              }
+            });
+          }
           // Auto-heal any remote line corrupted back to PARTIAL by an un-refreshed v112 client
           const openBId = merged.activeBatchId;
           const mOpen = openBId && merged.batches ? merged.batches[openBId] : null;
@@ -1315,6 +1360,11 @@
           purgeArchivedFromLocalVault(merged, remote.archivedBatchIds, remote.deletedBatches);
           saveLocalVault(merged);
         }
+        if (healedHeaders.length > 0) {
+          for (const hb of healedHeaders) {
+            try { await postShipmentHeaderV3(hb); } catch (_) {}
+          }
+        }
         if (healedLines.length > 0) {
           for (const h of healedLines) {
             try { await postSingleSsjLineV3(h.line, h.batchId); } catch (_) {}
@@ -1327,6 +1377,7 @@
           // Route line-only pending ops via fast atomic 1-row upsertSsjLine instead of 510-row ingestSsjShipment
           let v3Pushed = false;
           const allLineOnlyOps = pendingOps.length > 0 && pendingOps.every(op => op && LINE_ONLY_OP_TYPES.has(op.type) && op.lineId);
+          const allHeaderOnlyOps = pendingOps.length > 0 && pendingOps.every(op => op && HEADER_ONLY_OP_TYPES.has(op.type) && op.batchId);
           if (allLineOnlyOps) {
             const seenIds = new Set();
             const targets = [];
@@ -1345,8 +1396,31 @@
               v3Pushed = allOk;
             }
           }
+          // Route header-only lifecycle ops (close_batch / reopen_batch / hq_report_exported) via lightweight header update
+          if (!v3Pushed && allHeaderOnlyOps) {
+            const seenBatchIds = new Set();
+            const headerTargets = [];
+            pendingOps.forEach(op => {
+              if (!op || !op.batchId || seenBatchIds.has(op.batchId)) return;
+              seenBatchIds.add(op.batchId);
+              const b = merged.batches && merged.batches[op.batchId];
+              if (b) headerTargets.push(b);
+            });
+            if (headerTargets.length > 0) {
+              let allOk = true;
+              for (const hb of headerTargets) {
+                const hRes = await postShipmentHeaderV3(hb);
+                if (hRes && hRes.outdated) {
+                  _lastSyncStatus = { state: 'outdated', pendingOps: pendingOps.length, lastSyncedAt: _lastSyncStatus.lastSyncedAt, error: 'Please refresh app to v105!' };
+                  return merged;
+                }
+                if (!hRes || !hRes.ok) { allOk = false; break; }
+              }
+              v3Pushed = allOk;
+            }
+          }
           // Structural batch ops or fallback push active shipment to Sharded DB v3
-          if (!v3Pushed && !allLineOnlyOps) {
+          if (!v3Pushed && !allLineOnlyOps && !allHeaderOnlyOps) {
             try {
               const openB = merged.activeBatchId && merged.batches ? merged.batches[merged.activeBatchId] : null;
               if (openB && Array.isArray(openB.items) && openB.items.length > 0) {
@@ -1367,6 +1441,24 @@
                   return merged;
                 }
                 v3Pushed = Boolean(j && j.success === true && j.shardedV3 === true);
+              }
+              // Also sync header-only updates for any other/closed batch referenced in pendingOps (e.g. auto-closed on new PDF upload)
+              const otherBatchIds = new Set();
+              pendingOps.forEach(op => {
+                if (op && op.batchId && (!openB || op.batchId !== openB.batchId)) {
+                  otherBatchIds.add(op.batchId);
+                }
+              });
+              for (const otherId of otherBatchIds) {
+                const otherB = merged.batches && merged.batches[otherId];
+                if (otherB) {
+                  const hRes = await postShipmentHeaderV3(otherB);
+                  if (hRes && hRes.outdated) {
+                    _lastSyncStatus = { state: 'outdated', pendingOps: pendingOps.length, lastSyncedAt: _lastSyncStatus.lastSyncedAt, error: 'Please refresh app to v105!' };
+                    return merged;
+                  }
+                  if (hRes && hRes.ok && !openB) v3Pushed = true;
+                }
               }
             } catch (_) {}
           }
@@ -2430,10 +2522,19 @@
 
   async function reopenBatch(batchId, options = {}) {
     const recSess = getReceivingSession();
-    const hubSess = (typeof window !== 'undefined' && typeof window.getSession === 'function') ? window.getSession() : null;
+    let hubSess = (typeof window !== 'undefined' && typeof window.getSession === 'function') ? window.getSession() : null;
+    if (!hubSess) {
+      try {
+        const rawHub = localStorage.getItem('pmg_session');
+        if (rawHub) {
+          const parsedHub = JSON.parse(rawHub);
+          if (parsedHub && (parsedHub.username || parsedHub.role)) hubSess = parsedHub;
+        }
+      } catch (_) {}
+    }
     const isMgr = options.forceManager === true ||
-      (recSess && isManagerReceivingRole(recSess.role)) ||
-      (hubSess && isManagerReceivingRole(hubSess.role)) ||
+      (recSess && isManagerReceivingRole(recSess)) ||
+      (hubSess && isManagerReceivingRole(hubSess)) ||
       (!recSess && !hubSess);
     if (!isMgr) {
       return { success: false, message: 'Only Pharmacist / ABM / Manager can reopen a closed shipment.' };
@@ -4102,6 +4203,32 @@
       return Boolean(json && json.success === true && String(json.lineId || '') === String(line.lineId || ''));
     } catch (_) {
       return false;
+    }
+  }
+
+  async function postShipmentHeaderV3(batch, updatedBy) {
+    if (!RECEIVING_CLOUD_API_URL || typeof fetch !== 'function' || !batch || !batch.batchId) {
+      return { ok: false, outdated: false };
+    }
+    try {
+      const res = await fetch(RECEIVING_CLOUD_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'ingestSsjShipment',
+          clientVersion: RECEIVING_CLIENT_VERSION,
+          batch: { ...batch, items: [] },
+          updatedBy: updatedBy || resolveCurrentActorName('Manager') || 'Kota Sentosa Receiving'
+        }),
+        redirect: 'follow'
+      });
+      const json = res && res.ok ? await res.json().catch(() => null) : null;
+      if (json && json.error === 'CLIENT_OUTDATED') {
+        return { ok: false, outdated: true };
+      }
+      return { ok: Boolean(json && json.success === true && json.shardedV3 === true), outdated: false };
+    } catch (_) {
+      return { ok: false, outdated: false };
     }
   }
 
