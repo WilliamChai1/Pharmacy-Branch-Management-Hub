@@ -8241,8 +8241,172 @@ function createBrowserSandbox(fetchImpl) {
     }
     const idxHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     const recHtml = fs.readFileSync(path.join(ROOT, 'receiving', 'index.html'), 'utf8');
-    assert(idxHtml.includes('js/ssj-receiving.js?v=20261223_close_reopen_v117'), 'index.html must load v117 ssj-receiving.js');
-    assert(recHtml.includes('../js/ssj-receiving.js?v=20261223_close_reopen_v117'), 'receiving/index.html must load v117 ssj-receiving.js');
+    const idxRecM = idxHtml.match(/js\/ssj-receiving\.js\?v=[^"']*_v(\d+)/);
+    const recRecM = recHtml.match(/\.\.\/js\/ssj-receiving\.js\?v=[^"']*_v(\d+)/);
+    assert(idxRecM && Number(idxRecM[1]) >= 117, 'index.html must load >= v117 ssj-receiving.js');
+    assert(recRecM && Number(recRecM[1]) >= 117, 'receiving/index.html must load >= v117 ssj-receiving.js');
+  });
+
+  // ── v118: Authoritative Xilnex Full Item Code with UOM + Barcode Linking ──
+  await testAsync('v118 Xilnex full item code with UOM links cleanly with barcode list, suppresses AI (Auto) UOMs, and auto-converts U-Lite BOX→SACHET labels', async () => {
+    const builder = require('../scripts/build_xilnex_uom_barcode_catalog.js');
+    const uomCsvText = [
+      '@@##Write Time: 23122026 024653',
+      'Item Code,Name,Group,Category,Onhand Quantity,Custom Cost,Cost,Last Cost,Avg Cost',
+      '128457 - 2 BOX,BIOWELL ATRIZINE 10MG TAB,OTC,NON-SCHE,0,16.00,16.00,16.00,16.00',
+      '128457 - BOX100,BIOWELL ATRIZINE 10MG TAB,OTC,NON-SCHE,5,8.00,8.00,8.00,8.00',
+      '128457 - STRIP10,BIOWELL ATRIZINE 10MG TAB,OTC,NON-SCHE,10,0.80,0.80,0.80,0.80',
+      '128457 - TAB,BIOWELL ATRIZINE 10MG TAB,OTC,NON-SCHE,100,0.08,0.08,0.08,0.08',
+      '103325 - BOX,U-LITE ORANGE EFFERVESCENT GRANULES 4.1G SAC 12\'S /BOX,OTC,OTC,7,12.00,12.00,12.00,12.00',
+      '103325 - SACHET,U-LITE ORANGE EFFERVESCENT GRANULES 4.1G SAC 12\'S /BOX,OTC,OTC,84,1.00,1.00,1.00,1.00',
+      '118945 - BOX50,NEUTROVIS MEDICAL FACE MASK 50\'S,OTC,FIR-AID,2,25.00,25.00,25.00,25.00',
+      '118945 - 10 PCS,NEUTROVIS MEDICAL FACE MASK 50\'S,OTC,FIR-AID,4,5.00,5.00,5.00,5.00',
+      '118945 - PCS,NEUTROVIS MEDICAL FACE MASK 50\'S,OTC,FIR-AID,10,0.50,0.50,0.50,0.50',
+      '106652 - BOX 500,BIOGESIC 500MG TAB 20\'SX25,OTC,OTC,1,50.00,50.00,50.00,50.00',
+      '106652 - STRIP 20,BIOGESIC 500MG TAB 20\'SX25,OTC,OTC,5,2.00,2.00,2.00,2.00',
+      '106652 - TAB,BIOGESIC 500MG TAB 20\'SX25,OTC,OTC,20,0.10,0.10,0.10,0.10',
+      '101293 - 2BOX42,RIGEVIDON TAB,OTC,POISON,1,12.00,12.00,12.00,12.00',
+      '101293 - BOX21,RIGEVIDON TAB,OTC,POISON,2,6.00,6.00,6.00,6.00',
+      '101293 - TAB,RIGEVIDON TAB,OTC,POISON,42,0.29,0.29,0.29,0.29',
+      '999999 - DONT_USE,OLD SKU,OTC,OTC,0,0,0,0,0',
+      '999998 - DON_USE,OLD SKU 2,OTC,OTC,0,0,0,0,0',
+      'GIFT_VOUCHER,PROMO VOUCHER,MISC,MISC,0,0,0,0,0'
+    ].join('\r\n');
+
+    const barcodeCsvText = [
+      '@@##Write Time: 17122026 090000',
+      'Item Code,Barcode Lookup,Name,Type,Sub Type,Brand,Category',
+      '128457 - BOX100,9556100109828,BIOWELL ATRIZINE 10MG TAB,Stock,Stock,BIOWELL,NON-SCHE',
+      '103325 - BOX,9555000103325,U-LITE ORANGE EFFERVESCENT,Stock,Stock,U-LITE,OTC',
+      '106652 - BOX 500,4800106652001,BIOGESIC 500MG TAB,Stock,Stock,UNILAB,OTC'
+    ].join('\r\n');
+
+    const built = builder.buildLinkedXilnexCatalog({ barcodeCsvText, uomCsvText });
+    assert.strictEqual(built.schemaVersion, 2, 'Catalog must be schemaVersion 2');
+    assert.strictEqual(built.authoritativeXilnexUoms, true, 'Catalog must flag authoritativeXilnexUoms');
+    assert.strictEqual(built.version, undefined, 'Drive JSON must omit top-level version so Apps Script derives DRIVE_<mtime>');
+    assert.strictEqual(built.updatedAt, undefined, 'Drive JSON must omit top-level updatedAt');
+    assert.strictEqual(built.byBarcode['9556100109828'], '128457', 'Barcode must map to bare base item code');
+    assert.strictEqual(built.byBarcode['9555000103325'], '103325', 'U-Lite barcode must map to base code 103325');
+    assert.strictEqual(built.stats.skippedDontUse, 2, 'Must filter DONT_USE and DON_USE rows');
+    assert.strictEqual(built.stats.skippedVouchers, 1, 'Must skip non-SKU bare voucher codes');
+    assert.strictEqual(built.items['999999'], undefined, 'DONT_USE base code must not be emitted');
+    assert.strictEqual(built.items['999998'], undefined, 'DON_USE base code must not be emitted');
+    assert.strictEqual(built.items['GIFT_VOUCHER'], undefined, 'Voucher code must not be emitted');
+
+    assert.deepStrictEqual(
+      built.items['128457'][3],
+      [['2 BOX', 200], ['BOX100', 100], ['STRIP10', 10], ['TAB', 1]],
+      'Atrizine must preserve exact Xilnex spacing and derive 2 BOX = 200'
+    );
+    assert.deepStrictEqual(
+      built.items['103325'][3],
+      [['BOX', 12], ['SACHET', 1]],
+      'U-Lite must derive BOX = 12 via cost ratio'
+    );
+    assert.deepStrictEqual(
+      built.items['118945'][3],
+      [['BOX50', 50], ['10 PCS', 10], ['PCS', 1]],
+      'Neutrovis must preserve leading-count 10 PCS = 10'
+    );
+    assert.deepStrictEqual(
+      built.items['106652'][3],
+      [['BOX 500', 500], ['STRIP 20', 20], ['TAB', 1]],
+      'Biogesic must preserve exact spaces in BOX 500 and STRIP 20'
+    );
+    assert.deepStrictEqual(
+      built.items['101293'][3],
+      [['2BOX42', 42], ['BOX21', 21], ['TAB', 1]],
+      'Rigevidon must preserve exact 2BOX42 spacing'
+    );
+
+    // Sandbox verification of js/barcode-catalog.js + js/ssj-receiving.js toggleBarcodePrint
+    const bcSrc = fs.readFileSync(path.join(ROOT, 'js', 'barcode-catalog.js'), 'utf8');
+    const recSrc = fs.readFileSync(path.join(ROOT, 'js', 'ssj-receiving.js'), 'utf8');
+    const seenUrls = [];
+    const mockFetch = async (url) => {
+      seenUrls.push(String(url));
+      if (String(url).includes('action=getBarcodeCatalog')) {
+        return { ok: true, json: async () => ({ success: true, version: 'DRIVE_999', updatedAt: '2026-12-25T09:58:00.000Z', catalog: built }) };
+      }
+      return { ok: true, json: async () => ({ success: true, shardedV3: true }) };
+    };
+    const sb = createBrowserSandbox(mockFetch);
+    vm.runInContext(bcSrc, sb.ctx);
+    await sb.win.PmgBarcodeCatalog.saveCatalogToIdb(built);
+
+    // Lookup barcode resolves to base item code
+    const hit = sb.win.PmgBarcodeCatalog.lookupBarcode('9556100109828');
+    assert(hit && hit.baseCode === '128457', 'Barcode lookup must resolve to baseCode 128457');
+
+    // Exact Xilnex UOMs returned with zero AI-guessed (Auto) options
+    const bgOpts = sb.win.PmgBarcodeCatalog.getUomOptionsForItem('106652 - STRIP20', 'BIOGESIC 500MG TAB', built, 'STRIP20');
+    assert(bgOpts.length === 3, 'Biogesic must expose exactly 3 authoritative Xilnex UOMs');
+    assert(bgOpts.every(o => !o.inferred), 'Authoritative catalog must not inject AI-inferred (Auto) UOMs');
+    assert(bgOpts.some(o => o.code === '106652 - STRIP 20' && o.isBilled === true), 'Compact key must match STRIP20 invoice text to exact Xilnex STRIP 20');
+    assert.strictEqual(bgOpts.find(o => o.code === '106652 - STRIP 20').rawUom, 'STRIP 20', 'rawUom must preserve exact Xilnex spacing');
+
+    // Legacy v1 catalog triggers forced refresh (knownVersion='')
+    const sbUpgrade = createBrowserSandbox(mockFetch);
+    vm.runInContext(bcSrc, sbUpgrade.ctx);
+    await sbUpgrade.win.PmgBarcodeCatalog.saveCatalogToIdb({ version: 'OLD_V1', byBarcode: { '111': '128457 - BOX100' }, items: {} });
+    seenUrls.length = 0;
+    const upgraded = await sbUpgrade.win.PmgBarcodeCatalog.syncCatalogFromCloud(false);
+    assert(seenUrls.some(u => u.includes('knownVersion=&')), 'Legacy v1 cached catalog must request knownVersion= (empty) for one-time auto-upgrade');
+    assert.strictEqual(upgraded.authoritativeXilnexUoms, true, 'Auto-upgraded catalog must be authoritativeXilnexUoms');
+    assert.strictEqual(upgraded.version, 'DRIVE_999', 'syncCatalogFromCloud must attach json.version onto catalog');
+
+    // ssj-receiving.js toggleBarcodePrint converts 7 BOX U-Lite (103325) -> 84 SACHET labels using catalog cost-ratio packSize
+    const batchId = 'BATCH-V118-ULITE';
+    const lineId = 'LINE-V118-ULITE';
+    sb.ctx.localStorage.setItem('pmg_receiving_session', JSON.stringify({ username: 'William', displayName: 'William', role: 'PIC' }));
+    sb.ctx.localStorage.setItem('pmg_ssj_receiving_vault_v1', JSON.stringify({
+      version: 3,
+      activeBatchId: batchId,
+      updatedAt: '2026-12-25T09:58:00.000Z',
+      batches: {
+        [batchId]: {
+          batchId,
+          status: 'OPEN',
+          items: [{
+            lineId,
+            itemCode: '103325',
+            itemDescription: 'U-LITE ORANGE EFFERVESCENT GRANULES 4.1G SAC 12\'S /BOX',
+            uom: 'BOX',
+            invoicedQty: 7,
+            physicalQty: 7,
+            status: 'TALLY'
+          }]
+        }
+      }
+    }));
+    vm.runInContext(recSrc, sb.ctx);
+    const toggleRes = await sb.win.pmgSsjReceiving.toggleBarcodePrint(lineId, true, '103325 - SACHET');
+    assert.strictEqual(toggleRes.success, true, 'toggleBarcodePrint must succeed');
+    const savedLine = sb.win.pmgSsjReceiving.getOpenBatch().items[0];
+    assert.strictEqual(savedLine.barcodePrintUom, '103325 - SACHET', 'Must store canonical Xilnex UOM code');
+    assert.strictEqual(savedLine.barcodePrintQty, 84, '7 BOX U-Lite (packSize 12) must convert to 84 SACHET labels');
+
+    // Mirror parity across standalone PWAs + SW caches >= v118 + receiving/index.html rawUom rendering
+    const rootBc = fs.readFileSync(path.join(ROOT, 'js', 'barcode-catalog.js'), 'utf8');
+    assert.strictEqual(fs.readFileSync(path.join(ROOT, 'expiry', 'barcode-catalog.js'), 'utf8'), rootBc, 'expiry/barcode-catalog.js must match js/barcode-catalog.js byte-for-byte');
+    assert.strictEqual(fs.readFileSync(path.join(ROOT, 'stock-count', 'barcode-catalog.js'), 'utf8'), rootBc, 'stock-count/barcode-catalog.js must match js/barcode-catalog.js byte-for-byte');
+
+    for (const [swRel, prefix] of [
+      ['sw.js', 'pmg-hub-cache-v'],
+      ['receiving/sw.js', 'pmg-receiving-cache-v'],
+      ['expiry/sw.js', 'pmg-expiry-cache-v'],
+      ['stock-count/sw.js', 'pmg-stock-count-cache-v']
+    ]) {
+      const txt = fs.readFileSync(path.join(ROOT, swRel), 'utf8');
+      const m = txt.match(new RegExp(`${prefix}(\\d+)`));
+      assert(m && Number(m[1]) >= 118, `${swRel} must be bumped to >= ${prefix}118`);
+    }
+    const recHtml = fs.readFileSync(path.join(ROOT, 'receiving', 'index.html'), 'utf8');
+    assert(recHtml.includes('u.rawUom ||'), 'receiving/index.html must render u.rawUom verbatim in UOM options');
+    assert(recHtml.includes('selOpt.rawUom ||'), 'receiving/index.html must render selOpt.rawUom verbatim in conversion caption');
+    const idxHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    assert(idxHtml.includes('Upload Barcode / UOM CSV'), 'index.html must label upload button Upload Barcode / UOM CSV');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

@@ -133,7 +133,7 @@
       <div>
         <h1 class="text-base font-bold tracking-wide leading-tight flex items-center flex-wrap gap-1.5">
           <span>PMG Branch Operations &amp; Management Hub</span>
-          <span id="pmgAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50" title="Active PMG Hub build version">v117</span>
+          <span id="pmgAppVersionBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50" title="Active PMG Hub build version">v118</span>
         </h1>
         <p class="text-blue-300 text-xs leading-tight hidden sm:block">Retail Pharmacy Operations Platform</p>
       </div>
@@ -1947,7 +1947,7 @@
           <div>
             <h3 class="text-base font-bold flex items-center gap-2">
               <span>Universal OneDrive Live Sync Engine</span>
-              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v117</span>
+              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">v118</span>
             </h3>
             <p class="text-xs text-blue-200">Synchronizes Patient Care, Recruitment, Credit Notes, Pricing &amp; Expiries</p>
           </div>
@@ -2115,9 +2115,9 @@
             title="Open the dedicated standalone Mobile Stock Expiry PWA (live synced with Google Sheets)">
             <i class="fa-solid fa-mobile-screen-button text-sm text-rose-600"></i> Mobile Expiry App
           </a>
-          <label class="px-3 py-2 text-xs font-bold bg-teal-50 hover:bg-teal-100 text-teal-800 rounded-lg border border-teal-300 transition flex items-center gap-1.5 shadow-xs cursor-pointer" title="Upload FULL BARCODE LIST CSV from Xilnex to update barcode scanning & UOM print options across all devices">
-            <i class="fa-solid fa-barcode text-sm text-teal-600"></i> Upload Barcode CSV
-            <input type="file" accept=".csv,text/csv" class="hidden" onchange="if(this.files[0] && window.PmgBarcodeCatalog){window.PmgBarcodeCatalog.importCsvFile(this.files[0]).then(r=>alert('✅ Loaded ' + (r.catalog.stats.totalRows||0) + ' SKUs (' + (r.catalog.stats.inferredStrips||0) + ' strip codes auto-suggested)! Cloud synced: ' + (r.cloudOk?'Yes':'Saved locally'))).catch(e=>alert(e.message));}" />
+          <label class="px-3 py-2 text-xs font-bold bg-teal-50 hover:bg-teal-100 text-teal-800 rounded-lg border border-teal-300 transition flex items-center gap-1.5 shadow-xs cursor-pointer" title="Upload either FULL BARCODE LIST CSV or full item code with UOM CSV from Xilnex — both auto-link and sync to Google Cloud across all devices">
+            <i class="fa-solid fa-barcode text-sm text-teal-600"></i> Upload Barcode / UOM CSV
+            <input type="file" accept=".csv,text/csv" class="hidden" onchange="if(this.files[0] && window.PmgBarcodeCatalog){window.PmgBarcodeCatalog.importCsvFile(this.files[0]).then(r=>{const st=(r.catalog&&r.catalog.stats)||{};const msg=r.mode==='uom'?('✅ Loaded '+(st.uniqueBaseCodes||0)+' Xilnex base items & '+(st.totalRows||0)+' UOM rows (linked with '+(st.uniqueBarcodes||0)+' barcodes)!'):('✅ Loaded '+(st.uniqueBarcodes||0)+' barcodes (linked with '+(st.uniqueBaseCodes||0)+' Xilnex items)!');alert(msg+' Cloud synced: '+(r.cloudOk?'Yes':'Saved locally'));}).catch(e=>alert(e.message));this.value='';}" />
           </label>
           <button type="button" onclick="archiveClearedExpiryToCloud()"
             class="px-3 py-2 text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-lg border border-amber-300 transition flex items-center gap-1.5 shadow-xs"
@@ -5186,7 +5186,7 @@ ItemCode,Description,Brand,Category,Cost,SellingPrice,Supplier
 ══════════════════════════════════════════════════════════════════════════════ -->
 
 <script src="js/data.js?v=20261221_onedrive_ui_v108"></script>
-<script src="js/barcode-catalog.js?v=20261221_onedrive_ui_v108"></script>
+<script src="js/barcode-catalog.js?v=20261225_xilnex_uom_v118"></script>
 <script src="js/barcode-scanner.js?v=20261222_ios_scanner_v112"></script>
 <script src="js/stock-count.js?v=20261221_onedrive_ui_v108"></script>
 <script src="js/auth.js?v=20261110_clean_wa_v1"></script>
@@ -5201,7 +5201,7 @@ ItemCode,Description,Brand,Category,Cost,SellingPrice,Supplier
 <script src="js/seed_expiry_data.js?v=20261029_actionplans_v8"></script>
 <script src="js/hq_return_policy.js?v=20261024_v7"></script>
 <script src="js/expiry.js?v=20261222_paginated_sync_v116"></script>
-<script src="js/ssj-receiving.js?v=20261223_close_reopen_v117"></script>
+<script src="js/ssj-receiving.js?v=20261225_xilnex_uom_v118"></script>
 <script src="js/returns-cn.js?v=20261222_doproof_v114"></script>
 <script src="js/pricing-intelligence.js?v=20261121_full_audit_v4"></script>
 <script src="js/recruitment.js?v=20261121_full_audit_v4"></script>
@@ -5994,7 +5994,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // PWA service worker with auto-update detection
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js?v=20261223_v117').then(reg => {
+    navigator.serviceWorker.register('sw.js?v=20261225_v118').then(reg => {
       reg.update().catch(() => {});
     }).catch(() => {});
 

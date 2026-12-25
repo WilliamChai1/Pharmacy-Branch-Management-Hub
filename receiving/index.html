@@ -54,7 +54,7 @@
         </div>
         <div class="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-extrabold">
           <span>PMG PHARMACY KOTA SENTOSA</span>
-          <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">v117</span>
+          <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">v118</span>
         </div>
         <h1 class="text-xl font-black text-slate-900 leading-tight">SSJ Stock Receiving &amp; Tally Checker</h1>
         <p class="text-xs text-slate-500 leading-relaxed">
@@ -119,7 +119,7 @@
             <div class="min-w-0">
               <div class="flex items-center gap-1.5">
                 <h1 class="text-sm font-extrabold truncate">SSJ Stock Tally</h1>
-                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">v117</span>
+                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">v118</span>
               </div>
               <p class="text-[11px] text-teal-200 font-semibold truncate">
                 <i class="fa-solid fa-user-check mr-1"></i>Checker: <span id="recActiveCheckerName">—</span>
@@ -437,9 +437,9 @@
 
   <!-- Scripts -->
   <script src="../js/data.js?v=20261220_barcode_filter_v107"></script>
-  <script src="../js/barcode-catalog.js?v=20261220_barcode_filter_v107"></script>
+  <script src="../js/barcode-catalog.js?v=20261225_xilnex_uom_v118"></script>
   <script src="../js/barcode-scanner.js?v=20261222_ios_scanner_v112"></script>
-  <script src="../js/ssj-receiving.js?v=20261223_close_reopen_v117"></script>
+  <script src="../js/ssj-receiving.js?v=20261225_xilnex_uom_v118"></script>
 
   <script>
     let activeStatusFilter = 'ALL';
@@ -854,7 +854,7 @@
               const curQty = (it.barcodePrintQty !== undefined && it.barcodePrintQty !== null) ? it.barcodePrintQty : '';
               const baseQty = Number(it.physicalQty) > 0 ? Number(it.physicalQty) : Number(it.invoicedQty) || 0;
               const selOpt = uomOpts.find(u => u.code === curUom);
-              const selLabel = (selOpt && selOpt.uom) ? `${selOpt.uom}${selOpt.packSize > 1 ? selOpt.packSize : ''}` : (curUom.split('-')[1] || curUom).trim();
+              const selLabel = selOpt ? (selOpt.rawUom || (selOpt.uom ? `${selOpt.uom}${selOpt.packSize > 1 ? selOpt.packSize : ''}` : selOpt.code)) : (curUom.split('-')[1] || curUom).trim();
               const convCaption = curQty !== '' && curQty !== null
                 ? `${baseQty} ${esc(it.uom || 'UNIT')} → ${esc(curQty)} × ${esc(selLabel)} (tap qty to edit)`
                 : `Manual qty — type number of ${esc(selLabel)} labels to print`;
@@ -869,7 +869,7 @@
                       <div class="flex items-center gap-1.5 flex-wrap">
                         <select onchange="updateRecBarcodeUom('${esc(it.lineId)}', this.value, '${esc(baseCode)}')" class="text-[11px] font-mono font-bold px-2 py-1 rounded-lg border border-teal-300 bg-white text-slate-800 max-w-[175px]">
                           ${uomOpts.map(u => {
-                            const shortUom = u.uom ? `${u.uom}${u.packSize > 1 ? u.packSize : ''}` : u.code;
+                            const shortUom = u.rawUom || (u.uom ? `${u.uom}${u.packSize > 1 ? u.packSize : ''}` : u.code);
                             return `<option value="${esc(u.code)}" ${u.code === curUom ? 'selected' : ''}>${esc(shortUom)} · ${esc(u.code)}${u.inferred ? ' (Auto)' : ''}</option>`;
                           }).join('')}
                           <option value="__CUSTOM__">+ Custom UOM…</option>

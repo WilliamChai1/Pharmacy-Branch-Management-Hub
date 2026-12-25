@@ -67,56 +67,86 @@
     return rows;
   }
 
-  // ── PMG Item Code Rules: "<6-digit> - <UOM><PackSize>" ──
+  const SINGLE_UNIT_UOMS = new Set([
+    'TAB', 'TABS', 'CAP', 'CAPS', 'SAC', 'SACHET', 'SACHETS', 'LOZ', 'SUPP',
+    'PATCH', 'AMP', 'VIAL', 'PCS', 'PC', 'PIECE', 'UNIT', 'UNITS'
+  ]);
+
+  const LEADING_MULT_UNITS = new Set([
+    'BOX', 'PACK', 'BOT', 'CTN', 'STRIP', 'TUBE', 'SET', 'ROLL', 'JAR', 'CAN', 'TIN'
+  ]);
+
+  function compactUomKey(raw) {
+    return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  }
+
+  // ── PMG Item Code Rules: "<baseCode> - <XilnexUomSuffix>" (preserves exact Xilnex spacing!) ──
   function parsePmgItemCode(rawCode) {
     const raw = String(rawCode || '').trim();
-    if (!raw) return { raw: '', baseCode: '', uom: '', packSize: 0, isWholeUnit: true, normalizedCode: '' };
-    const m = raw.match(/^(\d{5,8})\s*[-–—]\s*([A-Za-z][A-Za-z0-9_]*?)(\d+)?$/);
-    if (m) {
-      const baseCode = m[1];
-      const uomRaw = m[2].toUpperCase();
-      const packSize = m[3] ? parseInt(m[3], 10) : 0;
-      const suffix = packSize > 0 ? `${uomRaw}${packSize}` : uomRaw;
+    if (!raw) return { raw: '', baseCode: '', uom: '', rawUom: '', packSize: 0, isWholeUnit: true, normalizedCode: '' };
+    const splitMatch = raw.match(/^([A-Za-z0-9]+)\s*[-–—]\s*(.+)$/);
+    if (splitMatch) {
+      const baseCode = splitMatch[1].trim();
+      const rawUom = splitMatch[2].trim();
+      const upperSuffix = rawUom.toUpperCase();
+      // Trailing digits: BOX100, STRIP10, BOX 500, STRIP 20, 2BOX42 -> packSize 100/10/500/20/42
+      const mTrail = upperSuffix.match(/^((?:\d+\s*)?[A-Z][A-Z0-9_]*?)\s*(\d+)$/);
+      if (mTrail) {
+        const uomRaw = mTrail[1].trim();
+        const packSize = parseInt(mTrail[2], 10) || 0;
+        return {
+          raw,
+          baseCode,
+          uom: uomRaw,
+          rawUom,
+          packSize: Number.isFinite(packSize) ? packSize : 0,
+          isWholeUnit: packSize <= 0,
+          normalizedCode: `${baseCode} - ${rawUom}`
+        };
+      }
+      // Leading count + single-unit word: "10 PCS", "3 TAB", "5 SUPP" -> packSize 10/3/5
+      const mLead = upperSuffix.match(/^(\d+)\s*([A-Z]+)$/);
+      if (mLead && SINGLE_UNIT_UOMS.has(mLead[2])) {
+        const packSize = parseInt(mLead[1], 10) || 0;
+        return {
+          raw,
+          baseCode,
+          uom: mLead[2],
+          rawUom,
+          packSize,
+          isWholeUnit: packSize <= 0,
+          normalizedCode: `${baseCode} - ${rawUom}`
+        };
+      }
+      // Whole / named / multiplier UOM (e.g. "TAB", "SACHET", "UNIT", "2 BOX", "BOX")
       return {
         raw,
         baseCode,
-        uom: uomRaw,
-        packSize: Number.isFinite(packSize) ? packSize : 0,
-        isWholeUnit: packSize <= 0,
-        normalizedCode: `${baseCode} - ${suffix}`
+        uom: upperSuffix,
+        rawUom,
+        packSize: 0,
+        isWholeUnit: true,
+        normalizedCode: `${baseCode} - ${rawUom}`
       };
     }
-    // Space-separated fallback e.g. "100099 - BOT 100"
-    const m2 = raw.match(/^(\d{5,8})\s*[-–—]\s*([A-Za-z]+)\s+(\d+)$/);
-    if (m2) {
-      const baseCode = m2[1];
-      const uomRaw = m2[2].toUpperCase();
-      const packSize = parseInt(m2[3], 10) || 0;
-      return {
-        raw,
-        baseCode,
-        uom: uomRaw,
-        packSize,
-        isWholeUnit: packSize <= 0,
-        normalizedCode: packSize > 0 ? `${baseCode} - ${uomRaw}${packSize}` : `${baseCode} - ${uomRaw}`
-      };
-    }
-    const baseOnly = raw.match(/^(\d{5,8})$/);
+    const baseOnly = raw.match(/^([A-Za-z0-9]+)$/);
     if (baseOnly) {
-      return { raw, baseCode: baseOnly[1], uom: '', packSize: 0, isWholeUnit: true, normalizedCode: baseOnly[1] };
+      return { raw, baseCode: baseOnly[1], uom: '', rawUom: '', packSize: 0, isWholeUnit: true, normalizedCode: baseOnly[1] };
     }
-    // General "<code > - <uomText>" fallback
+    // General fallback
     const parts = raw.split(/\s*[-–—]\s*/);
     const baseCode = (parts[0] || '').trim().replace(/\s+/g, '');
-    const uomPart = (parts.slice(1).join('-') || '').trim().toUpperCase();
-    const numTail = uomPart.match(/^([A-Z]+?)(\d+)$/);
+    const rawUom = (parts.slice(1).join('-') || '').trim();
+    const uomPart = rawUom.toUpperCase();
+    const numTail = uomPart.match(/^([A-Z]+?)\s*(\d+)$/);
     return {
       raw,
       baseCode,
       uom: numTail ? numTail[1] : uomPart,
+      rawUom,
       packSize: numTail ? (parseInt(numTail[2], 10) || 0) : 0,
       isWholeUnit: !numTail,
-      normalizedCode: uomPart ? `${baseCode} - ${uomPart}` : baseCode
+      normalizedCode: rawUom ? `${baseCode} - ${rawUom}` : baseCode
     };
   }
 
@@ -160,11 +190,6 @@
     }
     return suggestions;
   }
-
-  const SINGLE_UNIT_UOMS = new Set([
-    'TAB', 'TABS', 'CAP', 'CAPS', 'SAC', 'SACHET', 'LOZ', 'SUPP',
-    'PATCH', 'AMP', 'VIAL', 'PCS', 'PC', 'PIECE', 'UNIT'
-  ]);
 
   function getEffectivePackSize(parsed) {
     if (!parsed) return 0;
@@ -335,6 +360,222 @@
     return catalog;
   }
 
+  // Parse Xilnex "full item code with UOM" CSV and preserve existing byBarcode map & brand/category metadata
+  function parseFullItemCodeUomCsv(csvText, existingCatalog, options = {}) {
+    const rows = parseCsvRows(csvText);
+    if (!rows.length) throw new Error('CSV file is empty.');
+    let headerIdx = 0;
+    let sourceWriteTime = '';
+    if (rows[0] && String(rows[0][0] || '').trim().startsWith('@@##')) {
+      sourceWriteTime = String(rows[0][0]).replace(/^@@##\s*Write\s*Time\s*:\s*/i, '').trim();
+      headerIdx = 1;
+    }
+    const hdr = (rows[headerIdx] || []).map((h) => String(h || '').trim().toLowerCase());
+    const findCol = (names, fallback) => {
+      for (const n of names) {
+        const idx = hdr.findIndex((h) => h === n);
+        if (idx !== -1) return idx;
+      }
+      for (const n of names) {
+        const idx = hdr.findIndex((h) => h.includes(n));
+        if (idx !== -1) return idx;
+      }
+      return fallback;
+    };
+    const colCode = findCol(['item code', 'itemcode', 'code'], 0);
+    const colName = findCol(['name', 'item name', 'description'], 1);
+    const colOh = findCol(['onhand quantity', 'onhand', 'available quantity'], 4);
+    const colCustomCost = findCol(['custom cost'], 5);
+    const colAvgCost = findCol(['avg cost', 'average cost'], 8);
+
+    const baseMap = new Map();
+    let totalRows = 0;
+    let skippedDontUse = 0;
+    for (let i = headerIdx + 1; i < rows.length; i++) {
+      const r = rows[i];
+      if (!r || !r.length) continue;
+      const rawCode = String(r[colCode] || '').trim();
+      if (!rawCode) continue;
+      const parsed = parsePmgItemCode(rawCode);
+      if (!parsed.baseCode) continue;
+      if (/^DON.?_?T?_?USE/i.test(String(parsed.rawUom || '').trim())) {
+        skippedDontUse++;
+        continue;
+      }
+      if (!parsed.rawUom && !/^\d{5,8}$/.test(parsed.baseCode)) continue;
+      totalRows++;
+
+      if (!baseMap.has(parsed.baseCode)) {
+        const prev = existingCatalog ? getBaseEntry(parsed.baseCode, existingCatalog) : null;
+        baseMap.set(parsed.baseCode, {
+          name: (prev && prev.name) || '',
+          brand: (prev && prev.brand) || '',
+          cat: (prev && prev.cat) || '',
+          uoms: new Map()
+        });
+      }
+      const entry = baseMap.get(parsed.baseCode);
+      const name = String(r[colName] || '').trim();
+      if (name) entry.name = name;
+      const customCost = colCustomCost >= 0 ? (parseFloat(r[colCustomCost]) || 0) : 0;
+      const avgCost = colAvgCost >= 0 ? (parseFloat(r[colAvgCost]) || 0) : 0;
+      const cost = customCost > 0 ? customCost : avgCost;
+      const oh = colOh >= 0 ? (parseFloat(r[colOh]) || 0) : 0;
+      const uKey = String(parsed.rawUom || '').toUpperCase();
+      if (!entry.uoms.has(uKey)) {
+        entry.uoms.set(uKey, {
+          suffix: parsed.rawUom || '',
+          pack: getEffectivePackSize(parsed),
+          cost,
+          oh
+        });
+      }
+    }
+
+    const items = {};
+    for (const [base, entry] of baseMap.entries()) {
+      const list = Array.from(entry.uoms.values());
+      if (list.length > 1) {
+        const costAnchor = list.find((u) => u.pack === 1 && u.cost > 0) || list.find((u) => u.pack > 0 && u.cost > 0);
+        if (costAnchor) {
+          const uc = costAnchor.cost / costAnchor.pack;
+          if (uc > 0) {
+            list.forEach((u) => {
+              if (!u.pack && u.cost > 0) {
+                const ratio = u.cost / uc;
+                const rounded = Math.round(ratio);
+                if (rounded >= 1 && rounded <= 5000 && Math.abs(ratio - rounded) / rounded < 0.03) u.pack = rounded;
+              }
+            });
+          }
+        }
+        const ohAnchor = list.find((u) => u.pack === 1 && u.oh > 0) || list.find((u) => u.pack > 0 && u.oh > 0);
+        if (ohAnchor) {
+          const totalU = ohAnchor.oh * ohAnchor.pack;
+          if (totalU > 0) {
+            list.forEach((u) => {
+              if (!u.pack && u.oh > 0) {
+                const ratio = totalU / u.oh;
+                const rounded = Math.round(ratio);
+                if (rounded >= 1 && rounded <= 5000 && Math.abs(ratio - rounded) / rounded < 0.03) u.pack = rounded;
+              }
+            });
+          }
+        }
+        list.forEach((u) => {
+          if (u.pack > 0) return;
+          const m = String(u.suffix || '').trim().toUpperCase().match(/^(\d+)\s+([A-Z]+)$/);
+          if (!m || !LEADING_MULT_UNITS.has(m[2])) return;
+          const mult = parseInt(m[1], 10) || 0;
+          const sib = list.find((s) => {
+            if (s === u || !s.pack) return false;
+            const ss = String(s.suffix || '').trim().toUpperCase();
+            return ss === m[2] || new RegExp(`^${m[2]}\\s*\\d+$`).test(ss);
+          });
+          if (mult > 0 && sib && sib.pack > 0) u.pack = mult * sib.pack;
+        });
+      }
+      list.sort((a, b) => {
+        const diff = (b.pack || 0) - (a.pack || 0);
+        if (diff !== 0) return diff;
+        return String(a.suffix || '').localeCompare(String(b.suffix || ''));
+      });
+      items[base] = [
+        entry.name,
+        entry.brand,
+        entry.cat,
+        list.map((u) => (u.pack > 0 ? [u.suffix, u.pack] : [u.suffix]))
+      ];
+    }
+
+    // Normalize existing byBarcode values to bare baseCode so barcode scans search by Item Code
+    const byBarcode = {};
+    if (existingCatalog && existingCatalog.byBarcode) {
+      Object.keys(existingCatalog.byBarcode).forEach((bcKey) => {
+        const val = existingCatalog.byBarcode[bcKey];
+        const rawArr = Array.isArray(val) ? val : [val];
+        const bases = Array.from(new Set(rawArr.map((c) => parsePmgItemCode(c).baseCode).filter(Boolean)));
+        if (bases.length === 1) byBarcode[bcKey] = bases[0];
+        else if (bases.length > 1) byBarcode[bcKey] = bases;
+      });
+    }
+
+    return {
+      schemaVersion: 2,
+      generatedAt: new Date().toISOString(),
+      sourceWriteTime,
+      sourceFileName: options.sourceFile || 'full item code with UOM.csv',
+      authoritativeXilnexUoms: true,
+      totalRows,
+      uniqueBarcodes: Object.keys(byBarcode).length,
+      uniqueBaseCodes: Object.keys(items).length,
+      stats: {
+        totalRows,
+        uniqueBarcodes: Object.keys(byBarcode).length,
+        uniqueBaseCodes: Object.keys(items).length,
+        skippedDontUse,
+        inferredStrips: 0
+      },
+      itemTupleFormat: '[name,brand,category,[[uomSuffix,packSize?]]]',
+      byBarcode,
+      items
+    };
+  }
+
+  function mergeBarcodeCsvIntoAuthoritativeCatalog(bcCatalog, existingCatalog) {
+    const byBarcode = {};
+    if (bcCatalog && bcCatalog.byBarcode) {
+      Object.keys(bcCatalog.byBarcode).forEach((bcKey) => {
+        const val = bcCatalog.byBarcode[bcKey];
+        const rawArr = Array.isArray(val) ? val : [val];
+        const bases = Array.from(new Set(rawArr.map((c) => parsePmgItemCode(c).baseCode).filter(Boolean)));
+        if (bases.length === 1) byBarcode[bcKey] = bases[0];
+        else if (bases.length > 1) byBarcode[bcKey] = bases;
+      });
+    }
+    const items = { ...(existingCatalog.items || {}) };
+    if (bcCatalog && bcCatalog.byBase) {
+      Object.keys(bcCatalog.byBase).forEach((base) => {
+        const bEntry = bcCatalog.byBase[base];
+        if (!items[base]) {
+          items[base] = [
+            bEntry.name || '',
+            bEntry.brand || '',
+            bEntry.cat || '',
+            (bEntry.uoms || []).filter((u) => !u.inferred).map((u) => {
+              const p = parsePmgItemCode(u.code);
+              const suf = p.rawUom || u.uom || '';
+              const pk = Number(u.packSize) || getEffectivePackSize(p);
+              return pk > 0 ? [suf, pk] : [suf];
+            })
+          ];
+        } else {
+          const cur = items[base].slice();
+          if (!cur[0] && bEntry.name) cur[0] = bEntry.name;
+          if (!cur[1] && bEntry.brand) cur[1] = bEntry.brand;
+          if (!cur[2] && bEntry.cat) cur[2] = bEntry.cat;
+          items[base] = cur;
+        }
+      });
+    }
+    return {
+      ...existingCatalog,
+      schemaVersion: 2,
+      generatedAt: new Date().toISOString(),
+      authoritativeXilnexUoms: true,
+      uniqueBarcodes: Object.keys(byBarcode).length,
+      uniqueBaseCodes: Object.keys(items).length,
+      stats: {
+        totalRows: existingCatalog.totalRows || Object.keys(items).length,
+        uniqueBarcodes: Object.keys(byBarcode).length,
+        uniqueBaseCodes: Object.keys(items).length,
+        inferredStrips: 0
+      },
+      byBarcode,
+      items
+    };
+  }
+
   // Exact Xilnex_Barcode_Printing_Template.csv format:
   // UTF-8 with BOM (\uFEFF), NO header row, Col C = Item Code with UOM, Col D = Print Qty
   function exportXilnexBarcodeCsv(items) {
@@ -433,6 +674,7 @@
       const brand = String(tuple[1] || '').trim();
       const catName = String(tuple[2] || '').trim();
       const rawUoms = Array.isArray(tuple[3]) ? tuple[3] : [];
+      const isXilnexAuth = Boolean(cat.authoritativeXilnexUoms);
       const uoms = rawUoms.map((u) => {
         if (!Array.isArray(u)) return null;
         const uomLabel = String(u[0] || '').trim();
@@ -441,11 +683,13 @@
         const explicitPack = Number(u[1]) || 0;
         const barcodes = Array.isArray(u[2]) ? u[2] : (u[2] ? [String(u[2])] : []);
         return {
-          code: p.normalizedCode || rawFull,
+          code: uomLabel ? `${base} - ${uomLabel}` : (p.normalizedCode || rawFull),
           uom: p.uom || uomLabel.replace(/\d+$/, '').toUpperCase(),
+          rawUom: uomLabel || p.rawUom || '',
           packSize: explicitPack > 0 ? explicitPack : getEffectivePackSize(p),
           barcode: barcodes[0] ? String(barcodes[0]).trim() : '',
-          inferred: false
+          inferred: false,
+          xilnex: isXilnexAuth
         };
       }).filter(Boolean);
       return { name, brand, cat: catName, type: '', desc: '', uoms };
@@ -502,7 +746,7 @@
   function getUomOptionsForItem(itemCodeOrBase, description, catalogOverride, billedUomHint) {
     const cat = catalogOverride || memCatalog;
     const rawStr = String(itemCodeOrBase || '').trim();
-    const hintStr = String(billedUomHint || '').trim().toUpperCase();
+    const hintStr = String(billedUomHint || '').trim();
     const effectiveInput = (!rawStr.includes('-') && !rawStr.includes('–') && !rawStr.includes('—') && hintStr)
       ? `${rawStr} - ${hintStr}`
       : rawStr;
@@ -520,15 +764,36 @@
         ...o,
         code: op.normalizedCode || o.code,
         uom: o.uom || op.uom,
+        rawUom: o.rawUom || op.rawUom || o.uom || '',
         packSize: (Number(o.packSize) > 0) ? Number(o.packSize) : getEffectivePackSize(op)
       });
     };
 
-    // Only push billed code first if it includes a UOM suffix ("128457 - BOX100"), never pollute with bare "128457"
-    if (parsed.normalizedCode && parsed.normalizedCode.includes('-')) {
+    // Look up authoritative Xilnex / CSV UOMs FIRST so exact Xilnex spacing & packSize take priority
+    const baseEntry = base ? getBaseEntry(base, cat) : null;
+    const hasBaseUoms = Boolean(baseEntry && Array.isArray(baseEntry.uoms) && baseEntry.uoms.length > 0);
+    const hasAuthoritativeXilnex = Boolean(cat && cat.authoritativeXilnexUoms && hasBaseUoms);
+
+    const billedCompact = (parsed.normalizedCode && parsed.normalizedCode.includes('-'))
+      ? compactUomKey(parsed.rawUom || parsed.uom)
+      : compactUomKey(hintStr);
+
+    let matchedBilledXilnex = null;
+    if (hasBaseUoms && billedCompact) {
+      matchedBilledXilnex = baseEntry.uoms.find((u) => {
+        const uKey = compactUomKey(u.rawUom || u.code.split(/\s*[-–—]\s*/).slice(1).join('-'));
+        return uKey && uKey === billedCompact;
+      }) || null;
+    }
+
+    if (matchedBilledXilnex) {
+      pushOpt({ ...matchedBilledXilnex, isBilled: true });
+    } else if (parsed.normalizedCode && parsed.normalizedCode.includes('-')) {
+      // Push billed code first if it includes a UOM suffix ("128457 - BOX100"), never pollute with bare "128457"
       pushOpt({
         code: parsed.normalizedCode,
         uom: parsed.uom,
+        rawUom: parsed.rawUom || parsed.uom,
         packSize: getEffectivePackSize(parsed),
         barcode: '',
         inferred: false,
@@ -536,9 +801,8 @@
       });
     }
 
-    // Known CSV / Drive JSON UOMs
-    const baseEntry = base ? getBaseEntry(base, cat) : null;
-    if (baseEntry && Array.isArray(baseEntry.uoms)) {
+    // Known CSV / Drive JSON UOMs (exact Xilnex list when authoritativeXilnexUoms is true)
+    if (hasBaseUoms) {
       baseEntry.uoms.forEach((u) => pushOpt({ ...u }));
     }
 
@@ -547,38 +811,43 @@
       getUserCustomUoms(base).forEach((u) => pushOpt({ ...u }));
     }
 
-    const fullText = `${description || ''} ${baseEntry?.name || ''} ${baseEntry?.desc || ''}`;
+    // Only run AI-inferred STRIP<K> / single-unit rules when we do NOT have authoritative Xilnex UOMs for this item
+    if (!hasAuthoritativeXilnex) {
+      const fullText = `${description || ''} ${baseEntry?.name || ''} ${baseEntry?.desc || ''}`;
 
-    // Suggest missing STRIP<K> options for BOX/PACK<N> items without any STRIP option yet
-    const hasStrip = opts.some((o) => /^STRIP/i.test(o.uom));
-    const boxOpt = opts.find((o) => /^(BOX|PACK)$/i.test(o.uom) && (o.packSize || 0) > 1) || (parsed.packSize > 1 ? parsed : null);
-    if (!hasStrip && boxOpt && boxOpt.packSize > 1) {
-      const suggs = inferStripPackSize(fullText, boxOpt.packSize);
-      suggs.forEach((sg) => {
-        pushOpt({
-          code: `${base} - STRIP${sg.packSize}`,
-          uom: 'STRIP',
-          packSize: sg.packSize,
-          barcode: '',
-          inferred: true,
-          inferredSource: sg.source
+      // Suggest missing STRIP<K> options for BOX/PACK<N> items without any STRIP option yet
+      const hasStrip = opts.some((o) => /^STRIP/i.test(o.uom));
+      const boxOpt = opts.find((o) => /^(BOX|PACK)$/i.test(o.uom) && (o.packSize || 0) > 1) || (parsed.packSize > 1 ? parsed : null);
+      if (!hasStrip && boxOpt && boxOpt.packSize > 1) {
+        const suggs = inferStripPackSize(fullText, boxOpt.packSize);
+        suggs.forEach((sg) => {
+          pushOpt({
+            code: `${base} - STRIP${sg.packSize}`,
+            uom: 'STRIP',
+            rawUom: `STRIP${sg.packSize}`,
+            packSize: sg.packSize,
+            barcode: '',
+            inferred: true,
+            inferredSource: sg.source
+          });
         });
-      });
-    }
+      }
 
-    // Suggest loose single-unit UOM (TAB, CAP, SAC, PCS, etc.) for multi-unit packs (packSize > 1)
-    const multiOpt = opts.find((o) => /^(BOX|PACK|BOT|CTN)$/i.test(o.uom) && (o.packSize || 0) > 1) || (parsed.packSize > 1 ? parsed : null);
-    if (multiOpt && multiOpt.packSize > 1) {
-      const singleUom = inferSingleUnitUom(fullText, multiOpt.uom);
-      if (singleUom && !opts.some((o) => String(o.uom || '').toUpperCase() === singleUom && (o.packSize || 0) <= 1)) {
-        pushOpt({
-          code: `${base} - ${singleUom}`,
-          uom: singleUom,
-          packSize: 1,
-          barcode: '',
-          inferred: true,
-          inferredSource: 'single_unit_rule'
-        });
+      // Suggest loose single-unit UOM (TAB, CAP, SAC, PCS, etc.) for multi-unit packs (packSize > 1)
+      const multiOpt = opts.find((o) => /^(BOX|PACK|BOT|CTN)$/i.test(o.uom) && (o.packSize || 0) > 1) || (parsed.packSize > 1 ? parsed : null);
+      if (multiOpt && multiOpt.packSize > 1) {
+        const singleUom = inferSingleUnitUom(fullText, multiOpt.uom);
+        if (singleUom && !opts.some((o) => String(o.uom || '').toUpperCase() === singleUom && (o.packSize || 0) <= 1)) {
+          pushOpt({
+            code: `${base} - ${singleUom}`,
+            uom: singleUom,
+            rawUom: singleUom,
+            packSize: 1,
+            barcode: '',
+            inferred: true,
+            inferredSource: 'single_unit_rule'
+          });
+        }
       }
     }
 
@@ -587,6 +856,7 @@
       pushOpt({
         code: parsed.normalizedCode,
         uom: parsed.uom,
+        rawUom: parsed.rawUom || parsed.uom,
         packSize: getEffectivePackSize(parsed),
         barcode: '',
         inferred: false,
@@ -666,7 +936,9 @@
     try {
       await loadCatalogFromIdb();
       const apiUrl = getApiUrl();
-      const currentVer = force ? '' : (memMeta?.version || '');
+      // Force one-time refresh if cached IndexedDB catalog is legacy schema v1 (without authoritative Xilnex UOMs)
+      const needsSchemaUpgrade = Boolean(memCatalog && !memCatalog.authoritativeXilnexUoms);
+      const currentVer = (force || needsSchemaUpgrade) ? '' : (memMeta?.version || '');
       const url = `${apiUrl}?action=getBarcodeCatalog&knownVersion=${encodeURIComponent(currentVer)}&_t=${Date.now()}`;
       const res = await fetch(url, { method: 'GET' });
       if (!res || !res.ok) return memCatalog;
@@ -675,6 +947,8 @@
       if (json.upToDate) return memCatalog;
       const cat = json.catalog || (json.data ? JSON.parse(json.data) : null);
       if (cat && (cat.byBarcode || cat.b)) {
+        if (json.version) cat.version = json.version;
+        if (json.updatedAt) cat.updatedAt = json.updatedAt;
         await saveCatalogToIdb(cat);
         return cat;
       }
@@ -708,13 +982,31 @@
 
   async function importCsvFile(file, opts = {}) {
     const text = await file.text();
-    const catalog = parseFullBarcodeListCsv(text, { sourceFile: file.name || 'FULL BARCODE LIST.csv' });
+    const rows = parseCsvRows(text);
+    const hdrIdx = (rows[0] && String(rows[0][0] || '').trim().startsWith('@@##')) ? 1 : 0;
+    const hdrLower = (rows[hdrIdx] || []).map((h) => String(h || '').trim().toLowerCase());
+    const hasBarcodeCol = hdrLower.some((h) => h.includes('barcode'));
+
+    const existing = await loadCatalogFromIdb();
+    let catalog;
+    let mode;
+    if (hasBarcodeCol) {
+      mode = 'barcode';
+      const bcCat = parseFullBarcodeListCsv(text, { sourceFile: file.name || 'FULL BARCODE LIST.csv' });
+      catalog = (existing && existing.authoritativeXilnexUoms)
+        ? mergeBarcodeCsvIntoAuthoritativeCatalog(bcCat, existing)
+        : bcCat;
+    } else {
+      mode = 'uom';
+      catalog = parseFullItemCodeUomCsv(text, existing, { sourceFile: file.name || 'full item code with UOM.csv' });
+    }
+
     await saveCatalogToIdb(catalog);
     let cloudOk = false;
     if (opts.syncCloud !== false) {
       cloudOk = await uploadCatalogToCloud(catalog);
     }
-    return { catalog, cloudOk };
+    return { catalog, cloudOk, mode };
   }
 
   const api = {
@@ -726,6 +1018,7 @@
     getBaseEntry,
     calculatePrintQty,
     parseFullBarcodeListCsv,
+    parseFullItemCodeUomCsv,
     exportXilnexBarcodeCsv,
     downloadXilnexBarcodeCsv,
     lookupBarcode,

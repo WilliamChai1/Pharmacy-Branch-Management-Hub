@@ -4243,16 +4243,28 @@
 
     const billedFullCode = getBilledItemCodeWithUom(line);
     const cat = typeof window !== 'undefined' ? window.PmgBarcodeCatalog : null;
+    const uomOpts = (cat && typeof cat.getUomOptionsForItem === 'function')
+      ? cat.getUomOptionsForItem(billedFullCode, line.itemDescription, null, line.uom)
+      : [];
+    const compactKey = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const findOptByCode = (codeStr) => {
+      const k = compactKey(codeStr);
+      if (!k) return null;
+      return uomOpts.find((o) => compactKey(o.code) === k) || null;
+    };
+    const billedOpt = uomOpts.find((o) => o.isBilled) || findOptByCode(billedFullCode);
+
     let chosenUom = '';
     if (uomCode !== undefined && String(uomCode).trim()) {
-      chosenUom = String(uomCode).trim();
+      const matchedTarget = findOptByCode(uomCode);
+      chosenUom = matchedTarget ? matchedTarget.code : String(uomCode).trim();
     } else if (line.barcodePrintUom && String(line.barcodePrintUom).includes('-')) {
-      chosenUom = String(line.barcodePrintUom).trim();
+      const matchedStored = findOptByCode(line.barcodePrintUom);
+      chosenUom = matchedStored ? matchedStored.code : String(line.barcodePrintUom).trim();
     } else {
-      chosenUom = billedFullCode;
+      chosenUom = (billedOpt && billedOpt.code) || billedFullCode;
     }
     if (cat && (!chosenUom || !chosenUom.includes('-'))) {
-      const uomOpts = cat.getUomOptionsForItem(billedFullCode, line.itemDescription, null, line.uom);
       if (uomOpts.length && uomOpts[0].code) chosenUom = uomOpts[0].code;
     }
 
@@ -4260,11 +4272,16 @@
     if (on && (computedQty === undefined || computedQty === null)) {
       const baseQty = Number(line.physicalQty) > 0 ? Number(line.physicalQty) : Number(line.invoicedQty) || 0;
       if (cat && typeof cat.parsePmgItemCode === 'function' && typeof cat.calculatePrintQty === 'function') {
-        const billedParsed = cat.parsePmgItemCode(billedFullCode);
-        const targetParsed = cat.parsePmgItemCode(chosenUom);
-        const bp = typeof cat.getEffectivePackSize === 'function' ? cat.getEffectivePackSize(billedParsed) : billedParsed.packSize;
-        const tp = typeof cat.getEffectivePackSize === 'function' ? cat.getEffectivePackSize(targetParsed) : targetParsed.packSize;
-        if (billedParsed.normalizedCode === targetParsed.normalizedCode) {
+        const billedParsed = cat.parsePmgItemCode((billedOpt && billedOpt.code) || billedFullCode);
+        const targetOpt = findOptByCode(chosenUom);
+        const targetParsed = cat.parsePmgItemCode((targetOpt && targetOpt.code) || chosenUom);
+        const bp = (billedOpt && Number(billedOpt.packSize) > 0)
+          ? Number(billedOpt.packSize)
+          : (typeof cat.getEffectivePackSize === 'function' ? cat.getEffectivePackSize(billedParsed) : billedParsed.packSize);
+        const tp = (targetOpt && Number(targetOpt.packSize) > 0)
+          ? Number(targetOpt.packSize)
+          : (typeof cat.getEffectivePackSize === 'function' ? cat.getEffectivePackSize(targetParsed) : targetParsed.packSize);
+        if (compactKey(billedParsed.normalizedCode) === compactKey(targetParsed.normalizedCode)) {
           computedQty = baseQty > 0 ? baseQty : '';
         } else if (bp > 0 && tp > 0) {
           computedQty = cat.calculatePrintQty(baseQty, bp, tp);
