@@ -229,6 +229,7 @@ function upsertMeta_(ss, key, valueObj, updatedBy) {
 function upsertDelta_(ss, rowObj) {
   const sh = getOrCreateTab_(ss, EDITS_DELTA_TAB, EDITS_DELTA_HEADERS);
   const itemKey = String(rowObj.itemKey || '').trim().toUpperCase();
+  const prevKey = String(rowObj.prevItemKey || '').trim().toUpperCase();
   if (!itemKey) return;
   const rowVals = [
     itemKey,
@@ -248,27 +249,36 @@ function upsertDelta_(ss, rowObj) {
   const lastRow = sh.getLastRow();
   if (lastRow > 1) {
     const keys = sh.getRange(2, 1, lastRow - 1, 1).getValues();
+    let exactIdx = -1;
+    let prevIdx = -1;
     for (let i = 0; i < keys.length; i++) {
-      if (String(keys[i][0] || '').trim().toUpperCase() === itemKey) {
-        const cur = sh.getRange(i + 2, 1, 1, 13).getValues()[0];
-        // Preserve strictly newer independent ActionPlanUpdatedAt
-        const curPlanTs = parseIsoMs_(cur[6]);
-        const newPlanTs = parseIsoMs_(rowVals[6]);
-        if (curPlanTs > newPlanTs) {
-          rowVals[5] = cur[5];
-          rowVals[6] = cur[6];
-        }
-        const curTs = parseIsoMs_(cur[11]);
-        const newTs = parseIsoMs_(rowVals[11]);
-        if (curTs > newTs) {
-          rowVals[8] = cur[8];
-          rowVals[9] = cur[9];
-          rowVals[10] = cur[10];
-          rowVals[11] = cur[11];
-        }
-        sh.getRange(i + 2, 1, 1, 13).setValues([rowVals]);
-        return;
+      const k = String(keys[i][0] || '').trim().toUpperCase();
+      if (k === itemKey && exactIdx === -1) exactIdx = i;
+      if (prevKey && prevKey !== itemKey && k === prevKey && prevIdx === -1) prevIdx = i;
+    }
+    const matchIdx = exactIdx !== -1 ? exactIdx : prevIdx;
+    if (matchIdx !== -1) {
+      const cur = sh.getRange(matchIdx + 2, 1, 1, 13).getValues()[0];
+      // Preserve strictly newer independent ActionPlanUpdatedAt
+      const curPlanTs = parseIsoMs_(cur[6]);
+      const newPlanTs = parseIsoMs_(rowVals[6]);
+      if (curPlanTs > newPlanTs) {
+        rowVals[5] = cur[5];
+        rowVals[6] = cur[6];
       }
+      const curTs = parseIsoMs_(cur[11]);
+      const newTs = parseIsoMs_(rowVals[11]);
+      if (curTs > newTs) {
+        rowVals[8] = cur[8];
+        rowVals[9] = cur[9];
+        rowVals[10] = cur[10];
+        rowVals[11] = cur[11];
+      }
+      sh.getRange(matchIdx + 2, 1, 1, 13).setValues([rowVals]);
+      if (exactIdx !== -1 && prevIdx !== -1) {
+        sh.deleteRow(prevIdx + 2);
+      }
+      return;
     }
   }
   sh.appendRow(rowVals);
@@ -704,6 +714,9 @@ function doPost(e) {
 
       const branch = normBranch_(payload.branch || 'Kota Sentosa');
       const expStr = payload.expiryDate ? formatDate(payload.expiryDate) : '';
+      const prevKey = String(payload.prevItemKey || '').trim().toUpperCase();
+      const prevCodeNorm = normCode_(payload.prevItemCode);
+      const prevExpStr = payload.prevExpiryDate ? formatDate(payload.prevExpiryDate) : '';
       const targetKey = String(payload.itemKey || '').trim().toUpperCase() ||
         buildItemKey_(branch, payload.itemCode, payload.batchNumber, expStr);
       const targetCodeNorm = normCode_(payload.itemCode);
@@ -713,30 +726,36 @@ function doPost(e) {
       const lastRow = sh.getLastRow();
       if (lastRow > 1) {
         const keyRows = sh.getRange(2, 1, lastRow - 1, ACTIVE_HEADERS.length).getValues();
-        // Priority 1: Exact ItemKey match (col N)
-        if (targetKey) {
+        // Priority 1: Exact ItemKey or prevItemKey match (col N)
+        if (targetKey || prevKey) {
           for (let i = 0; i < keyRows.length; i++) {
             const rKey = String(keyRows[i][13] || '').trim().toUpperCase() ||
               buildItemKey_(keyRows[i][0], keyRows[i][2], keyRows[i][1], keyRows[i][4]);
-            if (rKey === targetKey) { targetRow = i + 2; break; }
+            if ((targetKey && rKey === targetKey) || (prevKey && rKey === prevKey)) {
+              targetRow = i + 2;
+              break;
+            }
           }
         }
-        // Priority 2: Verified Branch + ItemCode + Batch + Expiry
-        if (!targetRow && targetCodeNorm) {
+        // Priority 2: Verified Branch + ItemCode (or prevItemCode) + Batch + Expiry (or prevExpiryDate)
+        if (!targetRow && (targetCodeNorm || prevCodeNorm)) {
           for (let i = 0; i < keyRows.length; i++) {
             if (normBranch_(keyRows[i][0]).toLowerCase() !== branch.toLowerCase()) continue;
-            if (normCode_(keyRows[i][2]) !== targetCodeNorm) continue;
+            const rowCode = normCode_(keyRows[i][2]);
+            if (rowCode !== targetCodeNorm && (!prevCodeNorm || rowCode !== prevCodeNorm)) continue;
             if (targetBatchNorm !== 'NO_BATCH' && normBatch_(keyRows[i][1]) !== targetBatchNorm) continue;
-            if (expStr && formatDate(keyRows[i][4]) !== expStr) continue;
+            const rowExp = formatDate(keyRows[i][4]);
+            if (expStr && rowExp !== expStr && (!prevExpStr || rowExp !== prevExpStr)) continue;
             targetRow = i + 2;
             break;
           }
         }
-        // Priority 3: rowId fallback ONLY if code/itemKey verifies
+        // Priority 3: rowId fallback ONLY if code/prevCode verifies
         const hintId = parseInt(payload.rowId, 10);
         if (!targetRow && hintId > 1 && hintId <= lastRow) {
           const cand = keyRows[hintId - 2];
-          if (!targetCodeNorm || normCode_(cand[2]) === targetCodeNorm) {
+          const candCode = normCode_(cand[2]);
+          if (!targetCodeNorm || candCode === targetCodeNorm || (prevCodeNorm && candCode === prevCodeNorm)) {
             targetRow = hintId;
           }
         }
@@ -744,6 +763,8 @@ function doPost(e) {
         if (targetRow > 1) {
           const cur = keyRows[targetRow - 2].slice();
           while (cur.length < ACTIVE_HEADERS.length) cur.push('');
+          const oldKeyOnSheet = String(cur[13] || '').trim().toUpperCase() ||
+            buildItemKey_(cur[0], cur[2], cur[1], cur[4]);
           const curLastTs = parseIsoMs_(cur[8]);
           const inLastTs = parseIsoMs_(payload.lastUpdated) || parseIsoMs_(nowIso);
           const curPlanTs = parseIsoMs_(cur[12]);
@@ -807,6 +828,7 @@ function doPost(e) {
             sh.getRange(targetRow, 1, 1, ACTIVE_HEADERS.length).setValues([cur]);
             upsertDelta_(ss, {
               itemKey: cur[13],
+              prevItemKey: (oldKeyOnSheet && oldKeyOnSheet !== cur[13]) ? oldKeyOnSheet : (prevKey || ''),
               branch: cur[0],
               itemCode: cur[2],
               batchNumber: cur[1],
@@ -850,13 +872,15 @@ function doPost(e) {
         }
       }
 
-      // Not found in Active_Expiry — record in Edits_Delta (and append row if creating/clearing)
-      const upsertKey = targetKey || buildItemKey_(branch, payload.itemCode, payload.batchNumber, expStr);
+      // Not found in Active_Expiry — always canonicalize key for Edits_Delta (and append row if creating/clearing)
+      const upsertKey = payload.itemCode
+        ? buildItemKey_(branch, payload.itemCode, payload.batchNumber, expStr)
+        : (targetKey || buildItemKey_(branch, payload.itemCode, payload.batchNumber, expStr));
       const newStatus = isMarkCleared ? (payload.status || 'DONE') : (payload.status || 'Active');
       const newQty = isMarkCleared ? 0 : (payload.quantity !== undefined && payload.quantity !== null ? parseFloat(payload.quantity) || 0 : 0);
       if (action === 'update_action_plan') {
         upsertDelta_(ss, {
-          itemKey: upsertKey, branch, itemCode: payload.itemCode, batchNumber: payload.batchNumber, expiryDate: expStr,
+          itemKey: upsertKey, prevItemKey: prevKey || '', branch, itemCode: payload.itemCode, batchNumber: payload.batchNumber, expiryDate: expStr,
           actionPlan: payload.actionPlan || '', actionPlanUpdatedAt: payload.actionPlanUpdatedAt || nowIso,
           offeredPrice: payload.offeredPrice !== undefined ? payload.offeredPrice : payload.clearancePrice,
           status: 'Active', cleared: false, lastUpdated: payload.lastUpdated || nowIso, updatedBy

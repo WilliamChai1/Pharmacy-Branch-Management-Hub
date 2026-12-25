@@ -351,47 +351,67 @@ function doGet(e) {
         if (blobRes) return buildResponse(blobRes);
       } catch (blobErr) { console.warn('Drive_Blobs read fallback:', blobErr); }
 
-      const docSheet = (SpreadsheetApp.getActiveSpreadsheet() || ss).getSheetByName('Applicant_Documents');
-      if (!docSheet) return buildResponse({ success: false, error: 'Applicant_Documents sheet not found' });
+      const candidateSheets = [];
+      const primaryDocSheet = ss ? ss.getSheetByName('Applicant_Documents') : null;
+      if (primaryDocSheet) candidateSheets.push(primaryDocSheet);
+      const activeSs = SpreadsheetApp.getActiveSpreadsheet();
+      if (activeSs && (!ss || activeSs.getId() !== ss.getId())) {
+        const legacyDocSheet = activeSs.getSheetByName('Applicant_Documents');
+        if (legacyDocSheet) candidateSheets.push(legacyDocSheet);
+      }
+      if (candidateSheets.length === 0) return buildResponse({ success: false, error: 'Applicant_Documents sheet not found' });
+
       // v103: NEVER bulk-read the whole Applicant_Documents sheet - with years of 35KB chunks it exceeds
       // Apps Script's max read size ("Requested data exceeds the maximum allowed size") and every chunked vault
       // (SSJ Receiving, Stock Expiry edits, Returns, Performance) becomes unreadable. Scan the light ID columns
       // first, then read only the matching chunk rows.
-      const lastDocRow = docSheet.getLastRow();
-      if (lastDocRow <= 1) return buildResponse({ success: false, error: 'No documents stored in vault' });
-      const idCols = docSheet.getRange(2, 1, lastDocRow - 1, 4).getValues();
-      const hitRows = [];
-      for (let i = 0; i < idCols.length; i++) {
-        const r = idCols[i];
-        const rDocId = String(r[0] || '').trim();
-        const rAppId = String(r[1] || '').trim();
-        const rField = String(r[2] || '').trim().toLowerCase();
-        const rName = String(r[3] || '').trim().toLowerCase();
-        let hit = false;
-        if (docId && rDocId === docId) hit = true;
-        else if (!docId && appId && rAppId === appId) {
-          if (!field && !name) hit = true;
-          else if (field && rField === field) hit = true;
-          else if (name && rName === name) hit = true;
-        }
-        if (hit) hitRows.push(i + 2);
-      }
       const matched = [];
-      let runStart = 0;
-      for (let h = 0; h < hitRows.length; h++) {
-        const isRunEnd = (h === hitRows.length - 1) || hitRows[h + 1] !== hitRows[h] + 1;
-        if (isRunEnd) {
-          const runFirst = hitRows[runStart];
-          const runLast = hitRows[h];
-          // Cap each getRange read to at most 5 rows (~175KB) so Apps Script never throws max read size
-          for (let cursor = runFirst; cursor <= runLast; cursor += 5) {
-            const cnt = Math.min(5, runLast - cursor + 1);
-            docSheet.getRange(cursor, 1, cnt, 10).getValues().forEach(function (row) { matched.push(row); });
+      let hadRows = false;
+      for (let sIdx = 0; sIdx < candidateSheets.length; sIdx++) {
+        const docSheet = candidateSheets[sIdx];
+        try {
+          const lastDocRow = docSheet.getLastRow();
+          if (lastDocRow <= 1) continue;
+          hadRows = true;
+          const idCols = docSheet.getRange(2, 1, lastDocRow - 1, 4).getValues();
+          const hitRows = [];
+          for (let i = 0; i < idCols.length; i++) {
+            const r = idCols[i];
+            const rDocId = String(r[0] || '').trim();
+            const rAppId = String(r[1] || '').trim();
+            const rField = String(r[2] || '').trim().toLowerCase();
+            const rName = String(r[3] || '').trim().toLowerCase();
+            let hit = false;
+            if (docId && rDocId === docId) hit = true;
+            else if (!docId && appId && rAppId === appId) {
+              if (!field && !name) hit = true;
+              else if (field && rField === field) hit = true;
+              else if (name && rName === name) hit = true;
+            }
+            if (hit) hitRows.push(i + 2);
           }
-          runStart = h + 1;
+          if (hitRows.length === 0) continue;
+          let runStart = 0;
+          for (let h = 0; h < hitRows.length; h++) {
+            const isRunEnd = (h === hitRows.length - 1) || hitRows[h + 1] !== hitRows[h] + 1;
+            if (isRunEnd) {
+              const runFirst = hitRows[runStart];
+              const runLast = hitRows[h];
+              // Cap each getRange read to at most 5 rows (~175KB) so Apps Script never throws max read size
+              for (let cursor = runFirst; cursor <= runLast; cursor += 5) {
+                const cnt = Math.min(5, runLast - cursor + 1);
+                docSheet.getRange(cursor, 1, cnt, 10).getValues().forEach(function (row) { matched.push(row); });
+              }
+              runStart = h + 1;
+            }
+          }
+          if (matched.length > 0) break;
+        } catch (sheetReadErr) {
+          console.warn('Applicant_Documents candidate read skipped:', sheetReadErr);
         }
       }
 
+      if (!hadRows && matched.length === 0) return buildResponse({ success: false, error: 'No documents stored in vault' });
       if (matched.length === 0) return buildResponse({ success: false, error: 'Document not found' });
 
       // If queried by appId without explicit docId and multiple versions exist, pick the latest uploaded docId
@@ -453,10 +473,13 @@ function doGet(e) {
       const shardVault = assembleExpiryEditsVaultFromShard_();
       const baseEdits = (vaultRow && vaultRow.data && typeof vaultRow.data.edits === 'object') ? vaultRow.data.edits : {};
       const mergedEdits = Object.assign({}, baseEdits, (shardVault && shardVault.edits) ? shardVault.edits : {});
+      const masterPublishedAt = (vaultRow && vaultRow.data && vaultRow.data.masterPublishedAt) ||
+        (shardVault && shardVault.masterPublishedAt) || '';
       const assembled = Object.assign({}, (vaultRow && vaultRow.data) || { version: '1.0' }, {
         edits: mergedEdits,
         lastUpdated: (shardVault && shardVault.lastUpdated) || (vaultRow && vaultRow.lastUpdated) || new Date().toISOString()
       });
+      if (masterPublishedAt) assembled.masterPublishedAt = masterPublishedAt;
       return buildResponse({ success: true, branch, schedule: assembled, lastUpdated: assembled.lastUpdated, updatedBy: (vaultRow && vaultRow.updatedBy) || 'ShardedDB_v3' });
     }
     if (/^PMG_RETURNS_VAULT_/i.test(branch)) {
@@ -2787,11 +2810,47 @@ function writePerfPromoVaultRow_(vaultKey, dataObj, updatedBy, timestampIso) {
   return true;
 }
 
+function formatExpiryDmy_(val) {
+  if (!val) return '';
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    try {
+      if (typeof Utilities !== 'undefined' && Utilities.formatDate) {
+        const tz = (typeof Session !== 'undefined' && Session.getScriptTimeZone) ? (Session.getScriptTimeZone() || 'Asia/Kuala_Lumpur') : 'Asia/Kuala_Lumpur';
+        return Utilities.formatDate(val, tz, 'dd/MM/yyyy');
+      }
+    } catch (_) {}
+    const d = ('0' + val.getDate()).slice(-2);
+    const m = ('0' + (val.getMonth() + 1)).slice(-2);
+    return d + '/' + m + '/' + val.getFullYear();
+  }
+  const s = String(val).trim();
+  const iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (iso) return ('0' + iso[3]).slice(-2) + '/' + ('0' + iso[2]).slice(-2) + '/' + iso[1];
+  const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (dmy) return ('0' + dmy[1]).slice(-2) + '/' + ('0' + dmy[2]).slice(-2) + '/' + dmy[3];
+  return s;
+}
+
 function assembleExpiryEditsVaultFromShard_() {
   const ss = openDomainSs_('EXPIRY_ACTIVE');
   if (!ss) return null;
+  let masterPublishedAt = '';
+  try {
+    const metaSh = ss.getSheetByName('Edits_Meta');
+    if (metaSh && metaSh.getLastRow() > 1) {
+      const mRows = metaSh.getRange(2, 1, metaSh.getLastRow() - 1, 2).getValues();
+      for (let m = 0; m < mRows.length; m++) {
+        if (String(mRows[m][0] || '').trim() === 'masterPublishedAt') {
+          let mv = mRows[m][1];
+          try { mv = JSON.parse(String(mv)); } catch (_) {}
+          masterPublishedAt = mv ? String(mv).trim() : '';
+          break;
+        }
+      }
+    }
+  } catch (_) {}
   const sh = ss.getSheetByName('Edits_Delta');
-  if (!sh || sh.getLastRow() <= 1) return { version: '1.0', lastUpdated: '', edits: {} };
+  if (!sh || sh.getLastRow() <= 1) return { version: '1.0', lastUpdated: '', masterPublishedAt: masterPublishedAt, edits: {} };
   const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 12).getValues();
   const edits = {};
   let maxTs = '';
@@ -2808,7 +2867,7 @@ function assembleExpiryEditsVaultFromShard_() {
       branch: String(r[1] || 'Kota Sentosa').trim(),
       itemCode: String(r[2] || '').trim(),
       batchNumber: String(r[3] || '').trim(),
-      expiryDate: String(r[4] || '').trim(),
+      expiryDate: formatExpiryDmy_(r[4]),
       actionPlan: String(r[5] || '').trim(),
       actionPlanUpdatedAt: planTs,
       offeredPrice: r[7] !== '' && r[7] !== null && r[7] !== undefined ? r[7] : '',
@@ -2818,7 +2877,7 @@ function assembleExpiryEditsVaultFromShard_() {
       lastUpdated: lastTs || planTs
     };
   }
-  return { version: '1.0', lastUpdated: maxTs || new Date().toISOString(), edits: edits };
+  return { version: '1.0', lastUpdated: maxTs || new Date().toISOString(), masterPublishedAt: masterPublishedAt, edits: edits };
 }
 
 function assembleReturnsVaultFromShard_(vaultKey) {

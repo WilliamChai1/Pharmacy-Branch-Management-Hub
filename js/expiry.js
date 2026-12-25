@@ -451,6 +451,136 @@ function buildExpiryEditKeys(item) {
   return { b, c, bt, d, rowId, itemKey, descKey, baseCodeKey, rowKey };
 }
 
+function buildCanonicalServerItemKey(item) {
+  if (!item) return '';
+  const b = (typeof normalizeBranchCode === 'function' ? normalizeBranchCode(item.branch || 'Kota Sentosa') : String(item.branch || 'Kota Sentosa').trim()).toUpperCase();
+  let c = String(item.itemCode || '').trim().toUpperCase();
+  if (!c || c === 'N/A' || c === 'NONE' || c === '-') {
+    c = '';
+  } else {
+    c = c.replace(/\s*[-–—]\s*(BOX|BOT|BT|BTL|PACK|PKT|STRIP|STR|TAB|TABS|CAP|CAPS|UNIT|PCS|PC|EA|TUBE|JAR|TIN|CAN|SET|SACHET|SAC|VIAL|AMP|SYR|BAG|PAIR|ROLL)\d*$/i, '');
+    c = c.replace(/\s+/g, '');
+    if (/^\d+$/.test(c)) c = c.replace(/^0+(?=\d)/, '');
+  }
+  const btRaw = String(item.batchNumber || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const bt = (!btRaw || btRaw === 'NA' || btRaw === 'NONE' || btRaw === 'NOBATCH') ? 'NO_BATCH' : btRaw;
+  const expParsed = typeof parseExpiryDate === 'function' ? parseExpiryDate(item.expiryDate) : null;
+  const exp = expParsed
+    ? formatExpiryDateDisplay(expParsed).trim().toUpperCase()
+    : (typeof formatExpiryDateDisplay === 'function' ? formatExpiryDateDisplay(item.expiryDate || '').trim().toUpperCase() : String(item.expiryDate || '').trim().toUpperCase());
+  return `${b}|${c || 'NO_CODE'}|${bt}|${exp}`;
+}
+
+function isFourPartDeltaKey(k) {
+  if (!k || typeof k !== 'string') return false;
+  if (k.includes('|C_') || k.includes('|D_') || /^ROW_/i.test(k)) return false;
+  return k.split('|').length === 4;
+}
+
+function parseIsoTimestampMs(val) {
+  if (!val) return 0;
+  if (val instanceof Date) return isNaN(val.getTime()) ? 0 : val.getTime();
+  const ms = new Date(String(val)).getTime();
+  return isNaN(ms) ? 0 : ms;
+}
+
+function normalizeDeltaEditEntry(rawKey, rawEdit) {
+  if (!rawEdit || typeof rawEdit !== 'object') return null;
+  const parts = String(rawKey || '').split('|');
+  const branch = typeof normalizeBranchCode === 'function' ? normalizeBranchCode(rawEdit.branch || parts[0] || 'Kota Sentosa') : String(rawEdit.branch || parts[0] || 'Kota Sentosa').trim();
+  const itemCode = rawEdit.itemCode !== undefined ? String(rawEdit.itemCode).trim() : (parts[1] || '');
+  const batchNumber = rawEdit.batchNumber !== undefined ? String(rawEdit.batchNumber).trim() : (parts[2] || '');
+  const rawExp = rawEdit.expiryDate !== undefined && rawEdit.expiryDate !== null ? String(rawEdit.expiryDate).trim() : (parts[3] || '');
+  const parsedExp = rawExp && typeof parseExpiryDate === 'function' ? parseExpiryDate(rawExp) : null;
+  const expiryDate = parsedExp ? formatExpiryDateDisplay(parsedExp) : (rawExp && !/GMT[+-]\d{4}/i.test(rawExp) ? rawExp : '');
+
+  const rawStatus = String(rawEdit.status || 'Active').trim();
+  const stUpper = rawStatus.toUpperCase();
+  const isCleared = rawEdit.cleared === true ||
+    String(rawEdit.cleared || '').toUpperCase() === 'TRUE' ||
+    stUpper === 'DONE' || stUpper === 'CLEARED' || stUpper === 'COMPLETED' || stUpper === 'WRITTEN-OFF';
+
+  let qty = undefined;
+  if (isCleared) {
+    qty = 0;
+  } else if (rawEdit.quantity !== undefined && rawEdit.quantity !== null && rawEdit.quantity !== '' && !isNaN(parseFloat(rawEdit.quantity))) {
+    qty = Math.max(0, parseFloat(rawEdit.quantity));
+  }
+
+  let offeredPrice = undefined;
+  if (rawEdit.offeredPrice === null || rawEdit.offeredPrice === '') {
+    offeredPrice = undefined;
+  } else if (rawEdit.offeredPrice !== undefined && !isNaN(parseFloat(rawEdit.offeredPrice))) {
+    const p = parseFloat(rawEdit.offeredPrice);
+    if (p > 0) offeredPrice = p;
+  }
+
+  const canonKey = buildCanonicalServerItemKey({ branch, itemCode, batchNumber, expiryDate });
+  const entry = {
+    itemKey: canonKey || String(rawKey || '').trim().toUpperCase(),
+    branch: branch.toUpperCase(),
+    itemCode,
+    batchNumber,
+    expiryDate,
+    status: isCleared ? (stUpper === 'WRITTEN-OFF' ? 'Written-Off' : (stUpper === 'CLEARED' ? 'Cleared' : 'DONE')) : (rawStatus || 'Active'),
+    cleared: isCleared,
+    _fromDelta: true
+  };
+  if (qty !== undefined) entry.quantity = qty;
+  if (isCleared) entry.clearedAt = rawEdit.clearedAt || rawEdit.lastUpdated || '';
+  if (rawEdit.actionPlan !== undefined && rawEdit.actionPlan !== null) {
+    entry.actionPlan = String(rawEdit.actionPlan).trim();
+  }
+  if (rawEdit.actionPlanUpdatedAt) {
+    entry.actionPlanUpdatedAt = String(rawEdit.actionPlanUpdatedAt).trim();
+  }
+  if (offeredPrice !== undefined) {
+    entry.offeredPrice = offeredPrice;
+    entry.clearancePrice = offeredPrice;
+  } else if (rawEdit.offeredPrice === null) {
+    entry.offeredPrice = null;
+    entry.clearancePrice = null;
+  }
+  if (rawEdit.lastUpdated) {
+    entry.lastUpdated = String(rawEdit.lastUpdated).trim();
+  } else if (entry.actionPlanUpdatedAt) {
+    entry.lastUpdated = entry.actionPlanUpdatedAt;
+  }
+  return { key: entry.itemKey, entry };
+}
+
+function normalizeIncomingEditsMap(rawMap) {
+  const out = {};
+  if (!rawMap || typeof rawMap !== 'object') return out;
+  Object.keys(rawMap).forEach(k => {
+    const val = rawMap[k];
+    if (!val || typeof val !== 'object') return;
+    if (isFourPartDeltaKey(k)) {
+      const norm = normalizeDeltaEditEntry(k, val);
+      if (norm) out[norm.key] = norm.entry;
+    } else {
+      out[k] = val;
+    }
+  });
+  return out;
+}
+
+function isCandidateExpiryCompatible(it, bt, cand, fromThreePartKey) {
+  if (!cand || typeof cand !== 'object') return false;
+  if (bt !== '' || !fromThreePartKey) return true;
+  const parsedIt = typeof parseExpiryDate === 'function' ? parseExpiryDate(it.expiryDate) : null;
+  const itExp = parsedIt ? formatExpiryDateDisplay(parsedIt) : '';
+  if (!itExp) return true;
+  const parsedCand = cand.expiryDate && typeof parseExpiryDate === 'function' ? parseExpiryDate(cand.expiryDate) : null;
+  const candExp = parsedCand ? formatExpiryDateDisplay(parsedCand) : '';
+  const parsedPrev = cand.prevExpiryDate && typeof parseExpiryDate === 'function' ? parseExpiryDate(cand.prevExpiryDate) : null;
+  const candPrevExp = parsedPrev ? formatExpiryDateDisplay(parsedPrev) : '';
+  if (candPrevExp) return candPrevExp === itExp || candExp === itExp;
+  if (cand._fromDelta && candExp) return candExp === itExp;
+  if (candExp && candExp !== itExp && !candPrevExp) return false;
+  return true;
+}
+
 function isDefaultOrEmptyActionPlan(val) {
   const s = String(val || '').trim().toLowerCase();
   return !s || s === 'closely monitor' || s === 'returnable with condition';
@@ -459,6 +589,7 @@ function isDefaultOrEmptyActionPlan(val) {
 function recordUserEdit(item, patch) {
   if (!item) return;
   const { b, itemKey, descKey, baseCodeKey, rowKey } = buildExpiryEditKeys(item);
+  const serverKey = buildCanonicalServerItemKey(item);
   const nowIso = new Date().toISOString();
 
   // Strip undefined keys so we never clobber existing properties, while preserving explicit null (e.g. cleared offeredPrice)
@@ -475,16 +606,18 @@ function recordUserEdit(item, patch) {
   }
 
   const edits = getUserEdits();
+  const expFormatted = typeof formatExpiryDateDisplay === 'function' ? formatExpiryDateDisplay(cleanPatch.expiryDate || item.expiryDate || '') : (cleanPatch.expiryDate || item.expiryDate || '');
   const editData = {
     ...cleanPatch,
     branch: b,
     itemCode: item.itemCode,
     batchNumber: item.batchNumber,
     itemDescription: item.itemDescription,
+    expiryDate: expFormatted,
     lastUpdated: patchTs
   };
 
-  const keysToWrite = [itemKey, descKey, baseCodeKey, rowKey].filter((k, idx, arr) => k && arr.indexOf(k) === idx);
+  const keysToWrite = [serverKey, itemKey, descKey, baseCodeKey, rowKey].filter((k, idx, arr) => k && arr.indexOf(k) === idx);
   keysToWrite.forEach(k => {
     edits[k] = {
       ...(edits[k] || {}),
@@ -501,7 +634,9 @@ function recordUserEdit(item, patch) {
 
 function findNewestUserEditForItem(it, edits) {
   if (!it || !edits) return null;
-  const { itemKey, descKey, baseCodeKey, rowKey } = buildExpiryEditKeys(it);
+  const { bt, itemKey, descKey, baseCodeKey, rowKey } = buildExpiryEditKeys(it);
+  const serverKey = buildCanonicalServerItemKey(it);
+  const rawItemKey = typeof getExpiryItemKey === 'function' ? String(getExpiryItemKey(it) || '').toUpperCase() : '';
   const candidates = [];
 
   if (rowKey && edits[rowKey]) {
@@ -513,9 +648,17 @@ function findNewestUserEditForItem(it, edits) {
       candidates.push(rowEdit);
     }
   }
-  if (itemKey && edits[itemKey]) candidates.push(edits[itemKey]);
-  if (descKey && descKey !== itemKey && edits[descKey]) candidates.push(edits[descKey]);
-  if (baseCodeKey && edits[baseCodeKey]) candidates.push(edits[baseCodeKey]);
+  if (serverKey && edits[serverKey]) candidates.push(edits[serverKey]);
+  if (rawItemKey && rawItemKey !== serverKey && edits[rawItemKey]) candidates.push(edits[rawItemKey]);
+  if (itemKey && edits[itemKey] && isCandidateExpiryCompatible(it, bt, edits[itemKey], true)) {
+    candidates.push(edits[itemKey]);
+  }
+  if (descKey && descKey !== itemKey && edits[descKey] && isCandidateExpiryCompatible(it, bt, edits[descKey], true)) {
+    candidates.push(edits[descKey]);
+  }
+  if (baseCodeKey && edits[baseCodeKey] && isCandidateExpiryCompatible(it, bt, edits[baseCodeKey], true)) {
+    candidates.push(edits[baseCodeKey]);
+  }
 
   if (candidates.length === 0) return null;
   if (candidates.length === 1) return candidates[0];
@@ -525,37 +668,50 @@ function findNewestUserEditForItem(it, edits) {
   const sorted = candidates
     .slice()
     .sort((a, b) => {
-      const aTs = a && a.lastUpdated ? new Date(a.lastUpdated).getTime() : 0;
-      const bTs = b && b.lastUpdated ? new Date(b.lastUpdated).getTime() : 0;
+      const aTs = parseIsoTimestampMs(a && a.lastUpdated);
+      const bTs = parseIsoTimestampMs(b && b.lastUpdated);
       return aTs - bTs;
     });
 
   const merged = {};
   let bestPlan = undefined;
   let bestPlanTs = -1;
+  let bestPrice = undefined;
+  let bestClearancePrice = undefined;
+  let bestPriceTs = -1;
 
   for (let i = 0; i < sorted.length; i++) {
     const cand = sorted[i];
     if (!cand || typeof cand !== 'object') continue;
 
     Object.keys(cand).forEach(k => {
-      if (k === 'actionPlan' || k === 'actionPlanUpdatedAt') return;
+      if (k === 'actionPlan' || k === 'actionPlanUpdatedAt' || k === 'offeredPrice' || k === 'clearancePrice' || k === 'pricingUpdatedAt') return;
       if (cand[k] !== undefined) merged[k] = cand[k];
     });
 
+    if (cand.offeredPrice !== undefined || cand.clearancePrice !== undefined) {
+      const pTs = parseIsoTimestampMs(cand.pricingUpdatedAt || cand.actionPlanUpdatedAt || cand.lastUpdated);
+      if (bestPriceTs < 0 || pTs >= bestPriceTs) {
+        bestPriceTs = pTs;
+        if (cand.offeredPrice !== undefined) bestPrice = cand.offeredPrice;
+        if (cand.clearancePrice !== undefined) bestClearancePrice = cand.clearancePrice;
+        else if (cand.offeredPrice !== undefined) bestClearancePrice = cand.offeredPrice;
+        merged.pricingUpdatedAt = cand.pricingUpdatedAt || cand.actionPlanUpdatedAt || cand.lastUpdated;
+      }
+    }
+
     if (cand.actionPlan !== undefined && cand.actionPlan !== null) {
       const candPlanStr = String(cand.actionPlan).trim();
-      const candPlanTs = cand.actionPlanUpdatedAt
-        ? new Date(cand.actionPlanUpdatedAt).getTime()
-        : (cand.lastUpdated ? new Date(cand.lastUpdated).getTime() : 0);
+      const candPlanTs = parseIsoTimestampMs(cand.actionPlanUpdatedAt || cand.lastUpdated);
       const candIsCustom = !isDefaultOrEmptyActionPlan(candPlanStr);
       const bestIsCustom = bestPlan !== undefined && !isDefaultOrEmptyActionPlan(bestPlan);
 
+      // Respect strictly newer timestamps even when reverting back to "Closely monitor" or ""
       if (
         bestPlan === undefined ||
         candPlanTs > bestPlanTs ||
         (candPlanTs === bestPlanTs && candIsCustom && !bestIsCustom) ||
-        (!bestIsCustom && candIsCustom && !cand.actionPlanUpdatedAt)
+        (!bestIsCustom && candIsCustom && !cand.actionPlanUpdatedAt && candPlanTs === 0)
       ) {
         bestPlan = candPlanStr;
         bestPlanTs = candPlanTs;
@@ -566,6 +722,9 @@ function findNewestUserEditForItem(it, edits) {
       }
     }
   }
+
+  if (bestPrice !== undefined) merged.offeredPrice = bestPrice;
+  if (bestClearancePrice !== undefined) merged.clearancePrice = bestClearancePrice;
 
   return merged;
 }
@@ -582,8 +741,8 @@ function applyUserEdits(items) {
     const e = findNewestUserEditForItem(it, edits);
     if (!e) return;
 
-    const editTs = e.lastUpdated ? new Date(e.lastUpdated).getTime() : 0;
-    const itemTs = it.lastUpdated ? new Date(it.lastUpdated).getTime() : 0;
+    const editTs = parseIsoTimestampMs(e.lastUpdated);
+    const itemTs = parseIsoTimestampMs(it.lastUpdated);
     const editWinsTime = !itemTs || editTs >= itemTs;
     // v102: Sheet Master mode - a DONE/Cleared sheet row (no local timestamp) must not be revived by an older ACTIVE vault edit.
     const rowStatusUpper = String(it.status || '').trim().toUpperCase();
@@ -592,11 +751,10 @@ function applyUserEdits(items) {
     if (e.actionPlan !== undefined && e.actionPlan !== null) {
       const editPlan = String(e.actionPlan).trim();
       const curPlan = String(it.actionPlan || '').trim();
-      const editPlanTs = e.actionPlanUpdatedAt ? new Date(e.actionPlanUpdatedAt).getTime() : editTs;
-      const itemPlanTs = it.actionPlanUpdatedAt ? new Date(it.actionPlanUpdatedAt).getTime() : itemTs;
+      const editPlanTs = parseIsoTimestampMs(e.actionPlanUpdatedAt || e.lastUpdated);
+      const itemPlanTs = parseIsoTimestampMs(it.actionPlanUpdatedAt || it.lastUpdated);
       const editIsCustom = !isDefaultOrEmptyActionPlan(editPlan);
-      const curIsCustom = !isDefaultOrEmptyActionPlan(curPlan);
-      // Apply user's action plan whenever it is newer, or when current item has no custom plan
+      // Apply user's action plan whenever it is strictly newer, or custom on timestamp tie, or current item has no plan/timestamp
       if (editPlanTs > itemPlanTs || (editPlanTs === itemPlanTs && editPlan !== curPlan && editIsCustom) || (!itemPlanTs && !curPlan)) {
         it.actionPlan = editPlan;
         if (e.actionPlanUpdatedAt || e.lastUpdated) {
@@ -604,13 +762,19 @@ function applyUserEdits(items) {
         }
       }
     }
-    if (e.expiryDate !== undefined && String(e.expiryDate).trim() !== '') {
-      it.expiryDate = e.expiryDate;
+    if (e.expiryDate !== undefined && String(e.expiryDate).trim() !== '' && editWinsTime) {
+      const parsedExp = typeof parseExpiryDate === 'function' ? parseExpiryDate(e.expiryDate) : null;
+      if (parsedExp) {
+        it.expiryDate = formatExpiryDateDisplay(parsedExp);
+      } else if (!/GMT[+-]\d{4}/i.test(String(e.expiryDate))) {
+        it.expiryDate = e.expiryDate;
+      }
     }
 
     const editStatusUpper = String(e.status || '').trim().toUpperCase();
-    if ((editStatusUpper === 'DONE' || editStatusUpper === 'CLEARED' || editStatusUpper === 'WRITTEN-OFF') && editWinsTime) {
-      it.status = e.status;
+    const isEditCleared = e.cleared === true || editStatusUpper === 'DONE' || editStatusUpper === 'CLEARED' || editStatusUpper === 'COMPLETED' || editStatusUpper === 'WRITTEN-OFF';
+    if (isEditCleared && editWinsTime) {
+      it.status = e.status || 'DONE';
       it.quantity = 0;
       it.remainingQty = 0;
       it.clearedAt = e.clearedAt || e.lastUpdated || it.clearedAt;
@@ -626,17 +790,24 @@ function applyUserEdits(items) {
       }
     }
 
-    if (e.offeredPrice === null) {
-      delete it.offeredPrice;
-      delete it.clearancePrice;
-    } else if (e.offeredPrice !== undefined) {
-      it.offeredPrice = e.offeredPrice;
-      if (e.clearancePrice === undefined) it.clearancePrice = e.offeredPrice;
-    }
-    if (e.clearancePrice === null) {
-      delete it.clearancePrice;
-    } else if (e.clearancePrice !== undefined) {
-      it.clearancePrice = e.clearancePrice;
+    const editPriceTs = parseIsoTimestampMs(e.pricingUpdatedAt || e.actionPlanUpdatedAt || e.lastUpdated);
+    const itemPriceTs = parseIsoTimestampMs(it.pricingUpdatedAt || it.actionPlanUpdatedAt || it.lastUpdated);
+    const editWinsPrice = !itemPriceTs || editPriceTs >= itemPriceTs;
+    if (editWinsPrice) {
+      if (e.offeredPrice === null) {
+        delete it.offeredPrice;
+        delete it.clearancePrice;
+        if (e.pricingUpdatedAt || e.lastUpdated) it.pricingUpdatedAt = e.pricingUpdatedAt || e.lastUpdated;
+      } else if (e.offeredPrice !== undefined) {
+        it.offeredPrice = e.offeredPrice;
+        if (e.clearancePrice === undefined) it.clearancePrice = e.offeredPrice;
+        if (e.pricingUpdatedAt || e.lastUpdated) it.pricingUpdatedAt = e.pricingUpdatedAt || e.lastUpdated;
+      }
+      if (e.clearancePrice === null) {
+        delete it.clearancePrice;
+      } else if (e.clearancePrice !== undefined) {
+        it.clearancePrice = e.clearancePrice;
+      }
     }
     if (e.normalPrice === null) {
       delete it.normalPrice;
@@ -647,7 +818,7 @@ function applyUserEdits(items) {
     if (e.tagSize) it.tagSize = e.tagSize;
     if (e.promoBanner) it.promoBanner = e.promoBanner;
     if (e.promoRemark) it.promoRemark = e.promoRemark;
-    if (e.lastUpdated && (!it.lastUpdated || e.lastUpdated > it.lastUpdated)) {
+    if (e.lastUpdated && editTs > itemTs) {
       it.lastUpdated = e.lastUpdated;
     }
   });
@@ -692,7 +863,7 @@ async function readExpiryEditsCloudVault() {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timeout = controller ? setTimeout(() => controller.abort(), 15000) : null;
     const res = await fetch(
-      `${apiUrl}?branch=${encodeURIComponent(EXPIRY_EDITS_CLOUD_VAULT_KEY)}`,
+      `${apiUrl}?branch=${encodeURIComponent(EXPIRY_EDITS_CLOUD_VAULT_KEY)}&_t=${Date.now()}`,
       controller ? { method: 'GET', signal: controller.signal } : { method: 'GET' }
     );
     if (timeout) clearTimeout(timeout);
@@ -702,14 +873,24 @@ async function readExpiryEditsCloudVault() {
     if (!raw) return null;
 
     if (raw.chunkedDocId) {
-      const docRes = await fetch(`${apiUrl}?action=getApplicantDoc&docId=${encodeURIComponent(raw.chunkedDocId)}`);
-      if (!docRes || !docRes.ok) return null;
-      const docData = await docRes.json().catch(() => null);
-      const rawB64 = docData && (docData.data || docData.base64Data);
-      if (!rawB64) return null;
-      const decoded = _decodeBase64ToUtf8(rawB64);
-      const parsed = JSON.parse(decoded);
-      return (parsed && typeof parsed === 'object') ? parsed : null;
+      try {
+        const docRes = await fetch(`${apiUrl}?action=getApplicantDoc&docId=${encodeURIComponent(raw.chunkedDocId)}&_t=${Date.now()}`);
+        if (docRes && docRes.ok) {
+          const docData = await docRes.json().catch(() => null);
+          const rawB64 = docData && docData.success !== false && (docData.data || docData.base64Data);
+          if (rawB64) {
+            const decoded = _decodeBase64ToUtf8(rawB64);
+            const parsed = JSON.parse(decoded);
+            if (parsed && typeof parsed === 'object') return parsed;
+          }
+        }
+      } catch (docErr) {
+        console.warn('[PMG Expiry Cloud Vault] Chunked read fallback to inline:', docErr?.message || docErr);
+      }
+      if ((raw.edits && typeof raw.edits === 'object') || raw.masterPublishedAt) {
+        return raw;
+      }
+      return null;
     }
     return raw;
   } catch (err) {
@@ -791,6 +972,8 @@ function buildCompactCloudEditsMap(editsObj) {
     if (!val || typeof val !== 'object') return;
     // Skip ephemeral Quick Add ROW_qa_ keys in cloud vault — canonical itemKey/descKey carry the same edit across PCs
     if (/^ROW_(QA_|EXP_)/i.test(k)) return;
+    // Skip 4-part Edits_Delta mirror keys so Cloud Vault stays compact (<38KB inline)
+    if (isFourPartDeltaKey(k)) return;
     out[k] = val;
   });
   return out;
@@ -907,43 +1090,61 @@ function mergeExpiryUserEditsMaps(localEdits, cloudEdits) {
   allKeys.forEach(k => {
     const loc = locMap[k];
     const cld = cldMap[k];
+    const skipLocalPush = /^ROW_(QA_|EXP_)/i.test(k) || isFourPartDeltaKey(k);
     if (loc && !cld) {
       merged[k] = loc;
-      if (!/^ROW_(QA_|EXP_)/i.test(k)) {
+      if (!skipLocalPush) {
         localHasNewer = true;
       }
     } else if (cld && !loc) {
       merged[k] = cld;
       cloudHasNewer = true;
     } else if (loc && cld) {
-      const locTs = loc.lastUpdated ? new Date(loc.lastUpdated).getTime() : 0;
-      const cldTs = cld.lastUpdated ? new Date(cld.lastUpdated).getTime() : 0;
+      const locTs = parseIsoTimestampMs(loc.lastUpdated);
+      const cldTs = parseIsoTimestampMs(cld.lastUpdated);
       let combined;
       if (cldTs > locTs) {
         combined = { ...loc, ...cld };
         cloudHasNewer = true;
       } else if (locTs > cldTs) {
         combined = { ...cld, ...loc };
-        if (!/^ROW_(QA_|EXP_)/i.test(k)) {
+        if (!skipLocalPush) {
           localHasNewer = true;
         }
       } else {
         combined = { ...cld, ...loc };
       }
 
+      const locHasPrice = loc.offeredPrice !== undefined || loc.clearancePrice !== undefined;
+      const cldHasPrice = cld.offeredPrice !== undefined || cld.clearancePrice !== undefined;
+      if (locHasPrice && cldHasPrice) {
+        const lpPriceTs = parseIsoTimestampMs(loc.pricingUpdatedAt || loc.actionPlanUpdatedAt || loc.lastUpdated);
+        const cpPriceTs = parseIsoTimestampMs(cld.pricingUpdatedAt || cld.actionPlanUpdatedAt || cld.lastUpdated);
+        if (lpPriceTs > cpPriceTs) {
+          combined.offeredPrice = loc.offeredPrice;
+          combined.clearancePrice = loc.clearancePrice;
+          combined.pricingUpdatedAt = loc.pricingUpdatedAt || loc.actionPlanUpdatedAt || loc.lastUpdated;
+        } else if (cpPriceTs > lpPriceTs) {
+          combined.offeredPrice = cld.offeredPrice;
+          combined.clearancePrice = cld.clearancePrice;
+          combined.pricingUpdatedAt = cld.pricingUpdatedAt || cld.actionPlanUpdatedAt || cld.lastUpdated;
+          cloudHasNewer = true;
+        }
+      }
+
       // Field-level Action Plan reconciliation: keep whichever side has the newer actionPlanUpdatedAt,
-      // and never overwrite a custom remark with an older empty/default value.
+      // and never overwrite a custom remark with an equal/older empty/default value.
       const locHasPlan = loc.actionPlan !== undefined && loc.actionPlan !== null;
       const cldHasPlan = cld.actionPlan !== undefined && cld.actionPlan !== null;
       if (locHasPlan && cldHasPlan) {
-        const locPlanTs = loc.actionPlanUpdatedAt ? new Date(loc.actionPlanUpdatedAt).getTime() : locTs;
-        const cldPlanTs = cld.actionPlanUpdatedAt ? new Date(cld.actionPlanUpdatedAt).getTime() : cldTs;
+        const locPlanTs = parseIsoTimestampMs(loc.actionPlanUpdatedAt || loc.lastUpdated);
+        const cldPlanTs = parseIsoTimestampMs(cld.actionPlanUpdatedAt || cld.lastUpdated);
         const locIsCustom = !isDefaultOrEmptyActionPlan(loc.actionPlan);
         const cldIsCustom = !isDefaultOrEmptyActionPlan(cld.actionPlan);
         if (locPlanTs > cldPlanTs || (locPlanTs === cldPlanTs && locIsCustom && !cldIsCustom)) {
           combined.actionPlan = loc.actionPlan;
           combined.actionPlanUpdatedAt = loc.actionPlanUpdatedAt || loc.lastUpdated;
-          if (!/^ROW_(QA_|EXP_)/i.test(k) && String(loc.actionPlan || '') !== String(cld.actionPlan || '')) {
+          if (!skipLocalPush && String(loc.actionPlan || '') !== String(cld.actionPlan || '')) {
             localHasNewer = true;
           }
         } else if (cldPlanTs > locPlanTs || (cldPlanTs === locPlanTs && cldIsCustom && !locIsCustom)) {
@@ -956,7 +1157,7 @@ function mergeExpiryUserEditsMaps(localEdits, cloudEdits) {
       } else if (locHasPlan && !cldHasPlan) {
         combined.actionPlan = loc.actionPlan;
         if (loc.actionPlanUpdatedAt) combined.actionPlanUpdatedAt = loc.actionPlanUpdatedAt;
-        if (!/^ROW_(QA_|EXP_)/i.test(k)) localHasNewer = true;
+        if (!skipLocalPush) localHasNewer = true;
       } else if (cldHasPlan && !locHasPlan) {
         combined.actionPlan = cld.actionPlan;
         if (cld.actionPlanUpdatedAt) combined.actionPlanUpdatedAt = cld.actionPlanUpdatedAt;
@@ -1021,9 +1222,9 @@ async function reconcileExpiryEditsVaultWithCloud(prefetchedCloudVault = undefin
   // MASTER ADOPTION PATH: When Outlet PC 1 publishes a new Google Sheet Master, other devices
   // cleanly adopt the cloud canonical vault & strip all old ROW_* keys so stale local caches never echo back.
   if (cloudMasterAt && (!localMasterAt || cloudMasterAt > localMasterAt)) {
-    const adoptedEdits = stripRowIdKeysFromEditsMap(
+    const adoptedEdits = normalizeIncomingEditsMap(stripRowIdKeysFromEditsMap(
       (cloudVault && cloudVault.edits && typeof cloudVault.edits === 'object') ? cloudVault.edits : {}
-    );
+    ));
     const adoptedCleared = stripRowIdKeysFromClearedSet(
       (cloudVault && Array.isArray(cloudVault.clearedKeys)) ? cloudVault.clearedKeys : []
     );
@@ -1068,7 +1269,7 @@ async function reconcileExpiryEditsVaultWithCloud(prefetchedCloudVault = undefin
   const rawLocalEdits = getUserEdits();
   const rawCloudEdits = (cloudVault && cloudVault.edits && typeof cloudVault.edits === 'object') ? cloudVault.edits : {};
   const localEdits = isMasterMode ? stripRowIdKeysFromEditsMap(rawLocalEdits) : rawLocalEdits;
-  const cloudEdits = isMasterMode ? stripRowIdKeysFromEditsMap(rawCloudEdits) : rawCloudEdits;
+  const cloudEdits = normalizeIncomingEditsMap(isMasterMode ? stripRowIdKeysFromEditsMap(rawCloudEdits) : rawCloudEdits);
   const { merged: mergedEdits, localHasNewer: editsLocalNewer, cloudHasNewer: editsCloudNewer } =
     mergeExpiryUserEditsMaps(localEdits, cloudEdits);
 
@@ -1235,6 +1436,8 @@ function isItemMarkedDoneOrCleared(item, clearedKeysSet = null) {
   }
   const itemKey = typeof getExpiryItemKey === 'function' ? getExpiryItemKey(item) : '';
   if (itemKey && set.has(itemKey.toUpperCase())) return true;
+  const serverKey = typeof buildCanonicalServerItemKey === 'function' ? buildCanonicalServerItemKey(item) : '';
+  if (serverKey && set.has(serverKey.toUpperCase())) return true;
 
   // Canonical batch key check
   const b = (item.branch || 'Kota Sentosa').trim().toUpperCase();
@@ -1766,12 +1969,39 @@ function initExpiryModule() {
           schedulePushExpiryEditsVaultToCloud(true);
         }
       } else if (!window._pmgExpiryOcrInProgress) {
+        if (typeof flushExpirySyncOutbox === 'function') {
+          flushExpirySyncOutbox().catch(() => {});
+        }
         const now = Date.now();
         if (now - (window._lastExpirySheetsSyncTime || 0) > 30000) {
           syncExpiryFromSheets(false);
         }
       }
     });
+    window.addEventListener('online', () => {
+      if (!window._pmgExpiryOcrInProgress) {
+        if (typeof flushExpirySyncOutbox === 'function') {
+          flushExpirySyncOutbox().then(() => syncExpiryFromSheets(false)).catch(() => {});
+        } else {
+          syncExpiryFromSheets(false);
+        }
+      }
+    });
+    if (typeof setInterval === 'function') {
+      initExpiryModule._deltaPollInterval = setInterval(() => {
+        if (typeof document === 'undefined' || document.hidden) return;
+        const tabEl = document.getElementById('content-expiry');
+        if (!tabEl || tabEl.classList.contains('hidden')) return;
+        if (window._pmgExpiryOcrInProgress) return;
+        if (typeof window.isPmgSyncPaused === 'function' && window.isPmgSyncPaused()) return;
+        if (typeof flushExpirySyncOutbox === 'function') {
+          flushExpirySyncOutbox().catch(() => {});
+        }
+        if (typeof syncExpiryEditsDeltaFromCloud === 'function') {
+          syncExpiryEditsDeltaFromCloud().catch(() => {});
+        }
+      }, 30000);
+    }
     window.addEventListener('pagehide', () => {
       if (_expiryCloudVaultPushTimer || _userEditsDirty) {
         flushUserEdits();
@@ -2862,9 +3092,13 @@ function _mergeExpiryDatasetsCore(localList, remoteList) {
         if (winNormalPrice === undefined && rem.normalPrice !== undefined) winNormalPrice = rem.normalPrice;
         const locPlanClean = String(loc.actionPlan || '').trim();
         const remPlanClean = String(rem.actionPlan || '').trim();
-        const locPlanTs = loc.actionPlanUpdatedAt ? new Date(loc.actionPlanUpdatedAt).getTime() : locTs;
-        const remPlanTs = rem.actionPlanUpdatedAt ? new Date(rem.actionPlanUpdatedAt).getTime() : remTs;
-        if (!isDefaultOrEmptyActionPlan(locPlanClean) && isDefaultOrEmptyActionPlan(remPlanClean)) {
+        const locPlanTs = parseIsoTimestampMs(loc.actionPlanUpdatedAt || loc.lastUpdated);
+        const remPlanTs = parseIsoTimestampMs(rem.actionPlanUpdatedAt || rem.lastUpdated);
+        if (remPlanTs > locPlanTs) {
+          winActionPlan = remPlanClean;
+        } else if (locPlanTs > remPlanTs) {
+          winActionPlan = locPlanClean;
+        } else if (!isDefaultOrEmptyActionPlan(locPlanClean) && isDefaultOrEmptyActionPlan(remPlanClean)) {
           winActionPlan = locPlanClean;
         } else if (!isDefaultOrEmptyActionPlan(remPlanClean) && isDefaultOrEmptyActionPlan(locPlanClean)) {
           winActionPlan = remPlanClean;
@@ -2901,7 +3135,7 @@ function _mergeExpiryDatasetsCore(localList, remoteList) {
         const mergedDone = {
           ...rem,
           ...loc,
-          rowId: loc.rowId || rem.rowId,
+          rowId: /^\d+$/.test(String(rem.rowId || '')) ? rem.rowId : (loc.rowId || rem.rowId),
           status: 'DONE',
           quantity: 0,
           remainingQty: 0,
@@ -2933,7 +3167,7 @@ function _mergeExpiryDatasetsCore(localList, remoteList) {
         const updatedItem = {
           ...loc,
           ...rem,
-          rowId: loc.rowId || rem.rowId,
+          rowId: /^\d+$/.test(String(rem.rowId || '')) ? rem.rowId : (loc.rowId || rem.rowId),
           status: 'Active',
           offeredPrice: winOfferedPrice,
           clearancePrice: winClearancePrice,
@@ -3214,7 +3448,142 @@ function calculateExpiryHorizon(dateVal, overrideTodayMs) {
   }
 }
 
-// ─── GOOGLE SHEETS SINGLE-SOURCE-OF-TRUTH SYNC & MASTER PUBLISHER ────────────
+// ─── GOOGLE SHEETS SINGLE-SOURCE-OF-TRUTH SYNC, OUTBOX & MASTER PUBLISHER ────
+const EXPIRY_SYNC_OUTBOX_KEY = 'pmg_expiry_hub_outbox_v119';
+let _expiryOutboxFlushPromise = null;
+
+function loadExpirySyncOutbox() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(EXPIRY_SYNC_OUTBOX_KEY) || '{}');
+    return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveExpirySyncOutbox(mapObj) {
+  try {
+    const keys = Object.keys(mapObj || {});
+    if (keys.length > 200) {
+      const trimmed = {};
+      keys.slice(-200).forEach(k => { trimmed[k] = mapObj[k]; });
+      localStorage.setItem(EXPIRY_SYNC_OUTBOX_KEY, JSON.stringify(trimmed));
+    } else {
+      localStorage.setItem(EXPIRY_SYNC_OUTBOX_KEY, JSON.stringify(mapObj || {}));
+    }
+  } catch (_) {}
+}
+
+function getExpiryOutboxCount() {
+  return Object.keys(loadExpirySyncOutbox()).length;
+}
+
+function enqueueExpiryOutbox(queueKey, entry) {
+  const k = String(queueKey || '').trim().toUpperCase();
+  if (!k || !entry) return;
+  const map = loadExpirySyncOutbox();
+  map[k] = { ...entry, queuedAt: new Date().toISOString() };
+  saveExpirySyncOutbox(map);
+}
+
+function removeExpiryOutboxKey(queueKey) {
+  const k = String(queueKey || '').trim().toUpperCase();
+  if (!k) return;
+  const map = loadExpirySyncOutbox();
+  if (Object.prototype.hasOwnProperty.call(map, k)) {
+    delete map[k];
+    saveExpirySyncOutbox(map);
+  }
+}
+
+async function postExpiryJsonWithRetry(url, payload, timeoutMs = 25000, maxAttempts = 2) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeout = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload),
+        redirect: 'follow',
+        signal: controller ? controller.signal : undefined
+      });
+      if (timeout) clearTimeout(timeout);
+      if (!res || !res.ok) {
+        lastErr = new Error(`HTTP ${res ? res.status : 'network'}`);
+      } else {
+        const text = typeof res.text === 'function' ? await res.text() : '';
+        let data = null;
+        if (text) {
+          try { data = JSON.parse(text); } catch (_) { data = null; }
+        } else if (typeof res.json === 'function') {
+          data = await res.json().catch(() => null);
+        }
+        if (data && data.success === false) {
+          const msg = String(data.error || 'Server rejected update');
+          lastErr = new Error(msg);
+          if (/BUSY_RETRY|lock|timeout/i.test(msg) && attempt < maxAttempts) {
+            await new Promise(r => { const h = setTimeout(r, 700); if (!h) r(); });
+            continue;
+          }
+          return { ok: false, json: data, error: lastErr };
+        }
+        return { ok: true, json: data || { success: true } };
+      }
+    } catch (err) {
+      if (timeout) clearTimeout(timeout);
+      lastErr = err;
+    }
+    if (attempt < maxAttempts) {
+      await new Promise(r => { const h = setTimeout(r, 700); if (!h) r(); });
+    }
+  }
+  return { ok: false, json: null, error: lastErr || new Error('Network error') };
+}
+
+async function flushExpirySyncOutbox() {
+  if (_expiryOutboxFlushPromise) return _expiryOutboxFlushPromise;
+  if (typeof fetch !== 'function') return { flushed: 0, remaining: getExpiryOutboxCount() };
+  const map = loadExpirySyncOutbox();
+  const keys = Object.keys(map);
+  if (keys.length === 0) return { flushed: 0, remaining: 0 };
+
+  _expiryOutboxFlushPromise = (async () => {
+    let flushed = 0;
+    for (const k of keys) {
+      const entry = map[k];
+      if (!entry || !entry.payload) {
+        removeExpiryOutboxKey(k);
+        continue;
+      }
+      const res = await postExpiryJsonWithRetry(PMG_EXPIRY_API_URL, entry.payload, 25000, 2);
+      if (res.ok) {
+        flushed++;
+        removeExpiryOutboxKey(k);
+        if (entry.kind === 'batch_insert' && res.json && Number(res.json.startRowId) > 1) {
+          const match = expiryItems.find(it => it && buildCanonicalServerItemKey(it) === k);
+          if (match) {
+            match.rowId = res.json.startRowId;
+            delete match._pendingSheetInsert;
+            invalidateExpiryCaches();
+          }
+        } else if (res.json && Number(res.json.rowId) > 1) {
+          const match = expiryItems.find(it => it && buildCanonicalServerItemKey(it) === k);
+          if (match) {
+            match.rowId = res.json.rowId;
+            invalidateExpiryCaches();
+          }
+        }
+      }
+    }
+    if (flushed > 0) saveLocalExpiryData({ skipHeal: true });
+    return { flushed, remaining: getExpiryOutboxCount() };
+  })().finally(() => {
+    _expiryOutboxFlushPromise = null;
+  });
+  return _expiryOutboxFlushPromise;
+}
 
 async function _fetchExpiryRowsFromSheet(branchParam = 'all', timeoutMs = 30000) {
   const allItems = [];
@@ -3257,6 +3626,17 @@ async function _fetchExpiryRowsFromSheet(branchParam = 'all', timeoutMs = 30000)
     if (!pageData) {
       // Fail closed on incomplete pagination so local dataset is never truncated!
       return null;
+    }
+
+    if (pageData.masterPublishedAt) {
+      const localMasterAt = getExpiryMasterPublishedAt();
+      if (!localMasterAt || String(pageData.masterPublishedAt).trim() > localMasterAt) {
+        setExpiryMasterMeta({
+          masterPublishedAt: String(pageData.masterPublishedAt).trim(),
+          masterPublishedBy: '',
+          masterRowCount: Number(pageData.totalActive || pageData.total || 0)
+        });
+      }
     }
 
     const batch = pageData.items;
@@ -3308,6 +3688,8 @@ function replaceExpiryWithSheetMaster(remoteItems, scopeBranch = 'all') {
   cleanRemote.forEach(it => {
     const k = getExpiryItemKey(it);
     if (k) remoteKeys.add(k.toUpperCase());
+    const sk = buildCanonicalServerItemKey(it);
+    if (sk) remoteKeys.add(sk.toUpperCase());
   });
 
   // Preserve items from OTHER branches (when scoped) and brand-new local unsynced inserts not yet in Sheet
@@ -3323,7 +3705,8 @@ function replaceExpiryWithSheetMaster(remoteItems, scopeBranch = 'all') {
       }
       if (loc._pendingSheetInsert) {
         const k = getExpiryItemKey(loc).toUpperCase();
-        if (!k || !remoteKeys.has(k)) {
+        const sk = buildCanonicalServerItemKey(loc).toUpperCase();
+        if ((!k || !remoteKeys.has(k)) && (!sk || !remoteKeys.has(sk))) {
           keptLocal.push(loc);
         }
       }
@@ -3368,17 +3751,23 @@ async function syncExpiryFromSheets(showPrompt = true) {
 
   const runSync = (async () => {
     try {
-      // Launch both requests in parallel:
-      // - Stage 1 (fast, ~300ms): Cross-PC Edits Cloud Vault (PMG_EXPIRY_EDITS_VAULT_KS01)
-      // - Stage 2 (background): Master_Expiry rows from Google Sheets
+      // Step 0: Flush any queued failed Sheet writes before pulling
+      const outboxRes = await flushExpirySyncOutbox().catch(() => ({ flushed: 0, remaining: getExpiryOutboxCount() }));
+
+      // Launch requests in parallel:
+      // - Stage 1 (fast, ~300ms): Cross-PC Edits Cloud Vault + Edits_Delta from Active_Expiry
+      // - Stage 2 (background): Active_Expiry rows from Google Sheets
       const activeBranchParam = (activeExpiryFilter && activeExpiryFilter.branch && activeExpiryFilter.branch !== 'all')
         ? activeExpiryFilter.branch
         : 'all';
 
       const sheetFetchPromise = _fetchExpiryRowsFromSheet(activeBranchParam, 30000);
       const cloudVaultPromise = readExpiryEditsCloudVault().catch(() => null);
+      const deltaPromise = (typeof syncExpiryEditsDeltaFromCloud === 'function')
+        ? syncExpiryEditsDeltaFromCloud({ skipRender: true }).catch(() => null)
+        : Promise.resolve(null);
 
-      // STAGE 1: Reconcile Cloud Vault as soon as it arrives (never blocked by slow 1MB Sheet fetch!)
+      // STAGE 1: Reconcile Cloud Vault + Edits_Delta as soon as they arrive (never blocked by slow Sheet fetch!)
       let vaultResult = {
         cloudAvailable: false,
         pulledFromCloud: false,
@@ -3386,11 +3775,14 @@ async function syncExpiryFromSheets(showPrompt = true) {
         masterPublishedAt: getExpiryMasterPublishedAt(),
         adoptedNewMaster: false
       };
+      let deltaResult = null;
       let stage1Updated = false;
       try {
-        const prefetchedVault = await cloudVaultPromise;
+        const [prefetchedVault, fetchedDelta] = await Promise.all([cloudVaultPromise, deltaPromise]);
+        deltaResult = fetchedDelta;
         vaultResult = await reconcileExpiryEditsVaultWithCloud(prefetchedVault);
-        if (vaultResult.pulledFromCloud && !vaultResult.adoptedNewMaster && Array.isArray(expiryItems) && expiryItems.length > 0) {
+        const stage1Pulled = Boolean(vaultResult.pulledFromCloud || (deltaResult && deltaResult.changed));
+        if (stage1Pulled && !vaultResult.adoptedNewMaster && Array.isArray(expiryItems) && expiryItems.length > 0) {
           applyUserEdits(expiryItems);
           invalidateExpiryCaches();
           saveLocalExpiryData({ skipHeal: true });
@@ -3405,7 +3797,9 @@ async function syncExpiryFromSheets(showPrompt = true) {
       }
 
       // STAGE 2: Apply live Google Sheets rows
-      const isMasterMode = Boolean(vaultResult.masterPublishedAt || getExpiryMasterPublishedAt());
+      const isMasterMode = Boolean(
+        vaultResult.masterPublishedAt || (deltaResult && deltaResult.masterPublishedAt) || getExpiryMasterPublishedAt()
+      );
       let remoteItems = null;
       let effectiveScope = activeBranchParam;
 
@@ -3422,6 +3816,9 @@ async function syncExpiryFromSheets(showPrompt = true) {
         remoteItems = await sheetFetchPromise;
       }
 
+      const anyStage1Ok = Boolean(vaultResult.cloudAvailable || (deltaResult && deltaResult.ok));
+      const stage2Ok = Array.isArray(remoteItems);
+
       let didUpdateDataset = stage1Updated;
       if (Array.isArray(remoteItems) && remoteItems.length > 0) {
         if (isMasterMode) {
@@ -3434,6 +3831,15 @@ async function syncExpiryFromSheets(showPrompt = true) {
         }
         didUpdateDataset = true;
       }
+
+      if (!anyStage1Ok && !stage2Ok) {
+        if (showPrompt) {
+          showExpiryToast(`⚠️ Cloud sync failed — could not reach Google Sheets. Showing local cache of ${expiryItems.length} items.`, 5000);
+        }
+        return;
+      }
+
+      const pendingCount = (outboxRes && outboxRes.remaining !== undefined) ? outboxRes.remaining : getExpiryOutboxCount();
 
       if (didUpdateDataset) {
         // Re-sync write-off queue selection without triggering a redundant cloud echo push
@@ -3462,13 +3868,22 @@ async function syncExpiryFromSheets(showPrompt = true) {
         }
         if (showPrompt) {
           const modeLabel = isMasterMode ? 'Google Sheet Master' : 'Google Sheets & Cloud Vault';
-          showExpiryToast(`✅ Synced ${expiryItems.length} items live with ${modeLabel}!`);
+          showExpiryToast(
+            pendingCount > 0
+              ? `⚠️ Synced ${expiryItems.length} items (${pendingCount} edit(s) pending retry).`
+              : `✅ Synced ${expiryItems.length} items live with ${modeLabel}!`
+          );
         }
         return;
       }
 
+      window._lastExpirySheetsSyncTime = Date.now();
       if (showPrompt) {
-        showExpiryToast(`✅ Stock Expiry active with ${expiryItems.length} items.`);
+        showExpiryToast(
+          pendingCount > 0
+            ? `⚠️ Synced (${pendingCount} edit(s) pending retry).`
+            : `✅ Stock Expiry synced (${expiryItems.length} items up to date).`
+        );
       }
     } catch (err) {
       console.warn('[PMG Expiry] Sync warning:', err);
@@ -3796,209 +4211,199 @@ window.publishLocalExpiryAsGoogleSheetMaster = publishLocalExpiryAsGoogleSheetMa
  * Pushes updated quantity, expiry date, or clearance status to Google Sheets.
  */
 async function pushExpiryUpdateToSheets(rowId, quantity, status, expiryDate = null, extraFields = {}) {
-  try {
-    const session = typeof getSession === 'function' ? getSession() : null;
-    const item = findExpiryItemById(rowId);
-    const nowIso = new Date().toISOString();
+  const session = typeof getSession === 'function' ? getSession() : null;
+  const item = findExpiryItemById(rowId);
+  const nowIso = new Date().toISOString();
+  const updatedBy = session?.displayName || localStorage.getItem('pmg_user_name') || 'Pharmacist';
 
-    const isDoneOrCleared = status === 'DONE' || status === 'COMPLETED' || status === 'Cleared';
-    // Google Apps Script backend exclusively accepts 'mark_cleared', 'update_qty', and 'batch_insert'.
-    // Do NOT send 'update_item' or 'update_action_plan' as GAS will reject them with "Unrecognized action".
-    const primaryAction = isDoneOrCleared ? 'mark_cleared' : 'update_qty';
+  const isDoneOrCleared = status === 'DONE' || status === 'COMPLETED' || status === 'Cleared';
+  const primaryAction = isDoneOrCleared ? 'mark_cleared' : 'update_qty';
 
-    let rawIdStr = String(rowId || '').trim();
-    let numRowId = /^\d+$/.test(rawIdStr) ? parseInt(rawIdStr, 10) : NaN;
+  let rawIdStr = String(rowId || '').trim();
+  let numRowId = /^\d+$/.test(rawIdStr) ? parseInt(rawIdStr, 10) : NaN;
 
-    // If rowId is non-numeric (e.g. qa_... or EXP_...), first check if a matching numeric Sheet row already exists
-    if ((isNaN(numRowId) || numRowId <= 1 || numRowId > 100000) && item && Array.isArray(expiryItems)) {
-      const numericTwin = expiryItems.find(other => {
-        if (!other || other === item) return false;
-        const oid = String(other.rowId || '').trim();
-        if (!/^\d+$/.test(oid)) return false;
-        const n = parseInt(oid, 10);
-        return n > 1 && n <= 100000 && areExpiryItemsSameProductAndBatch(item, other);
-      });
-      if (numericTwin) {
-        rawIdStr = String(numericTwin.rowId).trim();
-        numRowId = parseInt(rawIdStr, 10);
-        item.rowId = numericTwin.rowId;
-      }
-    }
-
-    // If rowId is still non-numeric, NEVER duplicate an already-pushed Manual Quick Entry row or an Action Plan/Pricing-only edit!
-    // Sync those immediately via the Cross-PC Cloud Vault (PMG_EXPIRY_EDITS_VAULT_KS01) instead of appending duplicate Sheet rows.
-    if (isNaN(numRowId) || numRowId <= 1 || numRowId > 100000) {
-      const isAlreadyPushedQuickEntry = Boolean(
-        item && (item._pushedToSheet || String(item.sourceFile || '').trim().toLowerCase() === 'manual quick entry')
-      );
-      const isActionOrPriceOnlyEdit = Boolean(
-        extraFields && (extraFields.actionPlan !== undefined || extraFields.offeredPrice !== undefined || extraFields.clearancePrice !== undefined)
-      ) && !isDoneOrCleared;
-
-      if (isActionOrPriceOnlyEdit) {
-        // v105: Always send Action Plan directly to Sharded Active_Expiry + Edits_Delta by ItemKey (even for non-numeric rowId!)
-        try {
-          await fetch(PMG_EXPIRY_API_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({
-              action: 'update_action_plan',
-              clientVersion: 105,
-              itemKey: typeof getExpiryItemKey === 'function' ? getExpiryItemKey(item) : '',
-              rowId: item?.rowId || rowId,
-              branch: item?.branch || extraFields.branch || 'Kota Sentosa',
-              itemCode: item?.itemCode || extraFields.itemCode || '',
-              itemDescription: item?.itemDescription || extraFields.itemDescription || '',
-              batchNumber: item?.batchNumber || extraFields.batchNumber || '',
-              expiryDate: expiryDate || item?.expiryDate || '',
-              actionPlan: extraFields.actionPlan !== undefined ? extraFields.actionPlan : getItemActionPlan(item),
-              actionPlanUpdatedAt: item?.actionPlanUpdatedAt || nowIso,
-              offeredPrice: extraFields.offeredPrice !== undefined ? extraFields.offeredPrice : item?.offeredPrice,
-              lastUpdated: nowIso,
-              updatedBy: session?.displayName || 'Pharmacist'
-            }),
-            redirect: 'follow'
-          });
-        } catch (_) {}
-        await schedulePushExpiryEditsVaultToCloud(true);
-        return true;
-      }
-      if (isAlreadyPushedQuickEntry) {
-        await schedulePushExpiryEditsVaultToCloud(true);
-        return true;
-      }
-
-      if (isDoneOrCleared || quantity !== null) {
-        return await pushBatchExpiryToSheets([{
-          rowId: item?.rowId || rowId,
-          branch: item?.branch || extraFields.branch || 'Kota Sentosa',
-          batchNumber: item?.batchNumber || extraFields.batchNumber || 'N/A',
-          itemCode: item?.itemCode || extraFields.itemCode || 'N/A',
-          itemDescription: item?.itemDescription || extraFields.itemDescription || '',
-          expiryDate: expiryDate || item?.expiryDate || 'N/A',
-          quantity: quantity !== null ? quantity : (item?.quantity || 0),
-          sourceFile: item?.sourceFile || 'Direct Update',
-          status: status || (isDoneOrCleared ? 'DONE' : 'Active'),
-          actionPlan: extraFields.actionPlan !== undefined ? extraFields.actionPlan : getItemActionPlan(item),
-          offeredPrice: extraFields.offeredPrice !== undefined ? extraFields.offeredPrice : item?.offeredPrice,
-          clearancePrice: extraFields.clearancePrice !== undefined ? extraFields.clearancePrice : item?.clearancePrice,
-          normalPrice: item?.normalPrice,
-          pricingUpdatedAt: item?.pricingUpdatedAt
-        }]);
-      }
-    }
-
-    const payload = {
-      action: (extraFields && extraFields.actionPlan !== undefined && quantity === null && !isDoneOrCleared && expiryDate === null) ? 'update_action_plan' : primaryAction,
-      subAction: primaryAction,
-      clientVersion: 105,
-      itemKey: item && typeof getExpiryItemKey === 'function' ? getExpiryItemKey(item) : '',
-      actionPlanUpdatedAt: item?.actionPlanUpdatedAt || nowIso,
-      rowId: numRowId,
-      branch: item?.branch || extraFields.branch || 'Kota Sentosa',
-      itemCode: item?.itemCode || extraFields.itemCode || '',
-      itemDescription: item?.itemDescription || extraFields.itemDescription || '',
-      batchNumber: item?.batchNumber || extraFields.batchNumber || '',
-      quantity: quantity,
-      status: status || (isDoneOrCleared ? 'DONE' : 'Active'),
-      expiryDate: expiryDate || item?.expiryDate || '',
-      lastUpdated: nowIso,
-      updatedBy: session?.displayName || localStorage.getItem('pmg_user_name') || 'Pharmacist',
-      skipDistribution: true
-    };
-    if (extraFields.itemDescription) payload.itemDescription = extraFields.itemDescription;
-    if (extraFields.batchNumber) payload.batchNumber = extraFields.batchNumber;
-    if (extraFields.itemCode) payload.itemCode = extraFields.itemCode;
-    if (extraFields.actionPlan !== undefined) {
-      payload.actionPlan = extraFields.actionPlan;
-    } else if (item) {
-      payload.actionPlan = getItemActionPlan(item);
-    }
-    if (extraFields.offeredPrice !== undefined) {
-      payload.offeredPrice = extraFields.offeredPrice;
-    } else if (item?.offeredPrice !== undefined) {
-      payload.offeredPrice = item.offeredPrice;
-    }
-    if (extraFields.clearancePrice !== undefined) {
-      payload.clearancePrice = extraFields.clearancePrice;
-    } else if (item?.clearancePrice !== undefined) {
-      payload.clearancePrice = item.clearancePrice;
-    }
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    const res = await fetch(PMG_EXPIRY_API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: JSON.stringify(payload),
-      redirect: 'follow',
-      signal: controller.signal
+  // If rowId is non-numeric (e.g. qa_... or EXP_...), check if a matching numeric Sheet row already exists
+  if ((isNaN(numRowId) || numRowId <= 1 || numRowId > 100000) && item && Array.isArray(expiryItems)) {
+    const numericTwin = expiryItems.find(other => {
+      if (!other || other === item) return false;
+      const oid = String(other.rowId || '').trim();
+      if (!/^\d+$/.test(oid)) return false;
+      const n = parseInt(oid, 10);
+      return n > 1 && n <= 100000 && areExpiryItemsSameProductAndBatch(item, other);
     });
-    clearTimeout(timeout);
-
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
+    if (numericTwin) {
+      rawIdStr = String(numericTwin.rowId).trim();
+      numRowId = parseInt(rawIdStr, 10);
+      item.rowId = numericTwin.rowId;
     }
-    const data = await res.json().catch(() => null);
-    if (data && data.success === false) {
-      // If server rejected because of invalid rowId, fallback to batch_insert
-      if (String(data.error).includes('rowId')) {
-        return await pushBatchExpiryToSheets([{
-          rowId: item?.rowId || rowId,
-          branch: item?.branch || extraFields.branch || 'Kota Sentosa',
-          batchNumber: item?.batchNumber || extraFields.batchNumber || 'N/A',
-          itemCode: item?.itemCode || extraFields.itemCode || 'N/A',
-          itemDescription: item?.itemDescription || extraFields.itemDescription || '',
-          expiryDate: expiryDate || item?.expiryDate || 'N/A',
-          quantity: quantity !== null ? quantity : (item?.quantity || 0),
-          sourceFile: item?.sourceFile || 'Direct Update',
-          status: status || (isDoneOrCleared ? 'DONE' : 'Active'),
-          actionPlan: extraFields.actionPlan !== undefined ? extraFields.actionPlan : getItemActionPlan(item),
-          offeredPrice: extraFields.offeredPrice !== undefined ? extraFields.offeredPrice : item?.offeredPrice,
-          clearancePrice: extraFields.clearancePrice !== undefined ? extraFields.clearancePrice : item?.clearancePrice,
-          normalPrice: item?.normalPrice,
-          pricingUpdatedAt: item?.pricingUpdatedAt
-        }]);
-      }
-      throw new Error(data.error || 'Server rejected update');
+  }
+  const safeRowId = (!isNaN(numRowId) && numRowId > 1 && numRowId <= 100000) ? numRowId : 0;
+
+  const branchVal = item?.branch || extraFields.branch || 'Kota Sentosa';
+  const codeVal = item?.itemCode || extraFields.itemCode || '';
+  const descVal = item?.itemDescription || extraFields.itemDescription || '';
+  const batchVal = item?.batchNumber || extraFields.batchNumber || '';
+  const rawExpVal = expiryDate !== null && expiryDate !== undefined && expiryDate !== ''
+    ? expiryDate
+    : (item?.expiryDate || '');
+  const formattedExpVal = (typeof formatExpiryDateDisplay === 'function' ? formatExpiryDateDisplay(rawExpVal) : '') || rawExpVal || '';
+
+  const canonicalKey = item
+    ? buildCanonicalServerItemKey(item)
+    : buildCanonicalServerItemKey({
+        branch: branchVal,
+        itemCode: codeVal,
+        batchNumber: batchVal,
+        expiryDate: formattedExpVal
+      });
+  const outboxKey = canonicalKey || String(rowId || '');
+
+  const hasPlanOrPriceExtra = Boolean(
+    extraFields && (
+      extraFields.actionPlan !== undefined ||
+      extraFields.offeredPrice !== undefined ||
+      extraFields.clearancePrice !== undefined
+    )
+  );
+  const isActionOrPriceOnlyEdit = hasPlanOrPriceExtra && !isDoneOrCleared && (
+    (quantity === null && expiryDate === null) ||
+    (
+      safeRowId === 0 &&
+      extraFields.prevExpiryDate === undefined &&
+      extraFields.prevItemCode === undefined &&
+      (quantity === null || quantity === undefined || (item && Number(quantity) === Number(item.quantity))) &&
+      (expiryDate === null || expiryDate === undefined || (item && formattedExpVal === formatExpiryDateDisplay(item.expiryDate || '')))
+    )
+  );
+  const payload = {
+    action: primaryAction,
+    subAction: primaryAction,
+    clientVersion: 119,
+    itemKey: canonicalKey || (item && typeof getExpiryItemKey === 'function' ? getExpiryItemKey(item) : ''),
+    rowId: safeRowId,
+    branch: branchVal,
+    itemCode: codeVal,
+    itemDescription: descVal,
+    batchNumber: batchVal,
+    quantity: quantity,
+    status: status || (isDoneOrCleared ? 'DONE' : 'Active'),
+    expiryDate: formattedExpVal,
+    lastUpdated: nowIso,
+    updatedBy: updatedBy,
+    skipDistribution: true
+  };
+  if (isActionOrPriceOnlyEdit) {
+    Object.assign(payload, { action: 'update_action_plan' });
+  }
+  if (extraFields.itemDescription) payload.itemDescription = extraFields.itemDescription;
+  if (extraFields.batchNumber) payload.batchNumber = extraFields.batchNumber;
+  if (extraFields.itemCode) payload.itemCode = extraFields.itemCode;
+  if (extraFields.prevItemKey) payload.prevItemKey = String(extraFields.prevItemKey).trim().toUpperCase();
+  if (extraFields.prevItemCode) payload.prevItemCode = extraFields.prevItemCode;
+  if (extraFields.prevExpiryDate) payload.prevExpiryDate = extraFields.prevExpiryDate;
+
+  // Anti-clobber: only send actionPlan & actionPlanUpdatedAt when explicitly updated OR genuinely stored with a timestamp
+  if (extraFields && extraFields.actionPlan !== undefined) {
+    payload.actionPlan = extraFields.actionPlan;
+    payload.actionPlanUpdatedAt = extraFields.actionPlanUpdatedAt || item?.actionPlanUpdatedAt || nowIso;
+  } else if (item && item.actionPlan && String(item.actionPlan).trim() !== '' && item.actionPlanUpdatedAt) {
+    payload.actionPlan = String(item.actionPlan).trim();
+    payload.actionPlanUpdatedAt = item.actionPlanUpdatedAt;
+  }
+
+  // Preserve explicit null clearing for offeredPrice / clearancePrice
+  if (extraFields && extraFields.offeredPrice !== undefined) {
+    payload.offeredPrice = extraFields.offeredPrice;
+  } else if (item && item.offeredPrice !== undefined) {
+    payload.offeredPrice = item.offeredPrice;
+  }
+  if (extraFields && extraFields.clearancePrice !== undefined) {
+    payload.clearancePrice = extraFields.clearancePrice;
+  } else if (item && item.clearancePrice !== undefined) {
+    payload.clearancePrice = item.clearancePrice;
+  }
+
+  const res = await postExpiryJsonWithRetry(PMG_EXPIRY_API_URL, payload, 25000, 2);
+  if (res.ok) {
+    if (outboxKey) removeExpiryOutboxKey(outboxKey);
+    if (res.json && Number(res.json.rowId) > 1 && item && String(item.rowId) !== String(res.json.rowId)) {
+      item.rowId = Number(res.json.rowId);
+      delete item._pendingSheetInsert;
+      invalidateExpiryCaches();
+      saveLocalExpiryData({ skipHeal: true });
     }
     return true;
-  } catch (err) {
-    console.error('[PMG Expiry] Update push failed:', err);
-    throw err;
   }
+
+  if (outboxKey) {
+    enqueueExpiryOutbox(outboxKey, { kind: 'update', payload });
+  }
+  try {
+    schedulePushExpiryEditsVaultToCloud(true);
+  } catch (_) {}
+  const errMsg = res.error?.message || 'network';
+  console.warn('[PMG Expiry] Update push queued for retry:', errMsg);
+  if (typeof showExpiryToast === 'function') {
+    showExpiryToast(`⚠️ Saved locally — Google Sheet sync retry queued (${errMsg})`, 4500);
+  }
+  return false;
 }
 
 /**
  * Batch-inserts newly extracted OCR invoice items into Google Sheets.
  */
 async function pushBatchExpiryToSheets(items) {
-  try {
-    const session = typeof getSession === 'function' ? getSession() : null;
-    const payload = {
-      action: 'batch_insert',
-      items: items,
-      skipDistribution: true,
-      updatedBy: session?.displayName || localStorage.getItem('pmg_user_name') || 'Pharmacist'
-    };
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return false;
+  const session = typeof getSession === 'function' ? getSession() : null;
+  const updatedBy = session?.displayName || localStorage.getItem('pmg_user_name') || 'Pharmacist';
+  const enriched = list.map(it => {
+    if (!it || typeof it !== 'object') return it;
+    const itemKey = it.itemKey || buildCanonicalServerItemKey(it);
+    return itemKey ? { ...it, itemKey } : { ...it };
+  });
+  const payload = {
+    action: 'batch_insert',
+    items: enriched,
+    skipDistribution: true,
+    updatedBy
+  };
 
-    const res = await fetch(PMG_EXPIRY_API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: JSON.stringify(payload),
-      redirect: 'follow'
-    }).catch(() => {});
-    if (res && res.ok) {
-      const text = await res.text();
-      let data = null;
-      try { data = JSON.parse(text); } catch (_) {}
-      return data && data.success;
+  const res = await postExpiryJsonWithRetry(PMG_EXPIRY_API_URL, payload, 25000, 2);
+  if (res.ok) {
+    if (res.json && Number(res.json.startRowId) > 1) {
+      const startRowId = Number(res.json.startRowId);
+      list.forEach((it, idx) => {
+        if (!it || typeof it !== 'object') return;
+        it.rowId = startRowId + idx;
+        delete it._pendingSheetInsert;
+        const k = buildCanonicalServerItemKey(it);
+        if (k) removeExpiryOutboxKey(k);
+      });
+      invalidateExpiryCaches();
+      saveLocalExpiryData({ skipHeal: true });
     }
-    return false;
-  } catch (err) {
-    console.warn('[PMG Expiry] Batch insert failed:', err);
-    return false;
+    return true;
   }
+
+  enriched.forEach(it => {
+    if (!it || typeof it !== 'object') return;
+    const k = it.itemKey || buildCanonicalServerItemKey(it) || String(it.rowId || Date.now());
+    enqueueExpiryOutbox(k, {
+      kind: 'batch_insert',
+      payload: {
+        action: 'batch_insert',
+        items: [it],
+        skipDistribution: true,
+        updatedBy
+      }
+    });
+  });
+  console.warn('[PMG Expiry] Batch insert queued for retry:', res.error?.message || res.error);
+  if (typeof showExpiryToast === 'function') {
+    showExpiryToast('⚠️ Saved locally — new item sync retry queued', 4500);
+  }
+  return false;
 }
 
 function cleanNumericFloatString(val) {
@@ -6674,18 +7079,24 @@ function updateExpiryItemDate(rowId, newDateStr, inputEl) {
 
   const session = typeof getSession === 'function' ? getSession() : null;
   const nowIso = new Date().toISOString();
+  const prevItemKey = buildCanonicalServerItemKey(item);
+  const prevExpiryDate = oldDate;
   item.expiryDate = formattedDate;
   item.lastUpdated = nowIso;
   item.updatedBy = session?.displayName || localStorage.getItem('pmg_user_name') || 'Pharmacist';
 
-  recordUserEdit(item, { expiryDate: formattedDate });
+  recordUserEdit(item, { expiryDate: formattedDate, prevExpiryDate, lastUpdated: nowIso });
   saveLocalExpiryData({ skipHeal: true });
+  schedulePushExpiryEditsVaultToCloud(true);
   renderExpiryUI();
 
   if (typeof currentExplorerProductKey !== 'undefined' && currentExplorerProductKey && !document.getElementById('skuBatchExplorerModal')?.classList.contains('hidden')) {
     openSkuBatchExplorerModal(currentExplorerProductKey);
   }
-  pushExpiryUpdateToSheets(item.rowId, item.quantity, item.status, item.expiryDate).catch(console.warn);
+  pushExpiryUpdateToSheets(item.rowId, item.quantity, item.status, item.expiryDate, {
+    prevItemKey,
+    prevExpiryDate
+  }).catch(console.warn);
   showExpiryToast(`✅ Expiry date updated to ${formattedDate} (${item.itemDescription || item.itemCode})`);
 }
 
@@ -6700,12 +7111,37 @@ function updateExpiryItemQuantity(rowId, newQty) {
   const nowIso = new Date().toISOString();
 
   item.quantity = val;
+  item.remainingQty = val;
+  const wasCleared = item.status === 'Cleared' || item.status === 'DONE' || item.status === 'COMPLETED';
   if (val === 0) {
-    item.status = 'Cleared';
+    item.status = 'DONE';
     item.clearedAt = nowIso;
-  } else if (item.status === 'Cleared' && val > 0) {
+    removeReactivatedExpiryKeysForItem(item);
+    beginClearedKeysBatch();
+    try {
+      const k = getExpiryItemKey(item);
+      if (k) addClearedExpiryKey(k);
+      const sk = buildCanonicalServerItemKey(item);
+      if (sk) addClearedExpiryKey(sk);
+      if (item.rowId) addClearedExpiryKey(`ROW_${item.rowId}`);
+    } finally {
+      endClearedKeysBatch();
+    }
+  } else if (wasCleared && val > 0) {
     item.status = 'Active';
     delete item.clearedAt;
+    recordReactivatedExpiryKeysForItem(item, nowIso);
+    beginClearedKeysBatch();
+    try {
+      getCanonicalKeysForExpiryItem(item).forEach(k => removeClearedExpiryKey(k));
+      const k = getExpiryItemKey(item);
+      if (k) removeClearedExpiryKey(k);
+      const sk = buildCanonicalServerItemKey(item);
+      if (sk) removeClearedExpiryKey(sk);
+      if (item.rowId) removeClearedExpiryKey(`ROW_${item.rowId}`);
+    } finally {
+      endClearedKeysBatch();
+    }
   }
 
   item.lastUpdated = nowIso;
@@ -6713,9 +7149,12 @@ function updateExpiryItemQuantity(rowId, newQty) {
 
   recordUserEdit(item, {
     quantity: item.quantity,
-    status: item.status
+    status: item.status,
+    clearedAt: item.clearedAt,
+    lastUpdated: nowIso
   });
   saveLocalExpiryData({ skipHeal: true });
+  schedulePushExpiryEditsVaultToCloud(true);
   renderExpiryUI();
 
   if (typeof currentExplorerProductKey !== 'undefined' && currentExplorerProductKey && !document.getElementById('skuBatchExplorerModal')?.classList.contains('hidden')) {
@@ -6835,6 +7274,7 @@ function updateExpiryActionPlan(rowId, val, options = {}) {
     actionPlanUpdatedAt: nowIso,
     offeredPrice: clearedOfferPrice ? null : item.offeredPrice,
     clearancePrice: clearedOfferPrice ? null : item.clearancePrice,
+    pricingUpdatedAt: item.pricingUpdatedAt,
     lastUpdated: nowIso
   });
 
@@ -6866,8 +7306,9 @@ function updateExpiryActionPlan(rowId, val, options = {}) {
   // Push to Google Sheets in parallel (zero-lag asynchronous background push)
   pushExpiryUpdateToSheets(item.rowId, item.quantity, item.status, item.expiryDate, {
     actionPlan: item.actionPlan,
-    offeredPrice: item.offeredPrice,
-    clearancePrice: item.clearancePrice
+    actionPlanUpdatedAt: nowIso,
+    offeredPrice: clearedOfferPrice ? null : item.offeredPrice,
+    clearancePrice: clearedOfferPrice ? null : item.clearancePrice
   }).catch(console.warn);
 
   // Only trigger modals on explicit commit (not mid-typing debounced oninput)
@@ -6931,6 +7372,7 @@ async function markExpiryItemCleared(rowId, btnEl = null, ev = null) {
   const nowIso = new Date().toISOString();
   const userName = session?.displayName || localStorage.getItem('pmg_user_name') || 'Pharmacist';
   const targetKey = getExpiryItemKey(target);
+  const targetServerKey = buildCanonicalServerItemKey(target);
   const targetIdStr = target.rowId !== undefined && target.rowId !== null ? String(target.rowId).trim() : '';
 
   const b = (target.branch || 'Kota Sentosa').trim().toUpperCase();
@@ -6951,6 +7393,7 @@ async function markExpiryItemCleared(rowId, btnEl = null, ev = null) {
       addClearedExpiryKey(targetIdStr);
     }
     if (targetKey) addClearedExpiryKey(targetKey);
+    if (targetServerKey) addClearedExpiryKey(targetServerKey);
     if (canonBatchKey) addClearedExpiryKey(canonBatchKey);
     if (c && c !== 'N/A') addClearedExpiryKey(`${b}|${c}|${legacyBatchKey}`);
     if (poolingKey) addClearedExpiryKey(`${poolingKey}|${bt || 'NO_BATCH'}|${expCanon}`);
@@ -6996,6 +7439,7 @@ async function markExpiryItemCleared(rowId, btnEl = null, ev = null) {
   updateWriteOffSelectedCounter();
 
   saveLocalExpiryData({ skipHeal: true });
+  schedulePushExpiryEditsVaultToCloud(true);
   renderExpiryUI();
 
   if (typeof currentExplorerProductKey !== 'undefined' && currentExplorerProductKey && !document.getElementById('skuBatchExplorerModal')?.classList.contains('hidden')) {
@@ -7045,12 +7489,15 @@ async function reactivateExpiryItem(rowId) {
     if (item.rowId) removeClearedExpiryKey(`ROW_${item.rowId}`);
     const itemKey = getExpiryItemKey(item);
     if (itemKey) removeClearedExpiryKey(itemKey);
+    const serverKey = buildCanonicalServerItemKey(item);
+    if (serverKey) removeClearedExpiryKey(serverKey);
   } finally {
     endClearedKeysBatch();
   }
 
   item.status = 'Active';
   item.quantity = qty;
+  item.remainingQty = qty;
   delete item.clearedAt;
   item.lastUpdated = nowIso;
   item.updatedBy = session?.displayName || localStorage.getItem('pmg_user_name') || 'Pharmacist';
@@ -7061,16 +7508,15 @@ async function reactivateExpiryItem(rowId) {
     lastUpdated: nowIso
   });
   saveLocalExpiryData({ skipHeal: true });
+  schedulePushExpiryEditsVaultToCloud(true);
   renderExpiryUI();
 
   if (typeof currentExplorerProductKey !== 'undefined' && currentExplorerProductKey && !document.getElementById('skuBatchExplorerModal')?.classList.contains('hidden')) {
     openSkuBatchExplorerModal(currentExplorerProductKey);
   }
-  try {
-    await pushExpiryUpdateToSheets(item.rowId, item.quantity, 'Active', item.expiryDate);
+  const syncedOk = await pushExpiryUpdateToSheets(item.rowId, item.quantity, 'Active', item.expiryDate);
+  if (syncedOk) {
     showExpiryToast(`Restored item with quantity ${qty}.`);
-  } catch (err) {
-    showExpiryToast(`⚠️ Item restored locally; sheet update notice: ${err.message}`);
   }
 }
 
@@ -7140,16 +7586,22 @@ async function handleEditExpiryItemSubmit(e) {
     window.pausePmgSyncPolling(25000);
   }
 
+  const prevItemKey = buildCanonicalServerItemKey(item);
+  const prevItemCode = item.itemCode || '';
+  const prevExpiryDate = formatExpiryDateDisplay(item.expiryDate);
+
   const formattedDate = formatExpiryDateDisplay(parsed);
   item.branch = branch;
   item.itemCode = itemCode;
   item.itemDescription = itemDescription;
   item.batchNumber = batchNumber;
   item.quantity = isNaN(qtyVal) ? item.quantity : qtyVal;
+  item.remainingQty = item.quantity;
   item.expiryDate = formattedDate;
 
   if (actionPlanVal !== undefined) {
     item.actionPlan = actionPlanVal;
+    item.actionPlanUpdatedAt = nowIso;
     if (isWriteOffActionPlan(actionPlanVal)) {
       selectedWriteOffRowIds.add(String(item.rowId));
       saveAccumulatedWriteOffItems();
@@ -7166,6 +7618,7 @@ async function handleEditExpiryItemSubmit(e) {
     item.offeredPrice = offeredPriceVal;
     item.clearancePrice = offeredPriceVal;
     item.pricingUpdatedAt = nowIso;
+    item.actionPlanUpdatedAt = nowIso;
     if (!item.actionPlan || item.actionPlan.toLowerCase().includes('clearance') || item.actionPlan.toLowerCase().includes('promo')) {
       item.actionPlan = `Clearance Promo (Offer: RM ${offeredPriceVal.toFixed(2)})`;
     }
@@ -7173,29 +7626,58 @@ async function handleEditExpiryItemSubmit(e) {
     delete item.offeredPrice;
     delete item.clearancePrice;
     item.pricingUpdatedAt = nowIso;
+    item.actionPlanUpdatedAt = nowIso;
     clearedOfferPrice = true;
   }
 
   if (item.quantity === 0) {
-    item.status = 'Cleared';
+    item.status = 'DONE';
+    item.remainingQty = 0;
     item.clearedAt = nowIso;
-  } else if (item.status === 'Cleared' && item.quantity > 0) {
+    removeReactivatedExpiryKeysForItem(item);
+    beginClearedKeysBatch();
+    try {
+      const k = getExpiryItemKey(item);
+      if (k) addClearedExpiryKey(k);
+      const sk = buildCanonicalServerItemKey(item);
+      if (sk) addClearedExpiryKey(sk);
+      if (item.rowId) addClearedExpiryKey(`ROW_${item.rowId}`);
+    } finally {
+      endClearedKeysBatch();
+    }
+  } else if ((item.status === 'Cleared' || item.status === 'DONE' || item.status === 'COMPLETED') && item.quantity > 0) {
     item.status = 'Active';
     delete item.clearedAt;
+    recordReactivatedExpiryKeysForItem(item, nowIso);
+    beginClearedKeysBatch();
+    try {
+      getCanonicalKeysForExpiryItem(item).forEach(k => removeClearedExpiryKey(k));
+      const k = getExpiryItemKey(item);
+      if (k) removeClearedExpiryKey(k);
+      const sk = buildCanonicalServerItemKey(item);
+      if (sk) removeClearedExpiryKey(sk);
+      if (item.rowId) removeClearedExpiryKey(`ROW_${item.rowId}`);
+    } finally {
+      endClearedKeysBatch();
+    }
   }
   item.lastUpdated = nowIso;
   item.updatedBy = session?.displayName || localStorage.getItem('pmg_user_name') || 'Pharmacist';
 
   recordUserEdit(item, {
     actionPlan: item.actionPlan,
+    actionPlanUpdatedAt: item.actionPlanUpdatedAt,
     expiryDate: item.expiryDate,
+    prevExpiryDate,
     quantity: item.quantity,
     status: item.status,
     offeredPrice: clearedOfferPrice ? null : item.offeredPrice,
     clearancePrice: clearedOfferPrice ? null : item.clearancePrice,
+    pricingUpdatedAt: item.pricingUpdatedAt,
     lastUpdated: nowIso
   });
   saveLocalExpiryData({ skipHeal: true });
+  schedulePushExpiryEditsVaultToCloud(true);
   renderExpiryUI();
 
   if (typeof currentExplorerProductKey !== 'undefined' && currentExplorerProductKey && !document.getElementById('skuBatchExplorerModal')?.classList.contains('hidden')) {
@@ -7203,16 +7685,19 @@ async function handleEditExpiryItemSubmit(e) {
   }
   closeEditExpiryItemModal();
 
-
   pushExpiryUpdateToSheets(item.rowId, item.quantity, item.status, item.expiryDate, {
     branch: item.branch,
     itemCode: item.itemCode,
     itemDescription: item.itemDescription,
     batchNumber: item.batchNumber,
-    actionPlan: item.offeredPrice ? `Clearance Promo (Offer: RM ${item.offeredPrice.toFixed(2)})` : item.actionPlan,
-    offeredPrice: item.offeredPrice,
-    clearancePrice: item.clearancePrice
-  });
+    actionPlan: item.actionPlan,
+    actionPlanUpdatedAt: item.actionPlanUpdatedAt,
+    offeredPrice: clearedOfferPrice ? null : item.offeredPrice,
+    clearancePrice: clearedOfferPrice ? null : item.clearancePrice,
+    prevItemKey,
+    prevItemCode,
+    prevExpiryDate
+  }).catch(console.warn);
 
   showExpiryToast(`✅ Saved changes for ${item.itemDescription || item.itemCode}`);
 }
@@ -7654,6 +8139,7 @@ function saveClearancePriceTag(silent = false) {
   activePriceTagItem.promoRemark = footerNote;
   activePriceTagItem.showBarcode = false;
   activePriceTagItem.pricingUpdatedAt = nowIso;
+  activePriceTagItem.actionPlanUpdatedAt = nowIso;
   activePriceTagItem.lastUpdated = nowIso;
   activePriceTagItem.updatedBy = updatedBy;
 
@@ -7661,9 +8147,12 @@ function saveClearancePriceTag(silent = false) {
   try {
     recordUserEdit(activePriceTagItem, {
       actionPlan: formattedPlan,
+      actionPlanUpdatedAt: nowIso,
       offeredPrice: offeredPrice,
       clearancePrice: offeredPrice,
       normalPrice: normalPrice,
+      pricingUpdatedAt: nowIso,
+      lastUpdated: nowIso,
       tagTheme: theme,
       tagSize: size,
       promoBanner: banner,
@@ -7690,13 +8179,17 @@ function saveClearancePriceTag(silent = false) {
           it.promoRemark = footerNote;
           it.showBarcode = false;
           it.pricingUpdatedAt = nowIso;
+          it.actionPlanUpdatedAt = nowIso;
           it.lastUpdated = nowIso;
           it.updatedBy = updatedBy;
           recordUserEdit(it, {
             actionPlan: formattedPlan,
+            actionPlanUpdatedAt: nowIso,
             offeredPrice: offeredPrice,
             clearancePrice: offeredPrice,
             normalPrice: normalPrice,
+            pricingUpdatedAt: nowIso,
+            lastUpdated: nowIso,
             tagTheme: theme,
             tagSize: size,
             promoBanner: banner,
@@ -7711,6 +8204,7 @@ function saveClearancePriceTag(silent = false) {
 
   // Immediately save locally and refresh UI
   saveLocalExpiryData({ skipHeal: true });
+  schedulePushExpiryEditsVaultToCloud(true);
   renderExpiryUI();
 
   if (typeof currentExplorerProductKey !== 'undefined' && currentExplorerProductKey && !document.getElementById('skuBatchExplorerModal')?.classList.contains('hidden')) {
@@ -7720,6 +8214,7 @@ function saveClearancePriceTag(silent = false) {
   // Push to Google Sheets in background
   pushExpiryUpdateToSheets(activePriceTagItem.rowId, activePriceTagItem.quantity, activePriceTagItem.status, activePriceTagItem.expiryDate, {
     actionPlan: formattedPlan,
+    actionPlanUpdatedAt: nowIso,
     offeredPrice: offeredPrice,
     clearancePrice: offeredPrice
   }).catch(console.warn);
@@ -7961,12 +8456,15 @@ function updateExpiryOfferedPrice(rowId, val) {
             it.actionPlan = formattedPlan;
           }
           it.pricingUpdatedAt = nowIso;
+          it.actionPlanUpdatedAt = nowIso;
           it.lastUpdated = nowIso;
           it.updatedBy = updatedBy;
           recordUserEdit(it, {
             actionPlan: formattedPlan,
+            actionPlanUpdatedAt: nowIso,
             offeredPrice: !isNaN(num) && num > 0 ? num : null,
             clearancePrice: !isNaN(num) && num > 0 ? num : null,
+            pricingUpdatedAt: nowIso,
             lastUpdated: nowIso
           });
         }
@@ -7977,17 +8475,18 @@ function updateExpiryOfferedPrice(rowId, val) {
   }
 
   saveLocalExpiryData({ skipHeal: true });
+  schedulePushExpiryEditsVaultToCloud(true);
   renderExpiryUI();
 
   if (typeof currentExplorerProductKey !== 'undefined' && currentExplorerProductKey && !document.getElementById('skuBatchExplorerModal')?.classList.contains('hidden')) {
     openSkuBatchExplorerModal(currentExplorerProductKey);
   }
 
-
   pushExpiryUpdateToSheets(item.rowId, item.quantity, item.status, item.expiryDate, {
     actionPlan: formattedPlan,
-    offeredPrice: !isNaN(num) && num > 0 ? num : undefined,
-    clearancePrice: !isNaN(num) && num > 0 ? num : undefined
+    actionPlanUpdatedAt: nowIso,
+    offeredPrice: !isNaN(num) && num > 0 ? num : null,
+    clearancePrice: !isNaN(num) && num > 0 ? num : null
   }).catch(console.warn);
 
   if (!isNaN(num) && num > 0) {
@@ -9000,6 +9499,7 @@ async function handleQuickAddSubmit(e) {
     lastUpdated: nowIso
   });
   saveLocalExpiryData();
+  schedulePushExpiryEditsVaultToCloud(true);
   delete expiryItems._productBatchMap;
   delete expiryItems._skuBatchMap;
   renderExpiryUI();
@@ -9297,6 +9797,7 @@ async function updateBatchExplorerQty(rowId, newQty) {
   });
 
   saveLocalExpiryData({ skipHeal: true });
+  schedulePushExpiryEditsVaultToCloud(true);
   renderExpiryUI();
 
   if (typeof currentExplorerProductKey !== 'undefined' && currentExplorerProductKey && !document.getElementById('skuBatchExplorerModal')?.classList.contains('hidden')) {
@@ -9345,6 +9846,7 @@ async function markBatchItemDoneClear(rowId, btnEl = null, ev = null) {
   const session = typeof getSession === 'function' ? getSession() : null;
   const userName = session?.displayName || localStorage.getItem('pmg_user_name') || 'Pharmacist';
   const targetKey = getExpiryItemKey(item);
+  const targetServerKey = buildCanonicalServerItemKey(item);
   const targetIdStr = item.rowId !== undefined && item.rowId !== null ? String(item.rowId).trim() : '';
 
   const b = (item.branch || 'Kota Sentosa').trim().toUpperCase();
@@ -9364,6 +9866,7 @@ async function markBatchItemDoneClear(rowId, btnEl = null, ev = null) {
       addClearedExpiryKey(targetIdStr);
     }
     if (targetKey) addClearedExpiryKey(targetKey);
+    if (targetServerKey) addClearedExpiryKey(targetServerKey);
     if (canonBatchKey) addClearedExpiryKey(canonBatchKey);
     if (c && c !== 'N/A') addClearedExpiryKey(`${b}|${c}|${legacyBatchKey}`);
     if (poolingKey) addClearedExpiryKey(`${poolingKey}|${bt || 'NO_BATCH'}|${expCanon}`);
@@ -9409,6 +9912,7 @@ async function markBatchItemDoneClear(rowId, btnEl = null, ev = null) {
 
   // 3. Persist locally and update background main table immediately
   saveLocalExpiryData({ skipHeal: true });
+  schedulePushExpiryEditsVaultToCloud(true);
   renderExpiryUI();
 
   // 4. Check remaining active batches for this product in explorer modal
@@ -9640,6 +10144,7 @@ async function bulkMarkSelectedExpiryDone() {
   const clearedItemsForSync = [];
 
   beginClearedKeysBatch();
+  beginUserEditsBatch();
   try {
     ids.forEach(id => {
       const it = findExpiryItemById(id);
@@ -9650,6 +10155,8 @@ async function bulkMarkSelectedExpiryDone() {
         it.clearedAt = nowIso;
         it.lastUpdated = nowIso;
         it.updatedBy = userName;
+        removeReactivatedExpiryKeysForItem(it);
+        recordUserEdit(it, { status: 'DONE', quantity: 0, clearedAt: nowIso, lastUpdated: nowIso });
         clearedItemsForSync.push({ id, it });
 
         const targetIdStr = String(it.rowId || id).trim();
@@ -9659,6 +10166,8 @@ async function bulkMarkSelectedExpiryDone() {
         }
         const targetKey = getExpiryItemKey(it);
         if (targetKey) addClearedExpiryKey(targetKey);
+        const serverKey = buildCanonicalServerItemKey(it);
+        if (serverKey) addClearedExpiryKey(serverKey);
 
         const b = (it.branch || 'Kota Sentosa').trim().toUpperCase();
         const c = normalizeProductCode(it.itemCode);
@@ -9698,11 +10207,13 @@ async function bulkMarkSelectedExpiryDone() {
       }
     }
   } finally {
+    endUserEditsBatch();
     endClearedKeysBatch();
   }
 
   selectedBatchDecisionRowIds.clear();
   saveLocalExpiryData({ skipHeal: true });
+  schedulePushExpiryEditsVaultToCloud(true);
   renderExpiryUI();
 
   if (typeof currentExplorerProductKey !== 'undefined' && currentExplorerProductKey && !document.getElementById('skuBatchExplorerModal')?.classList.contains('hidden')) {
@@ -9711,16 +10222,26 @@ async function bulkMarkSelectedExpiryDone() {
 
   showExpiryToast(`✅ ${ids.length} item(s) marked as Done Clear!`);
 
-  // Sync to Sheets in background
-  clearedItemsForSync.forEach(({ id, it }) => {
-    pushExpiryUpdateToSheets(id, 0, 'DONE', it.expiryDate).catch(console.warn);
-  });
+  // Sync to Sheets sequentially to prevent Apps Script LockService BUSY_RETRY storms
+  (async () => {
+    for (const { id, it } of clearedItemsForSync) {
+      await pushExpiryUpdateToSheets(id, 0, 'DONE', it.expiryDate, {
+        branch: it.branch,
+        itemCode: it.itemCode,
+        itemDescription: it.itemDescription,
+        batchNumber: it.batchNumber
+      }).catch(console.warn);
+    }
+  })();
 }
 window.bulkMarkSelectedExpiryDone = bulkMarkSelectedExpiryDone;
 
 function bulkAddSelectedToWriteOff() {
   const ids = Array.from(selectedBatchDecisionRowIds);
   if (ids.length === 0) return;
+
+  const nowIso = new Date().toISOString();
+  const itemsToPush = [];
 
   beginUserEditsBatch();
   try {
@@ -9729,14 +10250,10 @@ function bulkAddSelectedToWriteOff() {
       const it = findExpiryItemById(id);
       if (it) {
         it.actionPlan = 'Write-off / Dispose';
-        recordUserEdit(it, { actionPlan: 'Write-off / Dispose' });
-        pushExpiryUpdateToSheets(it.rowId, it.quantity, it.status, it.expiryDate, {
-          actionPlan: 'Write-off / Dispose',
-          branch: it.branch,
-          itemCode: it.itemCode,
-          itemDescription: it.itemDescription,
-          batchNumber: it.batchNumber
-        }).catch(console.warn);
+        it.actionPlanUpdatedAt = nowIso;
+        it.lastUpdated = nowIso;
+        recordUserEdit(it, { actionPlan: 'Write-off / Dispose', actionPlanUpdatedAt: nowIso, lastUpdated: nowIso });
+        itemsToPush.push(it);
       }
     });
   } finally {
@@ -9746,8 +10263,22 @@ function bulkAddSelectedToWriteOff() {
   selectedBatchDecisionRowIds.clear();
   saveLocalExpiryData({ skipHeal: true });
   saveAccumulatedWriteOffItems();
+  schedulePushExpiryEditsVaultToCloud(true);
   updateWriteOffSelectedCounter();
   renderExpiryUI();
+
+  (async () => {
+    for (const it of itemsToPush) {
+      await pushExpiryUpdateToSheets(it.rowId, it.quantity, it.status, it.expiryDate, {
+        actionPlan: 'Write-off / Dispose',
+        actionPlanUpdatedAt: nowIso,
+        branch: it.branch,
+        itemCode: it.itemCode,
+        itemDescription: it.itemDescription,
+        batchNumber: it.batchNumber
+      }).catch(console.warn);
+    }
+  })();
 
   openStockWriteOffModal();
   showExpiryToast(`✅ Added ${ids.length} item(s) to HQ Write-Off Form.`);
@@ -9761,6 +10292,7 @@ function bulkSetSelectedActionPlan(planValue) {
 
   const finalPlan = planValue === '__CLEAR__' ? '' : planValue;
   const nowIso = new Date().toISOString();
+  const itemsToPush = [];
 
   beginUserEditsBatch();
   try {
@@ -9769,20 +10301,15 @@ function bulkSetSelectedActionPlan(planValue) {
       if (it) {
         const planToSet = (finalPlan === '' && isItemBelow9Months(it)) ? 'Closely monitor' : finalPlan;
         it.actionPlan = planToSet;
+        it.actionPlanUpdatedAt = nowIso;
         it.lastUpdated = nowIso;
         if (planToSet === 'Write-off / Dispose') {
           selectedWriteOffRowIds.add(String(id));
         } else {
           selectedWriteOffRowIds.delete(String(id));
         }
-        recordUserEdit(it, { actionPlan: planToSet });
-        pushExpiryUpdateToSheets(it.rowId, it.quantity, it.status, it.expiryDate, {
-          actionPlan: planToSet,
-          branch: it.branch,
-          itemCode: it.itemCode,
-          itemDescription: it.itemDescription,
-          batchNumber: it.batchNumber
-        }).catch(console.warn);
+        recordUserEdit(it, { actionPlan: planToSet, actionPlanUpdatedAt: nowIso, lastUpdated: nowIso });
+        itemsToPush.push({ it, planToSet });
       }
     });
   } finally {
@@ -9792,8 +10319,22 @@ function bulkSetSelectedActionPlan(planValue) {
   selectedBatchDecisionRowIds.clear();
   saveLocalExpiryData({ skipHeal: true });
   saveAccumulatedWriteOffItems();
+  schedulePushExpiryEditsVaultToCloud(true);
   updateWriteOffSelectedCounter();
   renderExpiryUI();
+
+  (async () => {
+    for (const { it, planToSet } of itemsToPush) {
+      await pushExpiryUpdateToSheets(it.rowId, it.quantity, it.status, it.expiryDate, {
+        actionPlan: planToSet,
+        actionPlanUpdatedAt: nowIso,
+        branch: it.branch,
+        itemCode: it.itemCode,
+        itemDescription: it.itemDescription,
+        batchNumber: it.batchNumber
+      }).catch(console.warn);
+    }
+  })();
 
   showExpiryToast(`✅ Updated action plan for ${ids.length} item(s).`);
 }
@@ -9811,14 +10352,19 @@ window.clearBatchDecisionSelection = clearBatchDecisionSelection;
 function toggleSelectWriteOffItem(rowId, isChecked) {
   const safeId = String(rowId);
   const item = findExpiryItemById(safeId);
+  const nowIso = new Date().toISOString();
   if (isChecked) {
     selectedWriteOffRowIds.add(safeId);
     if (item && (!item.actionPlan || item.actionPlan === '' || item.actionPlan === 'Closely monitor')) {
       item.actionPlan = 'Write-off / Dispose';
-      recordUserEdit(item, { actionPlan: 'Write-off / Dispose' });
+      item.actionPlanUpdatedAt = nowIso;
+      item.lastUpdated = nowIso;
+      recordUserEdit(item, { actionPlan: 'Write-off / Dispose', actionPlanUpdatedAt: nowIso, lastUpdated: nowIso });
       saveLocalExpiryData({ skipHeal: true });
+      schedulePushExpiryEditsVaultToCloud(true);
       pushExpiryUpdateToSheets(item.rowId, item.quantity, item.status, item.expiryDate, {
         actionPlan: 'Write-off / Dispose',
+        actionPlanUpdatedAt: nowIso,
         branch: item.branch,
         itemCode: item.itemCode,
         itemDescription: item.itemDescription,
@@ -9832,10 +10378,14 @@ function toggleSelectWriteOffItem(rowId, isChecked) {
     if (item && isWriteOffActionPlan(item.actionPlan)) {
       const resetPlan = isItemBelow9Months(item) ? 'Closely monitor' : '';
       item.actionPlan = resetPlan;
-      recordUserEdit(item, { actionPlan: resetPlan });
+      item.actionPlanUpdatedAt = nowIso;
+      item.lastUpdated = nowIso;
+      recordUserEdit(item, { actionPlan: resetPlan, actionPlanUpdatedAt: nowIso, lastUpdated: nowIso });
       saveLocalExpiryData({ skipHeal: true });
+      schedulePushExpiryEditsVaultToCloud(true);
       pushExpiryUpdateToSheets(item.rowId, item.quantity, item.status, item.expiryDate, {
         actionPlan: resetPlan,
+        actionPlanUpdatedAt: nowIso,
         branch: item.branch,
         itemCode: item.itemCode,
         itemDescription: item.itemDescription,
@@ -10675,11 +11225,15 @@ window.pmgExpiry = {
   mergeDatasets: mergeExpiryDatasets,
   ensureUniqueRowIds: ensureUniqueExpiryRowIds,
   getItemKey: getExpiryItemKey,
+  buildCanonicalServerItemKey: buildCanonicalServerItemKey,
   saveLocal: saveLocalExpiryData,
   renderUI: renderExpiryUI,
   syncFromOneDrive: () => syncExpiryFromSheets(false),
   saveToOneDrive: (branch) => Promise.resolve(true),
   syncFromSheets: syncExpiryFromSheets,
+  syncEditsDeltaFromCloud: syncExpiryEditsDeltaFromCloud,
+  flushOutbox: flushExpirySyncOutbox,
+  getOutboxCount: getExpiryOutboxCount,
   publishAsSheetMaster: publishLocalExpiryAsGoogleSheetMaster,
   getMasterMeta: getExpiryMasterMeta,
   replaceWithSheetMaster: replaceExpiryWithSheetMaster,
@@ -10755,36 +11309,102 @@ async function loadExpiryArchiveFromCloud(year) {
 }
 window.loadExpiryArchiveFromCloud = loadExpiryArchiveFromCloud;
 
-async function syncExpiryEditsDeltaFromCloud() {
+async function syncExpiryEditsDeltaFromCloud(opts = {}) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeout = controller ? setTimeout(() => controller.abort(), 20000) : null;
   try {
-    const res = await fetch(`${PMG_EXPIRY_API_URL}?action=getExpiryEditsDelta&branch=all&_t=${Date.now()}`);
+    const res = await fetch(`${PMG_EXPIRY_API_URL}?action=getExpiryEditsDelta&branch=all&_t=${Date.now()}`,
+      controller ? { method: 'GET', signal: controller.signal } : { method: 'GET' }
+    );
+    if (timeout) clearTimeout(timeout);
     const json = res && res.ok ? await res.json().catch(() => null) : null;
-    if (!json || !json.success || !json.edits) return null;
-    const localEdits = typeof getUserEdits === 'function' ? getUserEdits() : {};
-    let changed = false;
-    Object.keys(json.edits).forEach(k => {
-      const cld = json.edits[k];
-      const loc = localEdits[k];
-      if (!cld) return;
-      const cldPlanTs = cld.actionPlanUpdatedAt ? new Date(cld.actionPlanUpdatedAt).getTime() : 0;
-      const locPlanTs = loc && loc.actionPlanUpdatedAt ? new Date(loc.actionPlanUpdatedAt).getTime() : 0;
-      if (!loc || cldPlanTs > locPlanTs) {
-        localEdits[k] = Object.assign({}, loc || {}, cld);
-        changed = true;
+    if (!json || !json.success) return { ok: false, changed: false };
+
+    const incomingEdits = normalizeIncomingEditsMap(json.edits || {});
+    const localEdits = getUserEdits();
+    const { merged, cloudHasNewer } = mergeExpiryUserEditsMaps(localEdits, incomingEdits);
+    let changed = Boolean(cloudHasNewer);
+
+    if (cloudHasNewer) {
+      const prevSuppress = _suppressExpiryCloudVaultPush;
+      _suppressExpiryCloudVaultPush = true;
+      try {
+        _cachedUserEdits = merged;
+        _userEditsDirty = true;
+        flushUserEdits();
+      } finally {
+        _suppressExpiryCloudVaultPush = prevSuppress;
       }
-    });
-    if (Array.isArray(json.archivedKeys) && json.archivedKeys.length) {
-      const up = new Set(json.archivedKeys.map(k => String(k || '').toUpperCase()));
-      expiryItems = expiryItems.filter(it => it && !up.has(getExpiryItemKey(it).toUpperCase()));
-      changed = true;
     }
+
+    if (Array.isArray(json.clearedKeys) && json.clearedKeys.length > 0) {
+      const reactivatedMap = getReactivatedExpiryKeys();
+      const clearedSet = getClearedExpiryKeys();
+      let addedCleared = false;
+      const prevSuppress = _suppressExpiryCloudVaultPush;
+      _suppressExpiryCloudVaultPush = true;
+      beginClearedKeysBatch();
+      try {
+        json.clearedKeys.forEach(rawKey => {
+          const k = String(rawKey || '').trim().toUpperCase();
+          if (!k || clearedSet.has(k)) return;
+          const editEntry = incomingEdits[k];
+          const editTs = parseIsoTimestampMs(editEntry && (editEntry.clearedAt || editEntry.lastUpdated));
+          const reactTs = parseIsoTimestampMs(reactivatedMap[k]);
+          if (reactTs && (!editTs || reactTs > editTs)) return;
+          addClearedExpiryKey(k);
+          addedCleared = true;
+        });
+      } finally {
+        endClearedKeysBatch();
+        _suppressExpiryCloudVaultPush = prevSuppress;
+      }
+      if (addedCleared) changed = true;
+    }
+
+    if (Array.isArray(json.archivedKeys) && json.archivedKeys.length > 0 && Array.isArray(expiryItems)) {
+      const up = new Set(json.archivedKeys.map(k => String(k || '').trim().toUpperCase()).filter(Boolean));
+      if (up.size > 0) {
+        const beforeLen = expiryItems.length;
+        expiryItems = expiryItems.filter(it => {
+          if (!it) return false;
+          const k1 = String(getExpiryItemKey(it) || '').toUpperCase();
+          const k2 = String(buildCanonicalServerItemKey(it) || '').toUpperCase();
+          return !up.has(k1) && !up.has(k2);
+        });
+        if (expiryItems.length !== beforeLen) changed = true;
+      }
+    }
+
+    if (json.masterPublishedAt) {
+      const incomingMaster = String(json.masterPublishedAt).trim();
+      const localMaster = getExpiryMasterPublishedAt();
+      if (incomingMaster && (!localMaster || incomingMaster > localMaster)) {
+        setExpiryMasterMeta({ masterPublishedAt: incomingMaster, masterPublishedBy: '' });
+      }
+    }
+
     if (changed) {
-      if (typeof saveUserEdits === 'function') saveUserEdits(localEdits);
-      if (typeof applyUserEditsToExpiryItems === 'function') applyUserEditsToExpiryItems(expiryItems);
-      if (typeof saveLocalExpiryData === 'function') saveLocalExpiryData();
-      if (typeof renderExpiryUI === 'function' && !document.getElementById('content-expiry')?.classList.contains('hidden')) renderExpiryUI();
+      if (Array.isArray(expiryItems) && expiryItems.length > 0) {
+        applyUserEdits(expiryItems);
+      }
+      invalidateExpiryCaches();
+      const prevSuppress = _suppressExpiryCloudVaultPush;
+      _suppressExpiryCloudVaultPush = true;
+      try {
+        saveLocalExpiryData({ skipHeal: true });
+      } finally {
+        _suppressExpiryCloudVaultPush = prevSuppress;
+      }
+      if (!opts.skipRender && typeof renderExpiryUI === 'function' && !document.getElementById('content-expiry')?.classList.contains('hidden')) {
+        renderExpiryUI();
+      }
     }
-    return json;
-  } catch (_) { return null; }
+
+    return { ...json, ok: true, changed, masterPublishedAt: json.masterPublishedAt || '' };
+  } catch (err) {
+    if (timeout) clearTimeout(timeout);
+    return { ok: false, changed: false, error: err?.message || String(err) };
+  }
 }
 window.syncExpiryEditsDeltaFromCloud = syncExpiryEditsDeltaFromCloud;

@@ -3353,7 +3353,7 @@ function createBrowserSandbox(fetchImpl) {
 
     const mockFetch = async (url) => {
       const u = String(url);
-      if (u.includes('action=getExpiry')) {
+      if (/[?&]action=getExpiry(&|$)/.test(u)) {
         sheetsFetchCalls++;
         await new Promise(r => setTimeout(r, 15));
         return { ok: true, json: async () => ({ success: true, items: remoteItems }) };
@@ -8040,9 +8040,11 @@ function createBrowserSandbox(fetchImpl) {
       assert(m && Number(m[1]) >= 116, `${swRel} must be bumped to >= ${prefix}116`);
     }
     const idxHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-    assert(idxHtml.includes('js/expiry.js?v=20261222_paginated_sync_v116'), 'index.html must load js/expiry.js?v=20261222_paginated_sync_v116');
+    const idxExpMatch = idxHtml.match(/js\/expiry\.js\?v=\d{8}_[a-z_]+_v(\d+)/);
+    assert(idxExpMatch && Number(idxExpMatch[1]) >= 116, 'index.html must load js/expiry.js?v=..._v116 or newer');
     const expHtml = fs.readFileSync(path.join(ROOT, 'expiry', 'index.html'), 'utf8');
-    assert(expHtml.includes('./expiry-mobile.js?v=20261222_paginated_sync_v116'), 'expiry/index.html must load ./expiry-mobile.js?v=20261222_paginated_sync_v116');
+    const mobExpMatch = expHtml.match(/\.\/expiry-mobile\.js\?v=\d{8}_[a-z_]+_v(\d+)/);
+    assert(mobExpMatch && Number(mobExpMatch[1]) >= 116, 'expiry/index.html must load ./expiry-mobile.js?v=..._v116 or newer');
   });
 
   await testAsync('v117 SSJ Close/Reopen Header Sync to Sharded DB v3 Active_Shipments, PIC/Pharmacist Reopen Role Fix & Auto-Heal Stale OPEN Cloud Header', async () => {
@@ -8407,6 +8409,328 @@ function createBrowserSandbox(fetchImpl) {
     assert(recHtml.includes('selOpt.rawUom ||'), 'receiving/index.html must render selOpt.rawUom verbatim in conversion caption');
     const idxHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     assert(idxHtml.includes('Upload Barcode / UOM CSV'), 'index.html must label upload button Upload Barcode / UOM CSV');
+  });
+
+  await testAsync('v119 Two-Way Stock Expiry Sync (Mobile <-> Hub), Edits_Delta Normalization, NO_BATCH Isolation, Outbox Retry & Apps Script Patches', async () => {
+    const expSrc = fs.readFileSync(path.join(ROOT, 'js', 'expiry.js'), 'utf8');
+    const mobSrc = fs.readFileSync(path.join(ROOT, 'expiry', 'expiry-mobile.js'), 'utf8');
+    const gasExpSrc = fs.readFileSync(path.join(ROOT, 'google_apps_script_expiry_tracker.js'), 'utf8');
+    const gasSchedSrc = fs.readFileSync(path.join(ROOT, 'google_apps_script_schedule_appointments_pricing.js'), 'utf8');
+
+    const normBranch = (b) => {
+      const s = String(b || 'Kota Sentosa').trim();
+      return /^ks01$|^ks$/i.test(s) || /sentosa/i.test(s) ? 'Kota Sentosa' : s;
+    };
+    const normCode = (c) => {
+      let s = String(c || '').trim().toUpperCase();
+      if (!s || s === 'N/A' || s === 'NONE' || s === '-') return '';
+      s = s.replace(/\s*[-–—]\s*(BOX|BOT|BT|BTL|PACK|PKT|STRIP|STR|TAB|TABS|CAP|CAPS|UNIT|PCS|PC|EA|TUBE|JAR|TIN|CAN|SET|SACHET|SAC|VIAL|AMP|SYR|BAG|PAIR|ROLL)\d*$/i, '');
+      s = s.replace(/\s+/g, '');
+      return /^\d+$/.test(s) ? s.replace(/^0+(?=\d)/, '') : s;
+    };
+    const normBatch = (bt) => {
+      const s = String(bt || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      return (!s || s === 'NA' || s === 'NONE' || s === 'NOBATCH') ? 'NO_BATCH' : s;
+    };
+    const buildServerKey = (branch, code, batch, exp) =>
+      `${normBranch(branch).toUpperCase()}|${normCode(code) || 'NO_CODE'}|${normBatch(batch)}|${String(exp || '').trim().toUpperCase()}`;
+
+    const masterPubAt = '2026-12-20T01:00:00.000Z';
+    const activeRows = [
+      { rowId: 10, branch: 'Kota Sentosa', itemCode: '102584 - TUBE', batchNumber: 'B100', itemDescription: 'SENSODYNE REPAIR 100G', expiryDate: '30/06/2027', quantity: 5, status: 'Active', actionPlan: '', lastUpdated: '2026-12-20T02:00:00.000Z' },
+      { rowId: 11, branch: 'Kota Sentosa', itemCode: '200111 - BOX', batchNumber: 'N/A', itemDescription: 'VITAMIN C NO BATCH A', expiryDate: '31/08/2027', quantity: 4, status: 'Active', actionPlan: '', lastUpdated: '2026-12-20T02:00:00.000Z' },
+      { rowId: 12, branch: 'Kota Sentosa', itemCode: '200111 - BOX', batchNumber: 'N/A', itemDescription: 'VITAMIN C NO BATCH B', expiryDate: '31/12/2027', quantity: 6, status: 'Active', actionPlan: '', lastUpdated: '2026-12-20T02:00:00.000Z' },
+      { rowId: 13, branch: 'Kota Sentosa', itemCode: '300222', batchNumber: 'C200', itemDescription: 'PANADOL ACTIFAST', expiryDate: '30/09/2027', quantity: 8, status: 'Active', actionPlan: '', lastUpdated: '2026-12-20T02:00:00.000Z' }
+    ].map(r => ({ ...r, itemKey: buildServerKey(r.branch, r.itemCode, r.batchNumber, r.expiryDate) }));
+
+    const editsDelta = {};
+    let cloudVaultDoc = {
+      version: '1.0',
+      masterPublishedAt: masterPubAt,
+      lastUpdated: '2026-12-20T02:00:00.000Z',
+      edits: {},
+      clearedKeys: [],
+      reactivatedKeys: {},
+      __docRef: { docId: 'doc_oversized_123' }
+    };
+    let nextRowId = 50;
+    let forcePostFail = false;
+
+    const makeJsonRes = (obj) => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify(obj),
+      json: async () => obj
+    });
+
+    const mockSharedFetch = async (url, init = {}) => {
+      const u = String(url || '');
+      const method = String(init.method || 'GET').toUpperCase();
+      if (method === 'POST') {
+        if (forcePostFail) {
+          throw new Error('Simulated offline network error');
+        }
+        const body = JSON.parse(init.body || '{}');
+        if (body.action === 'getApplicantDoc') {
+          return makeJsonRes({ success: false, error: 'Requested data exceeds the maximum allowed size.' });
+        }
+        if (body.branch && /^PMG_EXPIRY_EDITS_VAULT_/i.test(body.branch) && body.schedule) {
+          cloudVaultDoc = { ...cloudVaultDoc, ...body.schedule };
+          return makeJsonRes({ success: true });
+        }
+        if (body.action === 'saveSchedule' && body.branch && /^PMG_EXPIRY_EDITS_VAULT_/i.test(body.branch)) {
+          cloudVaultDoc = { ...cloudVaultDoc, ...(body.schedule || {}) };
+          return makeJsonRes({ success: true });
+        }
+        if (body.action === 'batch_insert' && Array.isArray(body.items)) {
+          const startRowId = nextRowId;
+          body.items.forEach((it, idx) => {
+            const rid = startRowId + idx;
+            const ik = buildServerKey(it.branch, it.itemCode, it.batchNumber, it.expiryDate);
+            activeRows.push({
+              ...it,
+              rowId: rid,
+              itemKey: ik,
+              branch: normBranch(it.branch),
+              status: it.status || 'Active'
+            });
+          });
+          nextRowId += body.items.length;
+          return makeJsonRes({ success: true, startRowId, inserted: body.items.length });
+        }
+        if (['update_qty', 'mark_cleared', 'update_action_plan', 'update_expiry', 'update_item'].includes(body.action)) {
+          const prevKey = String(body.prevItemKey || '').trim().toUpperCase();
+          const newKey = body.itemCode ? buildServerKey(body.branch, body.itemCode, body.batchNumber, body.expiryDate) : String(body.itemKey || '').trim().toUpperCase();
+          let row = activeRows.find(r => r.itemKey === newKey || (prevKey && r.itemKey === prevKey));
+          if (!row && Number(body.rowId) > 1) {
+            row = activeRows.find(r => Number(r.rowId) === Number(body.rowId));
+          }
+          if (row) {
+            const oldKey = row.itemKey;
+            if (body.expiryDate) row.expiryDate = body.expiryDate;
+            if (body.actionPlan !== undefined) {
+              row.actionPlan = String(body.actionPlan === null ? '' : body.actionPlan);
+              row.actionPlanUpdatedAt = body.actionPlanUpdatedAt || body.lastUpdated || new Date().toISOString();
+            }
+            if (body.offeredPrice !== undefined) {
+              row.offeredPrice = body.offeredPrice === null ? undefined : Number(body.offeredPrice);
+              row.clearancePrice = row.offeredPrice;
+            }
+            if (body.action !== 'update_action_plan') {
+              if (body.action === 'mark_cleared') {
+                row.quantity = 0;
+                row.status = body.status || 'DONE';
+              } else if (body.quantity !== undefined && body.quantity !== null) {
+                row.quantity = Number(body.quantity);
+                row.status = row.quantity <= 0 ? 'DONE' : (body.status || 'Active');
+              } else if (body.status) {
+                row.status = body.status;
+              }
+            }
+            row.lastUpdated = body.lastUpdated || new Date().toISOString();
+            row.itemKey = buildServerKey(row.branch, row.itemCode, row.batchNumber, row.expiryDate);
+            if (oldKey !== row.itemKey) delete editsDelta[oldKey];
+            editsDelta[row.itemKey] = {
+              itemKey: row.itemKey,
+              branch: row.branch,
+              itemCode: row.itemCode,
+              batchNumber: row.batchNumber,
+              expiryDate: row.expiryDate,
+              actionPlan: row.actionPlan || '',
+              actionPlanUpdatedAt: row.actionPlanUpdatedAt || '',
+              offeredPrice: row.offeredPrice === undefined ? '' : row.offeredPrice,
+              quantity: row.quantity,
+              status: row.status,
+              cleared: row.status === 'DONE' || row.quantity === 0,
+              lastUpdated: row.lastUpdated
+            };
+            return makeJsonRes({ success: true, rowId: row.rowId, itemKey: row.itemKey, item: row });
+          } else {
+            // Non-numeric / delta-only entry
+            editsDelta[newKey] = {
+              itemKey: newKey,
+              branch: normBranch(body.branch),
+              itemCode: body.itemCode,
+              batchNumber: body.batchNumber,
+              expiryDate: body.expiryDate || '',
+              actionPlan: body.actionPlan || '',
+              actionPlanUpdatedAt: body.actionPlanUpdatedAt || body.lastUpdated || new Date().toISOString(),
+              offeredPrice: body.offeredPrice === null || body.offeredPrice === undefined ? '' : body.offeredPrice,
+              quantity: body.quantity === null || body.quantity === undefined ? null : Number(body.quantity),
+              status: body.status || 'Active',
+              cleared: body.status === 'DONE' || body.quantity === 0,
+              lastUpdated: body.lastUpdated || new Date().toISOString()
+            };
+            return makeJsonRes({ success: true, rowId: 0, itemKey: newKey, deltaOnly: true });
+          }
+        }
+        return makeJsonRes({ success: true });
+      }
+
+      // GET routes
+      if (u.includes('action=getApplicantDoc')) {
+        return makeJsonRes({ success: false, error: 'Requested data exceeds the maximum allowed size. Please get a smaller range of cells.' });
+      }
+      if (u.includes('action=getExpiryEditsDelta')) {
+        const clearedKeys = Object.values(editsDelta).filter(e => e.cleared).map(e => e.itemKey);
+        return makeJsonRes({ success: true, masterPublishedAt: masterPubAt, edits: editsDelta, clearedKeys, archivedKeys: [] });
+      }
+      if (u.includes('action=getExpiry')) {
+        const list = activeRows.filter(r => r.status === 'Active' && Number(r.quantity) > 0);
+        return makeJsonRes({ success: true, total: list.length, totalActive: list.length, offset: 0, limit: 2000, hasMore: false, masterPublishedAt: masterPubAt, items: list });
+      }
+      if (u.includes('PMG_EXPIRY_EDITS_VAULT_')) {
+        // Return vault row with __docRef pointing to failing getApplicantDoc so clients must fall back to inline edits
+        return makeJsonRes({ success: true, branch: 'PMG_EXPIRY_EDITS_VAULT_KS01', schedule: cloudVaultDoc, lastUpdated: cloudVaultDoc.lastUpdated });
+      }
+      return makeJsonRes({ success: false });
+    };
+
+    const waitTicks = () => new Promise(r => setTimeout(r, 80));
+
+    // Create Desktop Hub sandbox & Mobile sandbox
+    const sbDesk = createBrowserSandbox(mockSharedFetch);
+    sbDesk.ctx.alert = sbDesk.win.alert = () => {};
+    sbDesk.ctx.confirm = sbDesk.win.confirm = () => true;
+    sbDesk.ctx.prompt = sbDesk.win.prompt = () => '3';
+    sbDesk.ctx.setText = sbDesk.win.setText = () => {};
+    vm.runInContext(expSrc, sbDesk.ctx);
+
+    const mockMobEls = {
+      mobQaCode: { value: '998877' },
+      mobQaDesc: { value: 'MOBILE QUICK ADD ITEM' },
+      mobQaBatch: { value: 'QA1' },
+      mobQaExpiry: { value: '30/11/2027' },
+      mobQaQty: { value: '5' },
+      mobQaPlan: { value: 'RETURN ON 09/2027' },
+      mobQuickAddForm: { reset() {} }
+    };
+    const sbMob = createBrowserSandbox(mockSharedFetch);
+    const origGetEl = sbMob.doc.getElementById;
+    sbMob.doc.getElementById = (id) => mockMobEls[id] || (origGetEl ? origGetEl(id) : null);
+    vm.runInContext(mobSrc, sbMob.ctx);
+
+    // Initial load on both sides (getApplicantDoc fails, must still keep masterPublishedAt!)
+    await sbDesk.win.pmgExpiry.syncFromSheets(false);
+    await sbMob.win.pmgExpiryMobile.syncWithCloud(true);
+    assert.strictEqual(sbDesk.win.pmgExpiry.getItems().length, 4, 'Hub must load 4 active items');
+    assert.strictEqual(sbMob.win.pmgExpiryMobile.getState().expiryItems.length, 4, 'Mobile must load 4 active items');
+    assert.strictEqual(sbMob.win.pmgExpiryMobile.getMasterMeta().masterPublishedAt, masterPubAt, 'Mobile must retain masterPublishedAt even when getApplicantDoc fails');
+
+    // === 1. MOBILE -> HUB round-trip (proves ReferenceError crash is fixed!) ===
+    sbMob.win.pmgExpiryMobile.commitActionPlan(10, 'RETURN ON 02/2027');
+    await waitTicks();
+    sbMob.win.pmgExpiryMobile.updateQuantity(10, 2);
+    await waitTicks();
+    sbMob.win.pmgExpiryMobile.updateOfferPrice(10, '12.50');
+    await waitTicks();
+    sbMob.win.pmgExpiryMobile.updateExpiryDate(10, '15/07/2027');
+    await waitTicks();
+    await sbMob.win.pmgExpiryMobile.submitQuickAdd({ preventDefault() {} });
+    await waitTicks();
+
+    // Clear offer price & revert plan back to Closely monitor
+    sbMob.win.pmgExpiryMobile.updateOfferPrice(10, '');
+    await waitTicks();
+    sbMob.win.pmgExpiryMobile.commitActionPlan(10, 'Closely monitor');
+    await waitTicks();
+
+    // Mark row 13 DONE then restore to qty 3
+    sbMob.win.pmgExpiryMobile.markCleared(13);
+    await waitTicks();
+    sbMob.win.pmgExpiryMobile.restoreCleared(13, 3);
+    await waitTicks();
+
+    await sbDesk.win.pmgExpiry.syncFromSheets(false);
+    const deskItems = sbDesk.win.pmgExpiry.getItems();
+    const desk10 = deskItems.find(it => Number(it.rowId) === 10 || it.itemCode === '102584 - TUBE');
+    assert(desk10, 'Hub must contain row 10 after Mobile expiry date edit');
+    assert.strictEqual(desk10.quantity, 2, 'Hub must receive Mobile qty edit (2)');
+    assert.strictEqual(desk10.expiryDate, '15/07/2027', 'Hub must receive Mobile expiry date edit (15/07/2027)');
+    assert.strictEqual(desk10.actionPlan, 'Closely monitor', 'Hub must allow Mobile Action Plan revert to Closely monitor');
+    assert(desk10.offeredPrice === undefined || desk10.offeredPrice === null || desk10.offeredPrice === '', 'Hub must reflect Mobile cleared offeredPrice');
+
+    const deskQa = deskItems.find(it => it.itemCode === '998877');
+    assert(deskQa && Number(deskQa.rowId) >= 50, `Hub must receive Mobile Quick Add with server startRowId >= 50, got ${deskQa?.rowId}`);
+
+    const desk13 = deskItems.find(it => Number(it.rowId) === 13);
+    assert(desk13 && desk13.status === 'Active' && desk13.quantity === 3, 'Hub must receive Mobile markCleared + restoreCleared (Active qty 3)');
+
+    // === 2. HUB -> MOBILE round-trip ===
+    vm.runInContext(`updateExpiryActionPlan(10, 'Clearance Promo (Offer: RM 9.90)')`, sbDesk.ctx);
+    await waitTicks();
+    vm.runInContext(`updateExpiryItemQuantity(10, 7)`, sbDesk.ctx);
+    await waitTicks();
+    vm.runInContext(`updateExpiryItemDate(10, '20/08/2027')`, sbDesk.ctx);
+    await waitTicks();
+    vm.runInContext(`updateExpiryOfferedPrice(10, '8.80')`, sbDesk.ctx);
+    await waitTicks();
+    vm.runInContext(`markExpiryItemCleared(13)`, sbDesk.ctx);
+    await waitTicks();
+    await vm.runInContext(`reactivateExpiryItem(13)`, sbDesk.ctx);
+    await waitTicks();
+
+    // Non-numeric rowId edit on Hub
+    vm.runInContext(`expiryItems.push({ rowId: 'qa_hub_999', branch: 'Kota Sentosa', itemCode: '888999', batchNumber: 'HB1', itemDescription: 'HUB NON NUMERIC ITEM', expiryDate: '30/10/2027', quantity: 2, status: 'Active' });`, sbDesk.ctx);
+    vm.runInContext(`updateExpiryActionPlan('qa_hub_999', 'TRANSFER TO HQ')`, sbDesk.ctx);
+    await waitTicks();
+
+    await sbMob.win.pmgExpiryMobile.syncWithCloud(true);
+    const mobItems = sbMob.win.pmgExpiryMobile.getState().expiryItems;
+    const mob10 = mobItems.find(it => Number(it.rowId) === 10 || it.itemCode === '102584 - TUBE');
+    assert(mob10, 'Mobile must contain row 10 after Hub updates');
+    assert.strictEqual(mob10.quantity, 7, 'Mobile must receive Hub qty edit (7)');
+    assert.strictEqual(mob10.expiryDate, '20/08/2027', 'Mobile must receive Hub expiry date edit (20/08/2027)');
+    assert.strictEqual(Number(mob10.offeredPrice), 8.8, 'Mobile must receive Hub offered price RM 8.80');
+    assert(String(mob10.actionPlan || '').includes('8.80'), 'Mobile must receive Hub updated actionPlan with RM 8.80');
+
+    const mob13 = mobItems.find(it => Number(it.rowId) === 13);
+    assert(mob13 && mob13.status === 'Active' && mob13.quantity === 3, 'Mobile must receive Hub markCleared + reactivateExpiryItem (Active qty 3)');
+
+    // Check delta entry for non-numeric rowId reached Edits_Delta
+    assert.strictEqual(editsDelta['KOTA SENTOSA|888999|HB1|30/10/2027']?.actionPlan, 'TRANSFER TO HQ', 'Non-numeric Hub edit must reach Edits_Delta via canonical 4-part key');
+
+    // === 3. NO_BATCH multi-expiry isolation (row 11 vs row 12) ===
+    sbMob.win.pmgExpiryMobile.commitActionPlan(11, 'RETURN ON 05/2027');
+    await waitTicks();
+    await sbDesk.win.pmgExpiry.syncFromSheets(false);
+    const desk11 = sbDesk.win.pmgExpiry.getItems().find(it => Number(it.rowId) === 11);
+    const desk12 = sbDesk.win.pmgExpiry.getItems().find(it => Number(it.rowId) === 12);
+    assert.strictEqual(desk11.actionPlan, 'RETURN ON 05/2027', 'NO_BATCH row 11 must receive RETURN ON 05/2027');
+    assert.notStrictEqual(desk12.actionPlan, 'RETURN ON 05/2027', 'NO_BATCH row 12 (different expiry date) must NOT be overwritten by row 11 edit');
+
+    // === 4. Compact Cloud Vault excludes 4-part Edits_Delta bloat keys ===
+    const mobVaultPayload = sbMob.win.pmgExpiryMobile.buildCloudVaultPayload();
+    const mobVaultKeys = Object.keys(mobVaultPayload.edits || {});
+    assert(!mobVaultKeys.some(k => k.split('|').length >= 4), 'Mobile compact Cloud Vault must omit 4-part Edits_Delta keys');
+    const hubCompact = vm.runInContext(`buildCompactCloudEditsMap(getUserEdits())`, sbDesk.ctx);
+    assert(!Object.keys(hubCompact || {}).some(k => k.split('|').length >= 4), 'Hub compact Cloud Vault must omit 4-part Edits_Delta keys');
+
+    // === 5. Outbox retry queues failed POST and flushes cleanly ===
+    forcePostFail = true;
+    const beforeOutbox = sbMob.win.pmgExpiryMobile.getOutboxCount();
+    sbMob.win.pmgExpiryMobile.commitActionPlan(12, 'SELL FAST');
+    for (let t = 0; t < 30 && sbMob.win.pmgExpiryMobile.getOutboxCount() < beforeOutbox + 1; t++) {
+      await waitTicks();
+    }
+    assert(sbMob.win.pmgExpiryMobile.getOutboxCount() >= beforeOutbox + 1, 'Failed Mobile POST must queue in persistent retry outbox');
+    forcePostFail = false;
+    await sbMob.win.pmgExpiryMobile.flushPendingOutbox();
+    assert.strictEqual(sbMob.win.pmgExpiryMobile.getOutboxCount(), 0, 'Mobile outbox must flush to 0 once network recovers');
+    assert.strictEqual(editsDelta['KOTA SENTOSA|200111|NO_BATCH|31/12/2027']?.actionPlan, 'SELL FAST', 'Flushed outbox edit must land in Edits_Delta');
+
+    // === 6. Apps Script backend patch assertions ===
+    assert(gasExpSrc.includes('rowObj.prevItemKey') && gasExpSrc.includes('prevItemKey:'), 'google_apps_script_expiry_tracker.js must support prevItemKey in upsertDelta_ and doPost');
+    assert(gasExpSrc.includes('const upsertKey = payload.itemCode'), 'google_apps_script_expiry_tracker.js must canonicalize upsertKey via buildItemKey_');
+    assert(gasSchedSrc.includes("ss.getSheetByName('Applicant_Documents')") && gasSchedSrc.includes('formatExpiryDmy_'), 'google_apps_script_schedule_appointments_pricing.js must read OPS_HR_ACTIVE Applicant_Documents first and format ExpiryDate as DD/MM/YYYY');
+
+    // === 7. v119 SW/HTML version bumps & zero ../ leaks ===
+    assert(fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8').includes('pmg-hub-cache-v119'), 'sw.js must be bumped to v119');
+    assert(fs.readFileSync(path.join(ROOT, 'expiry', 'sw.js'), 'utf8').includes('pmg-expiry-cache-v119'), 'expiry/sw.js must be bumped to v119');
+    assert(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').includes('js/expiry.js?v=20261225_expiry_sync_v119'), 'index.html must load v119 expiry.js');
+    const finalExpHtml = fs.readFileSync(path.join(ROOT, 'expiry', 'index.html'), 'utf8');
+    assert(finalExpHtml.includes('./expiry-mobile.js?v=20261225_expiry_sync_v119'), 'expiry/index.html must load v119 expiry-mobile.js');
+    assert(!finalExpHtml.includes('../'), 'expiry/index.html must keep zero ../ parent links');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
