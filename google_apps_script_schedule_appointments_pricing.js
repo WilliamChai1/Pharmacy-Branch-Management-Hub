@@ -2151,6 +2151,17 @@ function buildAssembledSsjVaultFromShards_(branch) {
   };
 }
 
+// ── SAFE ROW DELETION HELPER (prevents "Cannot delete all non-frozen rows" crash) ──
+function safeDeleteRows_(sh, startRow, numRows) {
+  if (!sh || !numRows || numRows <= 0) return;
+  const frozen = (typeof sh.getFrozenRows === 'function' ? sh.getFrozenRows() : 0) || 0;
+  const maxRows = (typeof sh.getMaxRows === 'function' ? sh.getMaxRows() : 0) || 0;
+  if (maxRows > 0 && maxRows - numRows <= frozen) {
+    sh.insertRowAfter(maxRows);
+  }
+  sh.deleteRows(startRow, numRows);
+}
+
 // ── STRICT WRITE -> VERIFY -> REMOVE HELPER FOR SHARDED TABLES ──
 function moveRowsWriteVerifyRemove_(srcSh, dstSh, matchedEntries, keyColIdx, totalCols, dstExtraColsFn, domainKey, tombstoneAction, updatedBy) {
   if (!matchedEntries.length) return { success: true, archivedCount: 0, verifiedCount: 0, archivedKeys: [] };
@@ -2184,7 +2195,7 @@ function moveRowsWriteVerifyRemove_(srcSh, dstSh, matchedEntries, keyColIdx, tot
     else { blocks.push([start, len]); start = rowNums[i]; len = 1; }
   }
   blocks.push([start, len]);
-  for (let b = blocks.length - 1; b >= 0; b--) srcSh.deleteRows(blocks[b][0], blocks[b][1]);
+  for (let b = blocks.length - 1; b >= 0; b--) safeDeleteRows_(srcSh, blocks[b][0], blocks[b][1]);
   SpreadsheetApp.flush();
   return { success: true, archivedCount: matchedEntries.length, verifiedCount: matchedEntries.length, archivedKeys: keys, watermark: nowIso };
 }
@@ -2317,11 +2328,11 @@ function handleShardedV3Get_(action, p) {
       }
     }
     const items = [];
-    if (lSh && lSh.getLastRow() > 1) {
+    if (activeCycle && lSh && lSh.getLastRow() > 1) {
       const lRows = lSh.getRange(2, 1, lSh.getLastRow() - 1, STOCK_COUNT_LINE_HEADERS.length).getValues();
       for (let i = 0; i < lRows.length; i++) {
         const r = lRows[i];
-        if (activeCycle && String(r[1]) !== String(activeCycle.cycleId)) continue;
+        if (String(r[1]) !== String(activeCycle.cycleId)) continue;
         items.push({
           lineId: String(r[0]), cycleId: String(r[1]), itemCode: String(r[2]), baseCode: String(r[3]),
           itemName: String(r[4]), uom: String(r[5]), systemQty: Number(r[6]) || 0,
@@ -2644,8 +2655,19 @@ function handleShardedV3Post_(action, payload, nowIso, updatedBy) {
     const lSh = getOrCreateSheetTab_(ss, 'Active_Cycle', STOCK_COUNT_LINE_HEADERS);
     const cycleId = String(payload.cycleId || `SC_${new Date().toISOString().slice(0, 7).replace('-', '_')}_${Date.now()}`);
     const items = Array.isArray(payload.items) ? payload.items : [];
-    // Clear previous open cycle lines only if already archived/superseded
-    if (lSh.getLastRow() > 1) lSh.deleteRows(2, lSh.getLastRow() - 1);
+    // Mark any prior OPEN cycle rows as CLOSED so superseded cycles can never resurrect
+    if (cSh.getLastRow() > 1) {
+      const cRows = cSh.getRange(2, 1, cSh.getLastRow() - 1, 5).getValues();
+      for (let i = 0; i < cRows.length; i++) {
+        if (String(cRows[i][4] || '').toUpperCase() === 'OPEN') {
+          cSh.getRange(i + 2, 5).setValue('CLOSED');
+          cSh.getRange(i + 2, 8).setValue(nowIso);
+          cSh.getRange(i + 2, 9).setValue(`${updatedBy} (Superseded)`);
+        }
+      }
+    }
+    // Clear previous open cycle lines safely (prevents "Cannot delete all non-frozen rows")
+    if (lSh.getLastRow() > 1) safeDeleteRows_(lSh, 2, lSh.getLastRow() - 1);
     const rows = items.map((it, idx) => [
       String(it.lineId || `${cycleId}_L${idx + 1}`), cycleId, String(it.itemCode || ''),
       String(it.baseCode || String(it.itemCode || '').split(/\s*[-–—]\s*/)[0].trim()),
@@ -2692,11 +2714,40 @@ function handleShardedV3Post_(action, payload, nowIso, updatedBy) {
 
   if (action === 'archiveStockCountCycle') {
     const cycleId = String(payload.cycleId || '').trim();
+    const isDiscard = payload.discard === true || String(payload.mode || '').toUpperCase() === 'DISCARD';
     const ss = openDomainSs_(`STOCK_COUNT_${new Date().getFullYear()}`) || openDomainSs_('STOCK_COUNT_2026');
     const archSs = openDomainSs_(`STOCK_COUNT_ARCHIVE_${new Date().getFullYear()}`) || openDomainSs_('STOCK_COUNT_ARCHIVE_2026');
-    if (!ss || !archSs) return buildResponse({ success: false, error: 'STOCK_COUNT sheets not registered' });
+    if (!ss || (!isDiscard && !archSs)) return buildResponse({ success: false, error: 'STOCK_COUNT sheets not registered' });
     const lSh = ss.getSheetByName('Active_Cycle');
-    const dstSh = getOrCreateSheetTab_(archSs, 'Archived_Cycle_Lines', STOCK_COUNT_LINE_HEADERS);
+
+    const deleteRowNumsSafe_ = (sheet, rowNums) => {
+      if (!sheet || !rowNums || !rowNums.length) return;
+      const sorted = rowNums.slice().sort((a, b) => a - b);
+      const blocks = [];
+      let start = sorted[0], len = 1;
+      for (let i = 1; i < sorted.length; i++) {
+        if (sorted[i] === start + len) len++;
+        else { blocks.push([start, len]); start = sorted[i]; len = 1; }
+      }
+      blocks.push([start, len]);
+      for (let b = blocks.length - 1; b >= 0; b--) safeDeleteRows_(sheet, blocks[b][0], blocks[b][1]);
+    };
+
+    const closeMatchingCycles_ = (closedByLabel) => {
+      const cSh = ss.getSheetByName('Count_Cycles');
+      if (cSh && cSh.getLastRow() > 1) {
+        const cRows = cSh.getRange(2, 1, cSh.getLastRow() - 1, 5).getValues();
+        for (let i = 0; i < cRows.length; i++) {
+          const idMatch = cycleId ? String(cRows[i][0]) === cycleId : String(cRows[i][4] || '').toUpperCase() === 'OPEN';
+          if (idMatch) {
+            cSh.getRange(i + 2, 5).setValue('CLOSED');
+            cSh.getRange(i + 2, 8).setValue(nowIso);
+            cSh.getRange(i + 2, 9).setValue(closedByLabel);
+          }
+        }
+      }
+    };
+
     const eligible = [];
     if (lSh && lSh.getLastRow() > 1) {
       const rows = lSh.getRange(2, 1, lSh.getLastRow() - 1, STOCK_COUNT_LINE_HEADERS.length).getValues();
@@ -2704,22 +2755,68 @@ function handleShardedV3Post_(action, payload, nowIso, updatedBy) {
         if (!cycleId || String(rows[i][1]) === cycleId) eligible.push({ sheetRow: i + 2, row: rows[i] });
       }
     }
-    const res = moveRowsWriteVerifyRemove_(lSh, dstSh, eligible, 0, STOCK_COUNT_LINE_HEADERS.length, null, 'STOCK_COUNT', 'ARCHIVED', updatedBy);
-    if (res.success) {
-      const cSh = ss.getSheetByName('Count_Cycles');
-      if (cSh && cSh.getLastRow() > 1) {
-        const cIds = cSh.getRange(2, 1, cSh.getLastRow() - 1, 1).getValues();
-        for (let i = 0; i < cIds.length; i++) {
-          if (!cycleId || String(cIds[i][0]) === cycleId) {
-            cSh.getRange(i + 2, 5).setValue('CLOSED');
-            cSh.getRange(i + 2, 8).setValue(nowIso);
-            cSh.getRange(i + 2, 9).setValue(updatedBy);
-          }
-        }
-      }
-      recordWatermark_('STOCK_COUNT', nowIso, res.archivedCount, updatedBy);
+
+    if (isDiscard) {
+      deleteRowNumsSafe_(lSh, eligible.map(e => e.sheetRow));
+      appendTombstonesV3_('STOCK_COUNT', [cycleId || 'ALL_OPEN'], 'DISCARDED', updatedBy, `DISCARD_${Date.now()}`);
+      closeMatchingCycles_(`${updatedBy} (Discarded)`);
+      SpreadsheetApp.flush();
+      recordWatermark_('STOCK_COUNT', nowIso, eligible.length, updatedBy);
+      return buildResponse({ success: true, discarded: true, removedCount: eligible.length, archivedCount: 0, cycleId, watermark: nowIso });
     }
-    return buildResponse(res);
+
+    const dstSh = getOrCreateSheetTab_(archSs, 'Archived_Cycle_Lines', STOCK_COUNT_LINE_HEADERS);
+    const existingArchivedIds = {};
+    if (dstSh && dstSh.getLastRow() > 1) {
+      const archIds = dstSh.getRange(2, 1, dstSh.getLastRow() - 1, 1).getValues();
+      for (let i = 0; i < archIds.length; i++) {
+        const lid = String(archIds[i][0] || '').trim();
+        if (lid) existingArchivedIds[lid] = true;
+      }
+    }
+
+    const toCopy = [];
+    const alreadyArchivedIds = {};
+    let alreadyArchivedCount = 0;
+    for (let i = 0; i < eligible.length; i++) {
+      const lid = String(eligible[i].row[0] || '').trim();
+      if (lid && existingArchivedIds[lid]) {
+        alreadyArchivedIds[lid] = true;
+        alreadyArchivedCount++;
+      } else {
+        toCopy.push(eligible[i]);
+      }
+    }
+
+    let res = { success: true, archivedCount: 0, verifiedCount: 0, archivedKeys: [], watermark: nowIso };
+    if (toCopy.length > 0) {
+      res = moveRowsWriteVerifyRemove_(lSh, dstSh, toCopy, 0, STOCK_COUNT_LINE_HEADERS.length, null, 'STOCK_COUNT', 'ARCHIVED', updatedBy);
+      if (!res.success) return buildResponse(res);
+    }
+
+    // Safely remove rows whose LineIds were already verified inside Archived_Cycle_Lines (re-read to avoid row shift drift)
+    if (alreadyArchivedCount > 0 && lSh && lSh.getLastRow() > 1) {
+      const remRows = lSh.getRange(2, 1, lSh.getLastRow() - 1, 2).getValues();
+      const toRemoveRows = [];
+      for (let i = 0; i < remRows.length; i++) {
+        const lid = String(remRows[i][0] || '').trim();
+        const cid = String(remRows[i][1] || '');
+        if ((!cycleId || cid === cycleId) && alreadyArchivedIds[lid]) toRemoveRows.push(i + 2);
+      }
+      deleteRowNumsSafe_(lSh, toRemoveRows);
+    }
+
+    closeMatchingCycles_(updatedBy);
+    SpreadsheetApp.flush();
+    recordWatermark_('STOCK_COUNT', nowIso, eligible.length, updatedBy);
+    return buildResponse({
+      success: true,
+      archivedCount: eligible.length,
+      newlyArchivedCount: toCopy.length,
+      deduplicatedCount: alreadyArchivedCount,
+      cycleId,
+      watermark: res.watermark || nowIso
+    });
   }
 
   return null;

@@ -1,7 +1,7 @@
 // stock-count/sw.js — Dedicated Service Worker for PMG Monthly Stock Count PWA
 'use strict';
 
-const CACHE_NAME = 'pmg-stock-count-cache-v118';
+const CACHE_NAME = 'pmg-stock-count-cache-v120';
 const STATIC_ASSETS = [
   './',
   './index.html',

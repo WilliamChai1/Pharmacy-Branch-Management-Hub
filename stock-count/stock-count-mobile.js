@@ -1,4 +1,4 @@
-// stock-count-mobile.js — Standalone Monthly Stock Count Phone App (v105)
+// stock-count-mobile.js — Standalone Monthly Stock Count Phone App (v120)
 // ZERO parent-path imports. System Qty is VISIBLE (NOT blinded) per outlet manager policy.
 'use strict';
 
@@ -13,11 +13,13 @@
   const LS_CYCLE_KEY = 'pmg_stock_count_mob_cycle_v1';
   const LS_ITEMS_KEY = 'pmg_stock_count_mob_items_v1';
   const LS_FILTER_KEY = 'pmg_stock_count_mob_filter_v1';
+  const PAGE_SIZE = 300;
 
   let currentSession = null;
   let activeCycle = null;
   let items = [];
   let filterState = { tab: 'ALL', search: '' }; // 'ALL' | 'PENDING' | 'COUNTED' | 'VARIANCE' | 'MINE'
+  let visibleLimit = PAGE_SIZE;
   let syncInFlight = false;
 
   function esc(str) {
@@ -42,6 +44,23 @@
     const el = document.getElementById('scSyncBadge');
     if (!el) return;
     el.textContent = text || (state === 'syncing' ? 'Syncing…' : state === 'synced' ? 'Live' : 'Offline');
+  }
+
+  function showErrorBanner(msg) {
+    const el = document.getElementById('scErrorBanner');
+    if (!el) return;
+    el.innerHTML = `<div class="rounded-xl border border-rose-300 bg-rose-50 text-rose-900 px-3 py-2 text-xs font-bold flex items-start justify-between gap-2 shadow-xs">
+      <span><i class="fa-solid fa-triangle-exclamation text-rose-600 mr-1.5"></i>${esc(msg)}</span>
+      <button type="button" onclick="window.pmgStockCountMobile.clearErrorBanner()" class="text-rose-600 hover:text-rose-800 font-black px-1 cursor-pointer" aria-label="Dismiss error">&times;</button>
+    </div>`;
+    el.classList.remove('hidden');
+  }
+
+  function clearErrorBanner() {
+    const el = document.getElementById('scErrorBanner');
+    if (!el) return;
+    el.innerHTML = '';
+    el.classList.add('hidden');
   }
 
   async function handleLogin(ev) {
@@ -82,28 +101,53 @@
     syncInFlight = true;
     setBadge('syncing', 'Syncing…');
     try {
+      const prevCycleId = String((activeCycle && activeCycle.cycleId) || '');
       const res = await fetch(`${PMG_SCHEDULE_API_URL}?action=getStockCountActive&year=${new Date().getFullYear()}&_t=${Date.now()}`);
-      if (!res || !res.ok) { setBadge('error', 'Offline'); return null; }
-      const json = await res.json().catch(() => null);
-      if (!json || !json.success) { setBadge('error', 'Offline'); return null; }
-      activeCycle = json.cycle ? { ...json.cycle, blinded: false } : null;
-      if (Array.isArray(json.items)) {
-        // Monotonic merge so recent local taps are never clobbered by an older server snapshot
-        const localById = new Map(items.map(x => [x.lineId, x]));
-        items = json.items.map(rem => {
-          const loc = localById.get(rem.lineId);
-          if (!loc) return rem;
-          const locTs = loc.updatedAt ? new Date(loc.updatedAt).getTime() : 0;
-          const remTs = rem.updatedAt ? new Date(rem.updatedAt).getTime() : 0;
-          return locTs > remTs ? loc : rem;
-        });
+      if (!res || !res.ok) {
+        setBadge('error', 'Sync Error');
+        showErrorBanner(`Unable to sync stock count list (HTTP ${res ? res.status : 'Network'}). Showing cached copy.`);
+        return null;
       }
+      const json = await res.json().catch(() => null);
+      if (!json || !json.success) {
+        setBadge('error', 'Sync Error');
+        showErrorBanner((json && json.error) ? `Sync error: ${json.error}` : 'Sync returned an invalid response. Tap Sync to retry.');
+        return null;
+      }
+
+      clearErrorBanner();
+      activeCycle = json.cycle ? { ...json.cycle, blinded: false } : null;
+
+      if (!activeCycle) {
+        // Cycle was closed/discarded or none is active — immediately clear stale cached SKUs on phone
+        items = [];
+        visibleLimit = PAGE_SIZE;
+      } else if (Array.isArray(json.items)) {
+        const nextCycleId = String(activeCycle.cycleId || '');
+        if (prevCycleId && nextCycleId && prevCycleId !== nextCycleId) {
+          // Switched to a brand-new cycle — replace completely so old cycle items never linger
+          items = json.items;
+          visibleLimit = PAGE_SIZE;
+        } else {
+          // Monotonic merge so recent local taps are never clobbered by an older server snapshot
+          const localById = new Map(items.map(x => [x.lineId, x]));
+          items = json.items.map(rem => {
+            const loc = localById.get(rem.lineId);
+            if (!loc) return rem;
+            const locTs = loc.updatedAt ? new Date(loc.updatedAt).getTime() : 0;
+            const remTs = rem.updatedAt ? new Date(rem.updatedAt).getTime() : 0;
+            return locTs > remTs ? loc : rem;
+          });
+        }
+      }
+
       saveLocal();
       setBadge('synced', `Live · ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`);
       renderApp();
       return json;
-    } catch (_) {
+    } catch (err) {
       setBadge('error', 'Offline');
+      showErrorBanner(`Offline / sync failed: ${err && err.message ? err.message : 'Network error'}. Tap Sync when back online.`);
       return null;
     } finally {
       syncInFlight = false;
@@ -118,7 +162,7 @@
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({
           action: 'upsertStockCountLine',
-          clientVersion: 105,
+          clientVersion: 120,
           lineId: line.lineId,
           ohQty: line.ohQty,
           locationBreakdown: line.locationBreakdown || [],
@@ -129,8 +173,19 @@
         redirect: 'follow'
       });
       const j = res && res.ok ? await res.json().catch(() => null) : null;
-      return Boolean(j && j.success === true);
-    } catch (_) { return false; }
+      if (!res || !res.ok || !j || j.success !== true) {
+        const reason = (j && j.error) ? ` (${j.error})` : (res && !res.ok ? ` (HTTP ${res.status})` : '');
+        showErrorBanner(`Could not save count for ${line.itemCode}${reason} — tap Sync to retry.`);
+        setBadge('error', 'Save Error');
+        return false;
+      }
+      clearErrorBanner();
+      return true;
+    } catch (err) {
+      showErrorBanner(`Could not save count for ${line.itemCode} — tap Sync to retry.`);
+      setBadge('error', 'Offline');
+      return false;
+    }
   }
 
   function updateOhQty(lineId, rawVal) {
@@ -171,8 +226,9 @@
     updateOhQty(lineId, gNum + sNum);
   }
 
-  function setFilterTab(tab) { filterState.tab = tab; saveLocal(); renderApp(); }
-  function setSearch(q) { filterState.search = String(q || ''); saveLocal(); renderApp(); }
+  function setFilterTab(tab) { filterState.tab = tab; visibleLimit = PAGE_SIZE; saveLocal(); renderApp(); }
+  function setSearch(q) { filterState.search = String(q || ''); visibleLimit = PAGE_SIZE; saveLocal(); renderApp(); }
+  function loadMore() { visibleLimit += PAGE_SIZE; renderApp(); }
 
   function renderApp() {
     const listEl = document.getElementById('scItemList');
@@ -210,12 +266,15 @@
     });
 
     if (!listEl) return;
-    if (!items.length) {
-      listEl.innerHTML = `<div class="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-2"><div class="text-2xl">📋</div><div class="font-extrabold text-slate-800 text-sm">No Active Stock Count Cycle</div><p class="text-xs text-slate-500">Ask PIC to upload this month's 250+ SKU CSV in PMG Management Hub, then tap Sync.</p></div>`;
+    if (!activeCycle || !items.length) {
+      listEl.innerHTML = `<div class="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-2"><div class="text-2xl">📋</div><div class="font-extrabold text-slate-800 text-sm">No Active Stock Count Cycle</div><p class="text-xs text-slate-500">Ask PIC to generate 250 SKUs from the latest Stock Aging report or import a Xilnex CSV in PMG Management Hub, then tap Sync.</p></div>`;
       return;
     }
 
-    listEl.innerHTML = filtered.slice(0, 120).map(it => {
+    const visibleItems = filtered.slice(0, visibleLimit);
+    const remaining = filtered.length - visibleItems.length;
+
+    const cardsHtml = visibleItems.map(it => {
       const hasOh = it.ohQty !== '' && it.ohQty !== null && it.ohQty !== undefined;
       const sysQty = Number(it.systemQty) || 0;
       const variance = hasOh ? Number(it.ohQty) - sysQty : '';
@@ -253,6 +312,14 @@
         </div>
       `;
     }).join('');
+
+    const loadMoreHtml = remaining > 0
+      ? `<div class="pt-1 text-center"><button type="button" onclick="window.pmgStockCountMobile.loadMore()" class="w-full py-2.5 rounded-xl bg-white border border-slate-300 text-slate-800 font-extrabold text-xs shadow-2xs cursor-pointer">Load More (${remaining} remaining)</button></div>`
+      : '';
+
+    listEl.innerHTML = cardsHtml
+      ? (cardsHtml + loadMoreHtml)
+      : `<div class="bg-white rounded-2xl border border-slate-200 p-6 text-center text-xs font-bold text-slate-500">No SKUs match your current filter or search.</div>`;
   }
 
   function enterAppShell() {
@@ -283,9 +350,9 @@
   }
 
   global.pmgStockCountMobile = {
-    boot, handleLogin, handleLogout, syncWithCloud, updateOhQty, stepQty, quickAddLocations,
-    setFilterTab, setSearch, renderApp,
-    getState: () => ({ activeCycle, items, filterState, blinded: false })
+    boot, handleLogin, handleLogout, syncWithCloud, pushLine, updateOhQty, stepQty, quickAddLocations,
+    setFilterTab, setSearch, loadMore, renderApp, showErrorBanner, clearErrorBanner,
+    getState: () => ({ activeCycle, items, filterState, visibleLimit, blinded: false })
   };
 
   if (typeof document !== 'undefined') {
