@@ -8958,7 +8958,8 @@ function createBrowserSandbox(fetchImpl) {
     assert.deepStrictEqual(gasCalls, [['insertRowAfter', 1538], ['deleteRows', 2, 1537]], 'safeDeleteRows_ must insert spare row before deleting all non-frozen rows');
 
     // === 7. v120 SW/HTML cache bumps & zero ../ leaks in stock-count/ ===
-    assert(fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8').includes('pmg-hub-cache-v120'), 'sw.js must be bumped to v120');
+    const sw120M = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8').match(/pmg-hub-cache-v(\d+)/);
+    assert(sw120M && Number(sw120M[1]) >= 120, 'sw.js must be bumped to >= v120');
     assert(fs.readFileSync(path.join(ROOT, 'stock-count', 'sw.js'), 'utf8').includes('pmg-stock-count-cache-v120'), 'stock-count/sw.js must be bumped to v120');
     assert(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').includes('js/stock-count.js?v=20261225_stock_count_v120'), 'index.html must load v120 stock-count.js');
     const scHtml = fs.readFileSync(path.join(ROOT, 'stock-count', 'index.html'), 'utf8');
@@ -8966,6 +8967,311 @@ function createBrowserSandbox(fetchImpl) {
     assert(scHtml.includes('id="scErrorBanner"'), 'stock-count/index.html must contain #scErrorBanner');
     assert(!scHtml.includes('../'), 'stock-count/index.html must keep zero ../ parent links');
     assert.strictEqual(win.pmgStockCount.STANDALONE_URL, 'https://pharmacy-branch-management-hub-stoc.vercel.app/', 'STANDALONE_URL must point to live Stock Count Vercel app');
+  });
+
+  await testAsync('v121 Promo Bookings Instant Cross-Tab Sync (BroadcastChannel + Storage), Clock-Skew Guard, Fallback Deletion Reconciliation & Chrome Extension Auto-Pilot', async () => {
+    const { execFileSync } = require('child_process');
+    const bookingsSrc = fs.readFileSync(path.join(ROOT, 'js', 'promo-bookings.js'), 'utf8');
+    const promoSrc = fs.readFileSync(path.join(ROOT, 'promo', 'promo.js'), 'utf8');
+    const mirrorSrc = fs.readFileSync(path.join(ROOT, 'js', 'promo-broadcast.js'), 'utf8');
+    const idxHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    const promoHtml = fs.readFileSync(path.join(ROOT, 'promo', 'index.html'), 'utf8');
+    const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+
+    // 1. Parity, stray \n fix, version badges & cache tags
+    assert.strictEqual(promoSrc, mirrorSrc, 'promo/promo.js and js/promo-broadcast.js must remain byte-for-byte identical');
+    assert(!idxHtml.includes('</div>\\n'), 'index.html must not contain stray literal \\n text');
+    assert(idxHtml.includes('id="pmgAppVersionBadge"') && idxHtml.includes('>v121<'), 'index.html version badge must be v121');
+    assert(idxHtml.includes('js/promo-bookings.js?v=20261225_promo_sync_v121'), 'index.html must load v121 promo-bookings.js');
+    assert(promoHtml.includes('id="promoAppVersionBadge"') && promoHtml.includes('>v121<'), 'promo/index.html version badge must be v121');
+    assert(promoHtml.includes('../js/promo-bookings.js?v=20261225_promo_sync_v121'), 'promo/index.html must load v121 promo-bookings.js');
+    assert(promoHtml.includes('promo.js?v=20261225_autopilot_v121'), 'promo/index.html must load v121 promo.js');
+    assert(swSrc.includes('pmg-hub-cache-v121'), 'sw.js must be bumped to pmg-hub-cache-v121');
+
+    // 2. Shared BroadcastChannel + shared localStorage cross-tab sync test (Hub <-> Broadcaster)
+    const sharedStorage = new Map();
+    const sharedChannels = new Map();
+    class MockBroadcastChannel {
+      constructor(name) {
+        this.name = name;
+        this.onmessage = null;
+        if (!sharedChannels.has(name)) sharedChannels.set(name, new Set());
+        sharedChannels.get(name).add(this);
+      }
+      postMessage(data) {
+        const peers = sharedChannels.get(this.name) || new Set();
+        for (const p of peers) {
+          if (p !== this && typeof p.onmessage === 'function') {
+            p.onmessage({ data: JSON.parse(JSON.stringify(data)) });
+          }
+        }
+      }
+      close() {
+        const peers = sharedChannels.get(this.name);
+        if (peers) peers.delete(this);
+      }
+    }
+
+    const legacyCloudDb = new Map();
+    let busyFailuresLeft = 0;
+    let offlineMode = false;
+    const mockFetch = async (url, opts = {}) => {
+      if (offlineMode) throw new Error('Offline simulated');
+      const u = String(url);
+      if (!opts.method || opts.method === 'GET') {
+        if (u.includes('action=getPromoBookings')) {
+          return { ok: true, json: async () => ({ success: false, error: 'Branch not found' }) };
+        }
+        if (u.includes('action=getAppointments') && u.includes('branch=PROMO_BOOKING_KS01')) {
+          // Simulate legacy getAppointments omitting Status === 'DELETED'
+          const visible = Array.from(legacyCloudDb.values()).filter(r => String(r.status || '').toUpperCase() !== 'DELETED');
+          return { ok: true, json: async () => ({ success: true, count: visible.length, appointments: visible }) };
+        }
+        return { ok: true, json: async () => ({ success: true, schedule: {} }) };
+      }
+      const body = JSON.parse(opts.body || '{}');
+      if (busyFailuresLeft > 0) {
+        busyFailuresLeft--;
+        return { ok: true, json: async () => ({ success: false, error: 'BUSY_RETRY: lock busy' }) };
+      }
+      if (body.action === 'updatePromoBookingStatus' || body.action === 'submitPromoBooking') {
+        return { ok: true, json: async () => ({ success: false, error: 'No schedule or recognized action provided.' }) };
+      }
+      if (body.action === 'saveAppointments' && body.branch === 'PROMO_BOOKING_KS01') {
+        (body.appointments || []).forEach(r => legacyCloudDb.set(r.id, r));
+        return { ok: true, json: async () => ({ success: true, count: (body.appointments || []).length }) };
+      }
+      return { ok: true, json: async () => ({ success: false, error: 'Unknown action' }) };
+    };
+
+    const makeSyncSandbox = (containerId) => {
+      const sb = createBrowserSandbox(mockFetch);
+      const listeners = {};
+      const container = { id: containerId, innerHTML: '' };
+      const fbNode = { innerHTML: '', classList: { hidden: true, add(c) { if (c === 'hidden') this.hidden = true; }, remove(c) { if (c === 'hidden') this.hidden = false; } } };
+      sb.ctx.BroadcastChannel = MockBroadcastChannel;
+      sb.ctx.setTimeout = globalThis.setTimeout;
+      sb.ctx.clearTimeout = globalThis.clearTimeout;
+      sb.ctx.setInterval = () => 0;
+      sb.ctx.clearInterval = () => {};
+      sb.ctx.localStorage = {
+        getItem: (k) => sharedStorage.has(k) ? sharedStorage.get(k) : null,
+        setItem: (k, v) => { sharedStorage.set(k, String(v)); },
+        removeItem: (k) => { sharedStorage.delete(k); }
+      };
+      sb.win.addEventListener = (type, fn) => {
+        if (!listeners[type]) listeners[type] = [];
+        listeners[type].push(fn);
+      };
+      sb.doc.getElementById = (id) => (id === containerId ? container : null);
+      sb.doc.querySelectorAll = (sel) => (sel === '.pmg-promo-bookings-feedback' ? [fbNode] : []);
+      sb.doc.visibilityState = 'visible';
+      sb.doc.addEventListener = () => {};
+      vm.runInContext(bookingsSrc, sb.ctx);
+      return { sb, container, fbNode, listeners };
+    };
+
+    const hub = makeSyncSandbox('hubPromoBookingsContainer');
+    const promo = makeSyncSandbox('promoBookingsPanelContainer');
+
+    // Seed cloud row with future server timestamp (+30s clock skew!)
+    const futureIso = new Date(Date.now() + 30000).toISOString();
+    legacyCloudDb.set('PBK-SYNC-1', {
+      id: 'PBK-SYNC-1',
+      patientId: 'oxxymax-seniorcare-28dec2026',
+      patientName: 'Baby ng',
+      patientPhone: '60128581788',
+      branch: 'PROMO_BOOKING_KS01',
+      date: '2026-12-23',
+      time: 'QTY:1',
+      purpose: 'JH NUTRITION® OXXYMAX',
+      service: '116075',
+      pharmacist: 'RM88.80',
+      status: 'Booked',
+      statusUpdatedAt: futureIso,
+      notes: JSON.stringify({ _pmgPromo: 1, branch: 'KS01', campaignId: 'oxxymax-seniorcare-28dec2026', itemCode: '116075', itemName: 'JH NUTRITION® OXXYMAX', unitPrice: 88.8, qty: 1, note: '11.00' }),
+      bookingType: 'promo_item',
+      createdAt: '2026-12-23T00:31:35.304Z',
+      lastUpdated: futureIso
+    });
+    legacyCloudDb.set('PBK-SYNC-2', Object.assign({}, legacyCloudDb.get('PBK-SYNC-1'), { id: 'PBK-SYNC-2', patientName: 'Deleted Remote Test' }));
+
+    hub.sb.win.pmgPromoBookings.initHubBookings();
+    promo.sb.win.pmgPromoBookings.initHubBookings();
+    await new Promise(r => setTimeout(r, 30));
+    await hub.sb.win.pmgPromoBookings.pullBookingsFromCloud(true);
+    await promo.sb.win.pmgPromoBookings.pullBookingsFromCloud(true);
+    assert.strictEqual(hub.sb.win.pmgPromoBookings.getAllBookings().length, 2);
+    assert.strictEqual(promo.sb.win.pmgPromoBookings.getAllBookings().length, 2);
+
+    // Status change in Broadcaster immediately syncs to Hub (0ms via BroadcastChannel) + beats clock skew + retries BUSY_RETRY
+    busyFailuresLeft = 2;
+    const upd1 = await promo.sb.win.pmgPromoBookings.updateBookingStatus('PBK-SYNC-1', 'Confirmed', { retryDelayBaseMs: 5 });
+    assert.strictEqual(upd1.ok, true, 'updateBookingStatus must retry BUSY_RETRY and succeed');
+    assert.strictEqual(hub.sb.win.pmgPromoBookings.getAllBookings().find(b => b.bookingId === 'PBK-SYNC-1').status, 'Confirmed', 'Hub must receive Confirmed status instantaneously via BroadcastChannel');
+    assert(hub.container.innerHTML.includes('Confirmed'), 'Hub DOM must immediately render Confirmed');
+    assert(promo.fbNode.innerHTML.includes('Confirmed'), 'Feedback banner must confirm status sync');
+
+    // Monotonic timestamp check: pulling after status update must NOT revert to Booked
+    const savedRow = legacyCloudDb.get('PBK-SYNC-1');
+    assert(new Date(savedRow.statusUpdatedAt).getTime() > new Date(futureIso).getTime(), 'updateBookingStatus must emit strictly monotonic timestamp beating +30s server clock skew');
+    await hub.sb.win.pmgPromoBookings.pullBookingsFromCloud(true);
+    assert.strictEqual(hub.sb.win.pmgPromoBookings.getAllBookings().find(b => b.bookingId === 'PBK-SYNC-1').status, 'Confirmed', 'Pull must keep Confirmed status despite prior server clock skew');
+
+    // Reverse sync via storage event: Hub changes status to Collected -> Broadcaster receives on storage event
+    const upd2 = await hub.sb.win.pmgPromoBookings.updateBookingStatus('PBK-SYNC-1', 'Collected', { retryDelayBaseMs: 5 });
+    assert.strictEqual(upd2.ok, true);
+    (promo.listeners.storage || []).forEach(fn => fn({ key: 'pmg_promo_bookings_cache_v1' }));
+    assert.strictEqual(promo.sb.win.pmgPromoBookings.getAllBookings().find(b => b.bookingId === 'PBK-SYNC-1').status, 'Collected', 'Broadcaster must sync Collected from Hub immediately');
+
+    // Offline error must NEVER fail silently
+    offlineMode = true;
+    const failUpd = await hub.sb.win.pmgPromoBookings.updateBookingStatus('PBK-SYNC-1', 'Cancelled', { maxAttempts: 1, retryDelayBaseMs: 5 });
+    assert.strictEqual(failUpd.ok, false, 'Offline updateBookingStatus must return ok: false');
+    assert(hub.sb.win.pmgPromoBookings.getLastFeedback().isError === true, 'Offline failure must flag isError in feedback state');
+    assert(hub.fbNode.innerHTML.includes('cloud sync failed'), 'Offline failure must display clear visible error banner');
+    offlineMode = false;
+
+    // Fallback deletion reconciliation: remote deletes PBK-SYNC-2 (legacy getAppointments omits it) -> Hub removes it on pull
+    legacyCloudDb.set('PBK-SYNC-2', Object.assign({}, legacyCloudDb.get('PBK-SYNC-2'), { status: 'DELETED' }));
+    await hub.sb.win.pmgPromoBookings.pullBookingsFromCloud(true);
+    assert(!hub.sb.win.pmgPromoBookings.getAllBookings().some(b => b.bookingId === 'PBK-SYNC-2'), 'Fallback pull must reconcile remote deletion omitted by getAppointments');
+    assert(!promo.sb.win.pmgPromoBookings.getAllBookings().some(b => b.bookingId === 'PBK-SYNC-2'), 'Deletion reconciled on Hub must sync to Broadcaster');
+
+    hub.sb.win.pmgPromoBookings._resetForTest();
+    promo.sb.win.pmgPromoBookings._resetForTest();
+
+    // 3. Auto-Pilot UI & Controller VM tests
+    assert(promoHtml.includes('id="promoAutoPilotCard"') && promoHtml.includes('id="promoAutoPilotToggleBtn"'), 'promo/index.html must include Auto-Pilot control panel');
+    assert(promoHtml.includes('id="promoAutoPilotMinSec"') && promoHtml.includes('id="promoAutoPilotMaxSec"'), 'promo/index.html must include random delay inputs');
+    assert(promoHtml.includes('id="promoAutoPilotSetupModal"') && promoHtml.includes('pmg-wa-autopilot-extension.zip'), 'promo/index.html must include setup modal & zip download');
+
+    const apSb = createBrowserSandbox(mockFetch);
+    const postedMsgs = [];
+    const msgListeners = [];
+    const toastLog = [];
+    apSb.ctx.setTimeout = () => 1;
+    apSb.ctx.clearTimeout = () => {};
+    apSb.ctx.setInterval = () => 1;
+    apSb.ctx.clearInterval = () => {};
+    apSb.win.location = { origin: 'https://williamchai1.github.io', pathname: '/Pharmacy-Branch-Management-Hub/promo/', search: '', hostname: 'williamchai1.github.io' };
+    apSb.win.addEventListener = (t, fn) => { if (t === 'message') msgListeners.push(fn); };
+    apSb.win.postMessage = (msg, origin) => { postedMsgs.push({ msg, origin }); };
+    apSb.win.showPromoToast = (t) => { toastLog.push(t); };
+    apSb.doc.getElementById = () => null;
+    apSb.doc.querySelectorAll = () => [];
+    vm.runInContext(promoSrc, apSb.ctx);
+
+    apSb.win.pmgPromoAutoPilot._resetForTest();
+    apSb.win.initPromoAutoPilot();
+    // Extension PING sent on init
+    assert(postedMsgs.some(m => m.msg && m.msg.source === 'PMG_PROMO_PAGE' && m.msg.type === 'PING'), 'initPromoAutoPilot must PING extension bridge');
+
+    // Simulate PONG handshake from content-promo.js
+    msgListeners.forEach(fn => fn({ origin: 'https://williamchai1.github.io', data: { source: 'PMG_PROMO_EXT', type: 'PONG', version: '1.0.0' } }));
+    assert.strictEqual(apSb.win.pmgPromoAutoPilot.getState().extensionConnected, true, 'PONG must mark extension connected');
+
+    // Delay randomization within [30, 65]
+    for (let i = 0; i < 40; i++) {
+      const d = apSb.win.pmgPromoAutoPilot.computeAutoPilotDelaySeconds();
+      assert(d >= 30 && d <= 65, `Random delay ${d}s must stay within 30–65s`);
+    }
+
+    // Opt-out exclusion + job payload with web.whatsapp.com/send & posterDataUrl
+    apSb.win.promoActiveCampaign = {
+      id: 'ap-test-camp',
+      name: 'AP Test',
+      productName: 'Test Item',
+      customers: [
+        { id: 'c-optout', name: 'Opted Out Buyer', phone: '0128881111', preferredLang: 'bm' },
+        { id: 'c-zh', name: 'Tan Ah Kow', phone: '0167772222', preferredLang: 'zh' },
+        { id: 'c-bm', name: 'Ali Bin Abu', phone: '0193334444', preferredLang: 'bm' }
+      ]
+    };
+    apSb.win.promoComposerState = Object.assign(apSb.win.promoComposerState || {}, {
+      language: 'auto',
+      posterUrlZh: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      posterFileNameZh: 'zh-poster.png',
+      posterUrlBm: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      posterFileNameBm: 'bm-poster.png'
+    });
+    apSb.win.setPhoneOptOut('0128881111', true, { name: 'Opted Out Buyer' });
+    const nextCust = apSb.win.pmgPromoAutoPilot.getNextEligibleAutoPilotCustomer();
+    assert.strictEqual(nextCust.id, 'c-zh', 'Auto-Pilot must skip opted-out customers');
+
+    postedMsgs.length = 0;
+    const startRes = apSb.win.pmgPromoAutoPilot.startPromoAutoPilot();
+    assert.strictEqual(startRes.ok, true);
+    await new Promise(r => setImmediate(r));
+    const jobMsg = postedMsgs.find(m => m.msg && m.msg.type === 'SEND_WHATSAPP_JOB');
+    assert(jobMsg && jobMsg.msg.job, 'Auto-Pilot must emit SEND_WHATSAPP_JOB');
+    assert(jobMsg.msg.job.waWebUrl.startsWith('https://web.whatsapp.com/send?phone='), 'Auto-Pilot must target web.whatsapp.com/send directly');
+    assert.strictEqual(jobMsg.msg.job.attachPoster, true, 'Auto-Pilot must attach poster when enabled');
+    assert(jobMsg.msg.job.posterDataUrl.startsWith('data:image/png;base64,'), 'Job must include PNG posterDataUrl');
+    assert.strictEqual(jobMsg.msg.job.posterFileName, 'zh-poster.png', 'Chinese customer must receive Chinese poster');
+
+    // Simulate JOB_RESULT ok -> marks sent & increments sessionSentCount
+    const jobId1 = jobMsg.msg.job.jobId;
+    apSb.win.pmgPromoAutoPilot.handlePromoAutoPilotJobResult({ jobId: jobId1, ok: true, posterAttached: true });
+    assert.strictEqual(apSb.win.pmgPromoAutoPilot.getState().sessionSentCount, 1);
+    assert.strictEqual(apSb.win.getCustomerSentStatus('ap-test-camp', 'c-zh').sent, true);
+
+    // Simulate next customer returning INVALID_NUMBER -> skipped without crashing
+    await apSb.win.pmgPromoAutoPilot.dispatchNextAutoPilotCustomer();
+    const jobMsg2 = postedMsgs.filter(m => m.msg && m.msg.type === 'SEND_WHATSAPP_JOB').pop();
+    apSb.win.pmgPromoAutoPilot.handlePromoAutoPilotJobResult({ jobId: jobMsg2.msg.job.jobId, ok: false, code: 'INVALID_NUMBER', error: 'Not on WhatsApp' });
+    assert(apSb.win.pmgPromoAutoPilot.getState().skippedIds.includes('c-bm'), 'INVALID_NUMBER must add customer to skippedIds');
+
+    // Simulate WA_NOT_LOGGED_IN -> pauses cleanly with error
+    apSb.win.promoActiveCampaign.customers.push({ id: 'c-3', name: 'Siti Nur', phone: '0135556666', preferredLang: 'bm' });
+    await apSb.win.pmgPromoAutoPilot.dispatchNextAutoPilotCustomer();
+    const jobMsg3 = postedMsgs.filter(m => m.msg && m.msg.type === 'SEND_WHATSAPP_JOB').pop();
+    apSb.win.pmgPromoAutoPilot.handlePromoAutoPilotJobResult({ jobId: jobMsg3.msg.job.jobId, ok: false, code: 'WA_NOT_LOGGED_IN', error: 'Scan QR code first.' });
+    assert.strictEqual(apSb.win.pmgPromoAutoPilot.getState().running, false, 'WA_NOT_LOGGED_IN must pause Auto-Pilot');
+    assert(apSb.win.pmgPromoAutoPilot.getState().lastErrorText.includes('Scan QR code'), 'Pause error must be visible to user');
+
+    // Daily safe quota pause check (zero blocking confirm dialogs)
+    apSb.win.promoAntiBanConfig.mode = 'warmup';
+    for (let i = 0; i < 16; i++) apSb.win.recordPromoOutboundSend('q-' + i, '601200000' + i, 'ap-test-camp');
+    apSb.win.pmgPromoAutoPilot.startPromoAutoPilot();
+    const quotaState = apSb.win.pmgPromoAutoPilot.getState();
+    assert.strictEqual(quotaState.running, false, 'Auto-Pilot must pause cleanly when Daily Safe Quota is reached');
+    assert(quotaState.lastStatusText.includes('Daily Safe Quota'), 'Daily Safe Quota pause message must be clear');
+    apSb.win.pmgPromoAutoPilot._resetForTest();
+
+    // 4. Chrome Extension Manifest V3 static integrity check
+    const extDir = path.join(ROOT, 'promo', 'chrome-extension');
+    const manifest = JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
+    assert.strictEqual(manifest.manifest_version, 3, 'Chrome Extension must be Manifest V3');
+    assert(manifest.action && typeof manifest.action === 'object', 'MV3 manifest must declare action');
+    assert(Array.isArray(manifest.host_permissions) && !manifest.host_permissions.includes('<all_urls>'), 'host_permissions must be scoped (no <all_urls>)');
+    assert(manifest.permissions.includes('tabs') && manifest.permissions.includes('storage'), 'manifest must include tabs & storage permissions');
+
+    // Verify all 3 PNG icons exist with exact pixel dimensions from PNG IHDR header
+    for (const sz of ['16', '48', '128']) {
+      const iconBuf = fs.readFileSync(path.join(extDir, 'icons', `icon-${sz}.png`));
+      assert.strictEqual(iconBuf.slice(0, 8).toString('hex'), '89504e470d0a1a0a', `icon-${sz}.png must be valid PNG`);
+      const w = iconBuf.readUInt32BE(16);
+      const h = iconBuf.readUInt32BE(20);
+      assert.strictEqual(w, Number(sz), `icon-${sz}.png width must be ${sz}px`);
+      assert.strictEqual(h, Number(sz), `icon-${sz}.png height must be ${sz}px`);
+    }
+
+    // Verify zero inline scripts or inline onclick handlers in popup.html
+    const popupHtml = fs.readFileSync(path.join(extDir, 'popup.html'), 'utf8');
+    assert(!/<script(?![^>]*\bsrc=)/i.test(popupHtml), 'popup.html must not contain inline scripts');
+    assert(!/\bonclick\s*=/i.test(popupHtml), 'popup.html must not contain inline onclick handlers');
+
+    // Syntax-check all extension JS files
+    for (const jsFile of ['background.js', 'content-promo.js', 'content-whatsapp.js', 'popup.js']) {
+      execFileSync(process.execPath, ['-c', path.join(extDir, jsFile)], { stdio: 'pipe' });
+    }
+
+    // Verify zip package exists and contains pmg-wa-autopilot-extension/manifest.json
+    const zipPath = path.join(ROOT, 'promo', 'pmg-wa-autopilot-extension.zip');
+    assert(fs.existsSync(zipPath), 'promo/pmg-wa-autopilot-extension.zip must exist');
+    const zipList = execFileSync('python3', ['-c', `import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print('\\n'.join(z.namelist()))`, zipPath], { encoding: 'utf8' });
+    assert(zipList.includes('pmg-wa-autopilot-extension/manifest.json'), 'zip must contain pmg-wa-autopilot-extension/manifest.json');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

@@ -794,6 +794,9 @@ function initPromoBroadcastModule() {
   renderPromoBroadcastUI();
   renderPromoAntiBanShieldUI();
   renderPromoBookingConfigCard();
+  if (typeof initPromoAutoPilot === 'function') {
+    initPromoAutoPilot();
+  }
   if (typeof window !== 'undefined' && window.pmgPromoBookings && typeof window.pmgPromoBookings.initHubBookings === 'function') {
     window.pmgPromoBookings.initHubBookings();
   }
@@ -6282,3 +6285,659 @@ if (typeof window !== 'undefined') {
   window.getPromoTombstoneTs = getPromoTombstoneTs;
   window.clearPromoTombstone = clearPromoTombstone;
 }
+
+// ─── v121: CHROME EXTENSION AUTO-PILOT (AUTO-CLICK + POSTER PASTE & SEND) ─────
+const STORAGE_PROMO_AUTOPILOT = 'pmg_promo_autopilot_cfg_v1';
+const PROMO_AP_PAGE_SOURCE = 'PMG_PROMO_PAGE';
+const PROMO_AP_EXT_SOURCE = 'PMG_PROMO_EXT';
+
+let promoAutoPilotConfig = {
+  minSec: 30,
+  maxSec: 65,
+  attachPoster: true
+};
+
+const promoAutoPilotState = {
+  extensionConnected: false,
+  extensionVersion: '',
+  running: false,
+  paused: false,
+  busy: false,
+  activeJobId: '',
+  activeCustomerId: '',
+  activeCleanPhone: '',
+  activeCampaignId: '',
+  countdownSec: 0,
+  countdownTimerId: null,
+  jobTimeoutId: null,
+  bridgeBound: false,
+  skippedIds: new Set(),
+  sessionSentCount: 0,
+  currentCustomerName: '',
+  lastStatusText: '',
+  lastErrorText: ''
+};
+
+function getAutoPilotTargetOrigin() {
+  try {
+    if (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null') {
+      return window.location.origin;
+    }
+  } catch (_) {}
+  return '*';
+}
+
+function clampAutoPilotDelayRange(minRaw, maxRaw) {
+  let minSec = parseInt(minRaw, 10);
+  let maxSec = parseInt(maxRaw, 10);
+  if (!Number.isFinite(minSec)) minSec = 30;
+  if (!Number.isFinite(maxSec)) maxSec = 65;
+  minSec = Math.max(15, Math.min(180, minSec));
+  maxSec = Math.max(15, Math.min(300, maxSec));
+  if (maxSec < minSec) maxSec = minSec;
+  return { minSec, maxSec };
+}
+
+function loadPromoAutoPilotConfig() {
+  try {
+    const raw = localStorage.getItem(STORAGE_PROMO_AUTOPILOT);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        const range = clampAutoPilotDelayRange(parsed.minSec, parsed.maxSec);
+        promoAutoPilotConfig = {
+          minSec: range.minSec,
+          maxSec: range.maxSec,
+          attachPoster: parsed.attachPoster !== false
+        };
+      }
+    }
+  } catch (_) {}
+  return promoAutoPilotConfig;
+}
+
+function savePromoAutoPilotConfig() {
+  try {
+    localStorage.setItem(STORAGE_PROMO_AUTOPILOT, JSON.stringify(promoAutoPilotConfig));
+  } catch (_) {}
+}
+
+function updatePromoAutoPilotSettings() {
+  if (typeof document !== 'undefined') {
+    const minEl = document.getElementById('promoAutoPilotMinSec');
+    const maxEl = document.getElementById('promoAutoPilotMaxSec');
+    const posterEl = document.getElementById('promoAutoPilotAttachPoster');
+    const range = clampAutoPilotDelayRange(
+      minEl ? minEl.value : promoAutoPilotConfig.minSec,
+      maxEl ? maxEl.value : promoAutoPilotConfig.maxSec
+    );
+    promoAutoPilotConfig.minSec = range.minSec;
+    promoAutoPilotConfig.maxSec = range.maxSec;
+    if (posterEl) promoAutoPilotConfig.attachPoster = Boolean(posterEl.checked);
+    if (minEl) minEl.value = String(range.minSec);
+    if (maxEl) maxEl.value = String(range.maxSec);
+  }
+  savePromoAutoPilotConfig();
+  renderPromoAutoPilotUI();
+}
+window.updatePromoAutoPilotSettings = updatePromoAutoPilotSettings;
+
+function clearAutoPilotTimers() {
+  if (promoAutoPilotState.countdownTimerId) {
+    try { clearInterval(promoAutoPilotState.countdownTimerId); } catch (_) {}
+    promoAutoPilotState.countdownTimerId = null;
+  }
+  if (promoAutoPilotState.jobTimeoutId) {
+    try { clearTimeout(promoAutoPilotState.jobTimeoutId); } catch (_) {}
+    promoAutoPilotState.jobTimeoutId = null;
+  }
+}
+
+function computeAutoPilotDelaySeconds() {
+  const { minSec, maxSec } = clampAutoPilotDelayRange(promoAutoPilotConfig.minSec, promoAutoPilotConfig.maxSec);
+  return minSec + Math.floor(Math.random() * (maxSec - minSec + 1));
+}
+
+function getNextEligibleAutoPilotCustomer() {
+  if (!promoActiveCampaign) return null;
+  const campaignId = promoActiveCampaign.id;
+  const customers = Array.isArray(promoActiveCampaign.customers) ? promoActiveCampaign.customers : [];
+  const langFilter = (typeof promoFilter !== 'undefined' && promoFilter.language) ? promoFilter.language : 'all';
+  const pool = langFilter === 'all'
+    ? customers
+    : customers.filter(c => {
+        const cls = getCustomerClassifiedLanguage(c);
+        return langFilter === 'zh' ? cls === 'zh' : cls !== 'zh';
+      });
+  return pool.find(c => {
+    if (!c || promoAutoPilotState.skippedIds.has(c.id)) return false;
+    const st = getCustomerSentStatus(campaignId, c.id);
+    const val = validatePhoneNumber(c.phone);
+    return (!st || !st.sent) && val.valid && !isCustomerOptedOut(c);
+  }) || null;
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve) => {
+    if (!blob) return resolve('');
+    if (typeof FileReader !== 'function') return resolve('');
+    try {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(blob);
+    } catch (_) {
+      resolve('');
+    }
+  });
+}
+
+function renderPromoAutoPilotUI() {
+  if (typeof document === 'undefined') return;
+  const badge = document.getElementById('promoAutoPilotExtBadge');
+  const toggleBtn = document.getElementById('promoAutoPilotToggleBtn');
+  const stopBtn = document.getElementById('promoAutoPilotStopBtn');
+  const minEl = document.getElementById('promoAutoPilotMinSec');
+  const maxEl = document.getElementById('promoAutoPilotMaxSec');
+  const posterEl = document.getElementById('promoAutoPilotAttachPoster');
+  const banner = document.getElementById('promoAutoPilotStatusBanner');
+
+  if (minEl && minEl.value !== String(promoAutoPilotConfig.minSec)) minEl.value = String(promoAutoPilotConfig.minSec);
+  if (maxEl && maxEl.value !== String(promoAutoPilotConfig.maxSec)) maxEl.value = String(promoAutoPilotConfig.maxSec);
+  if (posterEl) posterEl.checked = Boolean(promoAutoPilotConfig.attachPoster);
+
+  if (badge) {
+    if (promoAutoPilotState.extensionConnected) {
+      badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300';
+      badge.textContent = `🟢 Chrome Helper Connected${promoAutoPilotState.extensionVersion ? ' (v' + promoAutoPilotState.extensionVersion + ')' : ''}`;
+    } else {
+      badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200';
+      badge.textContent = '⚪ Chrome Helper Not Installed';
+    }
+  }
+
+  if (toggleBtn) {
+    if (promoAutoPilotState.running) {
+      toggleBtn.className = 'px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-xs flex items-center gap-1.5 shadow-2xs transition cursor-pointer';
+      toggleBtn.innerHTML = '<i class="fa-solid fa-pause"></i> <span>Pause Auto-Pilot</span>';
+    } else if (promoAutoPilotState.paused) {
+      toggleBtn.className = 'px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-xs flex items-center gap-1.5 shadow-2xs transition cursor-pointer';
+      toggleBtn.innerHTML = '<i class="fa-solid fa-play"></i> <span>Resume Auto-Pilot</span>';
+    } else {
+      toggleBtn.className = 'px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-xs flex items-center gap-1.5 shadow-2xs transition cursor-pointer';
+      toggleBtn.innerHTML = '<i class="fa-solid fa-play"></i> <span>Start Auto-Pilot</span>';
+    }
+  }
+
+  if (stopBtn) {
+    if (promoAutoPilotState.running || promoAutoPilotState.paused || promoAutoPilotState.busy) {
+      stopBtn.classList.remove('hidden');
+    } else {
+      stopBtn.classList.add('hidden');
+    }
+  }
+
+  if (banner) {
+    if (promoAutoPilotState.lastErrorText) {
+      banner.className = 'text-[11px] font-bold text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2';
+      banner.textContent = promoAutoPilotState.lastErrorText;
+    } else if (promoAutoPilotState.running && promoAutoPilotState.busy) {
+      banner.className = 'text-[11px] font-bold text-teal-900 bg-teal-50 border border-teal-200 rounded-xl px-3 py-2';
+      banner.textContent = promoAutoPilotState.lastStatusText || `Sending to ${promoAutoPilotState.currentCustomerName || 'next customer'} in WhatsApp Web...`;
+    } else if (promoAutoPilotState.running && promoAutoPilotState.countdownSec > 0) {
+      banner.className = 'text-[11px] font-bold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2';
+      banner.textContent = `⏳ Next send in ${promoAutoPilotState.countdownSec}s (random ${promoAutoPilotConfig.minSec}–${promoAutoPilotConfig.maxSec}s anti-ban delay) · Sent this session: ${promoAutoPilotState.sessionSentCount}`;
+    } else if (promoAutoPilotState.lastStatusText) {
+      banner.className = 'text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2';
+      banner.textContent = promoAutoPilotState.lastStatusText;
+    } else {
+      banner.className = 'text-[11px] font-semibold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2';
+      banner.textContent = promoAutoPilotState.extensionConnected
+        ? `Ready. Click Start Auto-Pilot to send with random ${promoAutoPilotConfig.minSec}–${promoAutoPilotConfig.maxSec}s pacing & ${promoAutoPilotConfig.attachPoster ? 'auto-pasted posters' : 'text-only mode'}.`
+        : 'Ready. Install the Chrome Helper once per PC (laptop / outlet counter) to enable automatic poster paste & send.';
+    }
+  }
+}
+
+function openPromoAutoPilotSetupModal() {
+  if (typeof document === 'undefined') return;
+  const modal = document.getElementById('promoAutoPilotSetupModal');
+  if (modal) modal.classList.remove('hidden');
+}
+window.openPromoAutoPilotSetupModal = openPromoAutoPilotSetupModal;
+
+function closePromoAutoPilotSetupModal() {
+  if (typeof document === 'undefined') return;
+  const modal = document.getElementById('promoAutoPilotSetupModal');
+  if (modal) modal.classList.add('hidden');
+}
+window.closePromoAutoPilotSetupModal = closePromoAutoPilotSetupModal;
+
+function pingPromoAutoPilotExtension(showFeedback = false) {
+  if (typeof window === 'undefined' || typeof window.postMessage !== 'function') return;
+  try {
+    window.postMessage({ source: PROMO_AP_PAGE_SOURCE, type: 'PING' }, getAutoPilotTargetOrigin());
+  } catch (_) {}
+  if (showFeedback && typeof setTimeout === 'function') {
+    setTimeout(() => {
+      if (promoAutoPilotState.extensionConnected) {
+        showPromoToast(`🟢 PMG Chrome Helper connected (v${promoAutoPilotState.extensionVersion || '1.0.0'})!`);
+      } else {
+        showPromoToast('⚠️ Chrome Helper not detected yet. Load unpacked folder at chrome://extensions, then refresh this page.');
+      }
+      renderPromoAutoPilotUI();
+    }, 350);
+  }
+}
+window.pingPromoAutoPilotExtension = pingPromoAutoPilotExtension;
+
+function startAutoPilotCountdown(seconds, onComplete) {
+  if (promoAutoPilotState.countdownTimerId) {
+    try { clearInterval(promoAutoPilotState.countdownTimerId); } catch (_) {}
+    promoAutoPilotState.countdownTimerId = null;
+  }
+  const secs = Math.max(0, Math.round(Number(seconds) || 0));
+  promoAutoPilotState.countdownSec = secs;
+  renderPromoAutoPilotUI();
+  if (secs <= 0) {
+    if (typeof onComplete === 'function') onComplete();
+    return;
+  }
+  promoAutoPilotState.countdownTimerId = setInterval(() => {
+    if (!promoAutoPilotState.running) {
+      clearInterval(promoAutoPilotState.countdownTimerId);
+      promoAutoPilotState.countdownTimerId = null;
+      return;
+    }
+    promoAutoPilotState.countdownSec = Math.max(0, promoAutoPilotState.countdownSec - 1);
+    renderPromoAutoPilotUI();
+    if (promoAutoPilotState.countdownSec <= 0) {
+      clearInterval(promoAutoPilotState.countdownTimerId);
+      promoAutoPilotState.countdownTimerId = null;
+      if (typeof onComplete === 'function') onComplete();
+    }
+  }, 1000);
+}
+
+async function dispatchNextAutoPilotCustomer() {
+  if (!promoAutoPilotState.running || promoAutoPilotState.busy) return { ok: false, skipped: true };
+  if (!promoActiveCampaign) {
+    promoAutoPilotState.running = false;
+    promoAutoPilotState.paused = true;
+    promoAutoPilotState.lastErrorText = '⚠️ No active campaign loaded. Select a campaign first.';
+    renderPromoAutoPilotUI();
+    return { ok: false, error: 'no_campaign' };
+  }
+
+  // Enforce Daily Safe Quota cleanly (ZERO blocking confirm dialogs!)
+  const modeKey = (promoAntiBanConfig && ANTI_BAN_MODES[promoAntiBanConfig.mode]) ? promoAntiBanConfig.mode : 'warmup';
+  if (modeKey !== 'off') {
+    const stats = getTodayPromoSendStats();
+    if (stats.count >= stats.dailyCap) {
+      clearAutoPilotTimers();
+      promoAutoPilotState.running = false;
+      promoAutoPilotState.paused = true;
+      promoAutoPilotState.countdownSec = 0;
+      promoAutoPilotState.lastErrorText = '';
+      promoAutoPilotState.lastStatusText = `🛡️ Auto-Pilot paused — Daily Safe Quota reached (${stats.count} / ${stats.dailyCap}). Resume tomorrow or switch Anti-Ban mode.`;
+      renderPromoAutoPilotUI();
+      showPromoToast(promoAutoPilotState.lastStatusText);
+      return { ok: false, paused: true, reason: 'daily_quota' };
+    }
+  }
+
+  const cust = getNextEligibleAutoPilotCustomer();
+  if (!cust) {
+    clearAutoPilotTimers();
+    promoAutoPilotState.running = false;
+    promoAutoPilotState.paused = false;
+    promoAutoPilotState.busy = false;
+    promoAutoPilotState.countdownSec = 0;
+    promoAutoPilotState.lastErrorText = '';
+    promoAutoPilotState.lastStatusText = `🎉 Auto-Pilot complete! All eligible customers contacted (${promoAutoPilotState.sessionSentCount} sent this session).`;
+    renderPromoAutoPilotUI();
+    showPromoToast(promoAutoPilotState.lastStatusText);
+    return { ok: true, done: true };
+  }
+
+  const val = validatePhoneNumber(cust.phone);
+  if (!val.valid) {
+    promoAutoPilotState.skippedIds.add(cust.id);
+    return dispatchNextAutoPilotCustomer();
+  }
+
+  promoAutoPilotState.busy = true;
+  promoAutoPilotState.lastErrorText = '';
+  promoAutoPilotState.currentCustomerName = formatTitleCase(cust.name || cust.phone);
+  const effLang = getCustomerEffectiveLanguage(cust);
+  promoAutoPilotState.lastStatusText = `🚀 Sending to ${promoAutoPilotState.currentCustomerName} (${val.cleanPhone})${promoAutoPilotConfig.attachPoster ? ' with matching poster' : ''}...`;
+  renderPromoAutoPilotUI();
+
+  // Build personalized anti-ban message & shorten URLs if helper is available
+  let finalMsg = generatePersonalizedMessage(cust).replace(/\uFFFD/g, '•');
+  if (typeof window !== 'undefined' && typeof window.pmgApplyCachedShortUrlsToMessage === 'function') {
+    finalMsg = window.pmgApplyCachedShortUrlsToMessage(finalMsg);
+  }
+  if (typeof window !== 'undefined' && typeof window.pmgShortenUrlsInMessage === 'function') {
+    try {
+      finalMsg = await window.pmgShortenUrlsInMessage(finalMsg, { timeoutMs: 2800 });
+    } catch (_) {}
+  }
+  if (typeof window !== 'undefined' && typeof window.sanitizeWhatsAppMessage === 'function') {
+    finalMsg = window.sanitizeWhatsAppMessage(finalMsg);
+  }
+
+  // Always target web.whatsapp.com directly so Chrome skips OS WhatsApp Desktop launcher prompts
+  const waWebUrl = `https://web.whatsapp.com/send?phone=${encodeURIComponent(val.cleanPhone)}&text=${encodeURIComponent(finalMsg)}`;
+
+  // Resolve exact language-matched PNG poster data URL if enabled
+  let posterDataUrl = '';
+  let posterFileName = 'promo-poster.png';
+  let langLabel = effLang === 'zh' ? '🇨🇳 华语' : '🇲🇾🇬🇧 EN/BM';
+  if (promoAutoPilotConfig.attachPoster) {
+    try {
+      const posterInfo = getPosterForLanguage(effLang);
+      if (posterInfo) {
+        langLabel = posterInfo.langSlot === 'zh' ? '🇨🇳 华语' : '🇲🇾🇬🇧 EN/BM';
+        posterFileName = posterInfo.fileName || (posterInfo.langSlot === 'zh' ? 'promo-poster-zh.png' : 'promo-poster-en.png');
+        let blob = posterInfo.blob;
+        if (!blob && posterInfo.rawUrl && !String(posterInfo.rawUrl).startsWith('data:image/')) {
+          blob = await preparePosterBlobForSlot(posterInfo.langSlot, posterInfo.rawUrl);
+        }
+        if (blob) {
+          posterDataUrl = await blobToDataUrl(blob);
+        }
+        if (!posterDataUrl && posterInfo.rawUrl && String(posterInfo.rawUrl).startsWith('data:image/')) {
+          posterDataUrl = String(posterInfo.rawUrl);
+        }
+      }
+    } catch (_) {}
+  }
+
+  const jobId = 'AP-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+  promoAutoPilotState.activeJobId = jobId;
+  promoAutoPilotState.activeCustomerId = cust.id;
+  promoAutoPilotState.activeCleanPhone = val.cleanPhone;
+  promoAutoPilotState.activeCampaignId = promoActiveCampaign.id;
+
+  const job = {
+    jobId,
+    phone: val.cleanPhone,
+    customerName: promoAutoPilotState.currentCustomerName,
+    message: finalMsg,
+    waWebUrl,
+    attachPoster: Boolean(promoAutoPilotConfig.attachPoster && posterDataUrl),
+    posterDataUrl,
+    posterFileName,
+    langLabel
+  };
+
+  if (promoAutoPilotState.jobTimeoutId) {
+    try { clearTimeout(promoAutoPilotState.jobTimeoutId); } catch (_) {}
+  }
+  if (typeof setTimeout === 'function') {
+    promoAutoPilotState.jobTimeoutId = setTimeout(() => {
+      handlePromoAutoPilotJobResult({
+        jobId,
+        ok: false,
+        code: 'TIMEOUT',
+        error: 'Timed out waiting for WhatsApp Web tab response (65s). Check WhatsApp Web and click Resume.'
+      });
+    }, 65000);
+  }
+
+  if (typeof window !== 'undefined' && typeof window.postMessage === 'function') {
+    window.postMessage({ source: PROMO_AP_PAGE_SOURCE, type: 'SEND_WHATSAPP_JOB', job }, getAutoPilotTargetOrigin());
+  }
+  renderPromoAutoPilotUI();
+  return { ok: true, job };
+}
+
+function handlePromoAutoPilotJobResult(data) {
+  if (!data || !promoAutoPilotState.activeJobId) return;
+  if (data.jobId && data.jobId !== promoAutoPilotState.activeJobId) return;
+
+  if (promoAutoPilotState.jobTimeoutId) {
+    try { clearTimeout(promoAutoPilotState.jobTimeoutId); } catch (_) {}
+    promoAutoPilotState.jobTimeoutId = null;
+  }
+
+  const custId = promoAutoPilotState.activeCustomerId;
+  const cleanPhone = promoAutoPilotState.activeCleanPhone;
+  const campaignId = promoAutoPilotState.activeCampaignId;
+  const custName = promoAutoPilotState.currentCustomerName || 'Customer';
+
+  promoAutoPilotState.busy = false;
+  promoAutoPilotState.activeJobId = '';
+
+  if (data.ok === true) {
+    promoAutoPilotState.lastErrorText = '';
+    promoAutoPilotState.sessionSentCount += 1;
+    recordPromoOutboundSend(custId, cleanPhone, campaignId);
+    setCustomerSentStatus(campaignId, custId, true);
+    if (typeof updateSingleCustomerRowInTable === 'function') updateSingleCustomerRowInTable(custId);
+    if (typeof renderPromoKpis === 'function') renderPromoKpis();
+    if (typeof renderPromoChatPreview === 'function') renderPromoChatPreview();
+    if (typeof renderPromoAntiBanShieldUI === 'function') renderPromoAntiBanShieldUI();
+
+    showPromoToast(`✅ Auto-Pilot sent${data.posterAttached ? ' poster + text' : ''} to ${custName}!`);
+
+    if (!promoAutoPilotState.running) {
+      promoAutoPilotState.lastStatusText = `✅ Last sent to ${custName}. Auto-Pilot paused.`;
+      renderPromoAutoPilotUI();
+      return;
+    }
+
+    // Check daily quota right after send before scheduling next customer
+    const modeKey = (promoAntiBanConfig && ANTI_BAN_MODES[promoAntiBanConfig.mode]) ? promoAntiBanConfig.mode : 'warmup';
+    if (modeKey !== 'off') {
+      const stats = getTodayPromoSendStats();
+      if (stats.count >= stats.dailyCap) {
+        clearAutoPilotTimers();
+        promoAutoPilotState.running = false;
+        promoAutoPilotState.paused = true;
+        promoAutoPilotState.countdownSec = 0;
+        promoAutoPilotState.lastStatusText = `🛡️ Auto-Pilot paused — Daily Safe Quota reached (${stats.count} / ${stats.dailyCap}).`;
+        renderPromoAutoPilotUI();
+        showPromoToast(promoAutoPilotState.lastStatusText);
+        return;
+      }
+    }
+
+    const delaySec = computeAutoPilotDelaySeconds();
+    promoAutoPilotState.lastStatusText = `✅ Sent to ${custName}. Waiting ${delaySec}s before next customer...`;
+    startAutoPilotCountdown(delaySec, () => {
+      dispatchNextAutoPilotCustomer();
+    });
+    return;
+  }
+
+  if (data.code === 'INVALID_NUMBER') {
+    if (custId) promoAutoPilotState.skippedIds.add(custId);
+    promoAutoPilotState.lastErrorText = '';
+    promoAutoPilotState.lastStatusText = `⚠️ Skipped ${custName} (not registered on WhatsApp). Continuing in 5s...`;
+    showPromoToast(promoAutoPilotState.lastStatusText);
+    if (promoAutoPilotState.running) {
+      startAutoPilotCountdown(5, () => {
+        dispatchNextAutoPilotCustomer();
+      });
+    } else {
+      renderPromoAutoPilotUI();
+    }
+    return;
+  }
+
+  // Pause cleanly on WA_NOT_LOGGED_IN, POSTER_ATTACH_FAILED, TAB_CLOSED, TIMEOUT, etc.
+  clearAutoPilotTimers();
+  promoAutoPilotState.running = false;
+  promoAutoPilotState.paused = true;
+  promoAutoPilotState.countdownSec = 0;
+  promoAutoPilotState.lastErrorText = `⚠️ Auto-Pilot paused: ${data.error || 'WhatsApp Web error occurred.'}`;
+  showPromoToast(promoAutoPilotState.lastErrorText);
+  renderPromoAutoPilotUI();
+}
+
+function bindPromoAutoPilotBridge() {
+  if (promoAutoPilotState.bridgeBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  promoAutoPilotState.bridgeBound = true;
+  window.addEventListener('message', (ev) => {
+    const data = ev && ev.data;
+    if (!data || data.source !== PROMO_AP_EXT_SOURCE) return;
+    const expectedOrigin = getAutoPilotTargetOrigin();
+    if (expectedOrigin !== '*' && ev.origin && ev.origin !== expectedOrigin) return;
+
+    if (data.type === 'PONG') {
+      promoAutoPilotState.extensionConnected = true;
+      promoAutoPilotState.extensionVersion = String(data.version || '1.0.0');
+      renderPromoAutoPilotUI();
+      return;
+    }
+    if (data.type === 'JOB_RESULT') {
+      handlePromoAutoPilotJobResult(data);
+      return;
+    }
+    if (data.type === 'ABORTED') {
+      clearAutoPilotTimers();
+      promoAutoPilotState.running = false;
+      promoAutoPilotState.paused = true;
+      promoAutoPilotState.busy = false;
+      promoAutoPilotState.activeJobId = '';
+      promoAutoPilotState.countdownSec = 0;
+      promoAutoPilotState.lastStatusText = '⏸️ Auto-Pilot stopped from extension.';
+      renderPromoAutoPilotUI();
+    }
+  });
+}
+
+function startPromoAutoPilot() {
+  if (!promoAutoPilotState.extensionConnected) {
+    promoAutoPilotState.lastErrorText = '⚠️ Install & enable the PMG Chrome Helper extension first so Chrome can paste posters into WhatsApp Web.';
+    renderPromoAutoPilotUI();
+    showPromoToast(promoAutoPilotState.lastErrorText);
+    openPromoAutoPilotSetupModal();
+    return { ok: false, reason: 'extension_missing' };
+  }
+  updatePromoAutoPilotSettings();
+  const modeKey = (promoAntiBanConfig && ANTI_BAN_MODES[promoAntiBanConfig.mode]) ? promoAntiBanConfig.mode : 'warmup';
+  if (modeKey !== 'off') {
+    const stats = getTodayPromoSendStats();
+    if (stats.count >= stats.dailyCap) {
+      clearAutoPilotTimers();
+      promoAutoPilotState.running = false;
+      promoAutoPilotState.paused = true;
+      promoAutoPilotState.countdownSec = 0;
+      promoAutoPilotState.lastErrorText = '';
+      promoAutoPilotState.lastStatusText = `🛡️ Auto-Pilot paused — Daily Safe Quota reached (${stats.count} / ${stats.dailyCap}). Resume tomorrow or switch Anti-Ban mode.`;
+      renderPromoAutoPilotUI();
+      showPromoToast(promoAutoPilotState.lastStatusText);
+      return { ok: false, paused: true, reason: 'daily_quota' };
+    }
+  }
+  promoAutoPilotState.running = true;
+  promoAutoPilotState.paused = false;
+  promoAutoPilotState.lastErrorText = '';
+  const remSec = (typeof getRemainingCooldownSeconds === 'function') ? getRemainingCooldownSeconds() : 0;
+  if (remSec > 0) {
+    promoAutoPilotState.lastStatusText = `⏳ Waiting ${remSec}s cooldown before starting Auto-Pilot...`;
+    startAutoPilotCountdown(remSec, () => {
+      dispatchNextAutoPilotCustomer();
+    });
+  } else {
+    dispatchNextAutoPilotCustomer();
+  }
+  renderPromoAutoPilotUI();
+  return { ok: true };
+}
+
+function pausePromoAutoPilot() {
+  clearAutoPilotTimers();
+  const wasBusy = promoAutoPilotState.busy;
+  promoAutoPilotState.running = false;
+  promoAutoPilotState.paused = true;
+  promoAutoPilotState.countdownSec = 0;
+  promoAutoPilotState.lastStatusText = `⏸️ Auto-Pilot paused (Sent this session: ${promoAutoPilotState.sessionSentCount}).`;
+  if (wasBusy && typeof window !== 'undefined' && typeof window.postMessage === 'function') {
+    window.postMessage({ source: PROMO_AP_PAGE_SOURCE, type: 'ABORT_JOB' }, getAutoPilotTargetOrigin());
+    promoAutoPilotState.busy = false;
+    promoAutoPilotState.activeJobId = '';
+  }
+  renderPromoAutoPilotUI();
+}
+
+function stopPromoAutoPilot() {
+  clearAutoPilotTimers();
+  promoAutoPilotState.running = false;
+  promoAutoPilotState.paused = false;
+  promoAutoPilotState.busy = false;
+  promoAutoPilotState.activeJobId = '';
+  promoAutoPilotState.countdownSec = 0;
+  promoAutoPilotState.lastErrorText = '';
+  promoAutoPilotState.lastStatusText = `⏹️ Auto-Pilot stopped (Sent this session: ${promoAutoPilotState.sessionSentCount}).`;
+  if (typeof window !== 'undefined' && typeof window.postMessage === 'function') {
+    window.postMessage({ source: PROMO_AP_PAGE_SOURCE, type: 'ABORT_JOB' }, getAutoPilotTargetOrigin());
+  }
+  renderPromoAutoPilotUI();
+}
+window.stopPromoAutoPilot = stopPromoAutoPilot;
+
+function togglePromoAutoPilot() {
+  if (promoAutoPilotState.running) {
+    pausePromoAutoPilot();
+    return { ok: true, running: false };
+  }
+  return startPromoAutoPilot();
+}
+window.togglePromoAutoPilot = togglePromoAutoPilot;
+
+function initPromoAutoPilot() {
+  loadPromoAutoPilotConfig();
+  bindPromoAutoPilotBridge();
+  renderPromoAutoPilotUI();
+  pingPromoAutoPilotExtension(false);
+  if (typeof setTimeout === 'function') {
+    setTimeout(() => {
+      if (!promoAutoPilotState.extensionConnected) pingPromoAutoPilotExtension(false);
+    }, 600);
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.initPromoAutoPilot = initPromoAutoPilot;
+  window.pmgPromoAutoPilot = {
+    getState: () => Object.assign({}, promoAutoPilotState, { skippedIds: Array.from(promoAutoPilotState.skippedIds) }),
+    getConfig: () => Object.assign({}, promoAutoPilotConfig),
+    setExtensionConnectedForTest: (connected, version = '1.0.0') => {
+      promoAutoPilotState.extensionConnected = Boolean(connected);
+      promoAutoPilotState.extensionVersion = version;
+      renderPromoAutoPilotUI();
+    },
+    getNextEligibleAutoPilotCustomer,
+    computeAutoPilotDelaySeconds,
+    dispatchNextAutoPilotCustomer,
+    handlePromoAutoPilotJobResult,
+    startPromoAutoPilot,
+    pausePromoAutoPilot,
+    stopPromoAutoPilot,
+    _resetForTest: () => {
+      clearAutoPilotTimers();
+      promoAutoPilotConfig = { minSec: 30, maxSec: 65, attachPoster: true };
+      promoAutoPilotState.extensionConnected = false;
+      promoAutoPilotState.extensionVersion = '';
+      promoAutoPilotState.running = false;
+      promoAutoPilotState.paused = false;
+      promoAutoPilotState.busy = false;
+      promoAutoPilotState.activeJobId = '';
+      promoAutoPilotState.activeCustomerId = '';
+      promoAutoPilotState.activeCleanPhone = '';
+      promoAutoPilotState.activeCampaignId = '';
+      promoAutoPilotState.countdownSec = 0;
+      promoAutoPilotState.bridgeBound = false;
+      promoAutoPilotState.skippedIds = new Set();
+      promoAutoPilotState.sessionSentCount = 0;
+      promoAutoPilotState.currentCustomerName = '';
+      promoAutoPilotState.lastStatusText = '';
+      promoAutoPilotState.lastErrorText = '';
+    }
+  };
+}
+

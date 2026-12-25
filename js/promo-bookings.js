@@ -23,6 +23,8 @@
   const PMG_PDPA_FORBIDDEN_SET = new Set(PMG_PDPA_FORBIDDEN_CLOUD_FIELDS.map(k => k.toLowerCase()));
 
   const ALLOWED_STATUSES = ['Booked', 'Confirmed', 'Collected', 'Cancelled', 'DELETED'];
+  const BROADCAST_CHANNEL_NAME = 'pmg_promo_bookings_sync_v1';
+  const INSTANCE_ID = 'pb_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
 
   let bookingsMap = {};       // { [bookingId]: CanonicalBooking }
   let tombstonesMap = {};     // { [bookingId]: isoTimestamp }
@@ -33,6 +35,11 @@
   let isSyncing = false;
   let autoListenersBound = false;
   let pollTimerId = null;
+  let broadcastChannel = null;
+  let pendingWrites = {};     // { [bookingId]: { status, updatedAtMs, startedAtMs } }
+  let syncedFromCloudIds = new Set();
+  let lastFeedback = { text: '', isError: false, atMs: 0 };
+  let feedbackTimerId = null;
 
   const uiState = {
     search: '',
@@ -231,73 +238,203 @@
     });
   }
 
-  function loadLocalCache() {
+  function recordMaxMs(rec) {
+    if (!rec || typeof rec !== 'object') return 0;
+    return Math.max(parseIsoMs(rec.updatedAt), parseIsoMs(rec.statusUpdatedAt), parseIsoMs(rec.createdAt));
+  }
+
+  function mergeIncomingState(incomingBookingsMap, incomingTombstonesMap, incomingLastSyncIso) {
+    let changed = false;
+
+    if (incomingTombstonesMap && typeof incomingTombstonesMap === 'object' && !Array.isArray(incomingTombstonesMap)) {
+      Object.keys(incomingTombstonesMap).forEach(id => {
+        if (!id) return;
+        const tombIso = String(incomingTombstonesMap[id] || '').trim();
+        const incTombMs = parseIsoMs(tombIso);
+        if (!incTombMs) return;
+        const pending = pendingWrites[id];
+        if (pending && Date.now() - pending.startedAtMs < 30000 && pending.updatedAtMs > incTombMs) return;
+        const curTombMs = parseIsoMs(tombstonesMap[id]);
+        if (incTombMs >= curTombMs) {
+          if (tombstonesMap[id] !== tombIso) {
+            tombstonesMap[id] = tombIso;
+            changed = true;
+          }
+          const existing = bookingsMap[id];
+          if (existing && incTombMs >= recordMaxMs(existing)) {
+            delete bookingsMap[id];
+            changed = true;
+          }
+        }
+      });
+    }
+
+    if (incomingBookingsMap && typeof incomingBookingsMap === 'object' && !Array.isArray(incomingBookingsMap)) {
+      Object.keys(incomingBookingsMap).forEach(id => {
+        const raw = incomingBookingsMap[id];
+        if (!raw || typeof raw !== 'object') return;
+        const rec = sanitizePromoBookingForCloud(raw);
+        if (!rec.bookingId) return;
+
+        const recMs = recordMaxMs(rec);
+        const pending = pendingWrites[rec.bookingId];
+        if (pending && Date.now() - pending.startedAtMs < 30000 && pending.updatedAtMs > recMs) return;
+
+        const tombMs = parseIsoMs(tombstonesMap[rec.bookingId]);
+        if (rec.status === 'DELETED') {
+          if (recMs >= tombMs) {
+            const nextTomb = rec.statusUpdatedAt || rec.updatedAt || new Date().toISOString();
+            if (tombstonesMap[rec.bookingId] !== nextTomb) {
+              tombstonesMap[rec.bookingId] = nextTomb;
+              changed = true;
+            }
+            if (bookingsMap[rec.bookingId]) {
+              delete bookingsMap[rec.bookingId];
+              changed = true;
+            }
+          }
+          return;
+        }
+
+        if (tombMs > 0 && tombMs >= recMs) {
+          if (bookingsMap[rec.bookingId]) {
+            delete bookingsMap[rec.bookingId];
+            changed = true;
+          }
+          return;
+        }
+
+        if (tombMs > 0 && recMs > tombMs) {
+          delete tombstonesMap[rec.bookingId];
+          changed = true;
+        }
+
+        const existing = bookingsMap[rec.bookingId];
+        if (!existing) {
+          bookingsMap[rec.bookingId] = rec;
+          changed = true;
+          return;
+        }
+        const exMs = recordMaxMs(existing);
+        if (recMs > exMs || (recMs === exMs && (existing.status !== rec.status || existing.qty !== rec.qty || existing.notes !== rec.notes))) {
+          bookingsMap[rec.bookingId] = Object.assign({}, existing, rec, {
+            campaignName: rec.campaignName || existing.campaignName || ''
+          });
+          changed = true;
+        }
+      });
+    }
+
+    if (incomingLastSyncIso && parseIsoMs(incomingLastSyncIso) > parseIsoMs(lastSyncIso)) {
+      lastSyncIso = String(incomingLastSyncIso).trim();
+    }
+
+    return changed;
+  }
+
+  function mergeRawStorageIntoMemory() {
     try {
-      if (typeof localStorage === 'undefined') return;
+      if (typeof localStorage === 'undefined') return false;
+      let storedBookings = null;
+      let storedTombstones = null;
       const raw = localStorage.getItem(STORAGE_BOOKINGS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          bookingsMap = parsed;
-        }
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) storedBookings = parsed;
       }
       const rawTomb = localStorage.getItem(STORAGE_TOMBSTONES_KEY);
       if (rawTomb) {
         const parsedT = JSON.parse(rawTomb);
-        if (parsedT && typeof parsedT === 'object' && !Array.isArray(parsedT)) {
-          tombstonesMap = parsedT;
-        }
+        if (parsedT && typeof parsedT === 'object' && !Array.isArray(parsedT)) storedTombstones = parsedT;
       }
-      lastSyncIso = localStorage.getItem(STORAGE_LAST_SYNC_KEY) || '';
+      const storedSync = localStorage.getItem(STORAGE_LAST_SYNC_KEY) || '';
+      return mergeIncomingState(storedBookings, storedTombstones, storedSync);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function loadLocalCache() {
+    mergeRawStorageIntoMemory();
+  }
+
+  function saveLocalCache(shouldBroadcast = true) {
+    try {
+      // Merge fresher cross-tab changes before writing so stale memory never clobbers another window
+      mergeRawStorageIntoMemory();
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_BOOKINGS_KEY, JSON.stringify(bookingsMap));
+        localStorage.setItem(STORAGE_TOMBSTONES_KEY, JSON.stringify(tombstonesMap));
+        if (lastSyncIso) localStorage.setItem(STORAGE_LAST_SYNC_KEY, lastSyncIso);
+      }
+      if (shouldBroadcast && broadcastChannel && typeof broadcastChannel.postMessage === 'function') {
+        broadcastChannel.postMessage({
+          type: 'bookings_sync',
+          senderId: INSTANCE_ID,
+          bookingsMap: bookingsMap,
+          tombstonesMap: tombstonesMap,
+          lastSyncIso: lastSyncIso
+        });
+      }
     } catch (_) {}
   }
 
-  function saveLocalCache() {
-    try {
-      if (typeof localStorage === 'undefined') return;
-      localStorage.setItem(STORAGE_BOOKINGS_KEY, JSON.stringify(bookingsMap));
-      localStorage.setItem(STORAGE_TOMBSTONES_KEY, JSON.stringify(tombstonesMap));
-      if (lastSyncIso) localStorage.setItem(STORAGE_LAST_SYNC_KEY, lastSyncIso);
-    } catch (_) {}
+  function isFeedbackActive() {
+    if (!lastFeedback || !lastFeedback.text) return false;
+    if (lastFeedback.isError) return true;
+    return (Date.now() - lastFeedback.atMs) < 10000;
+  }
+
+  function getFeedbackBannerInnerHtml() {
+    if (!isFeedbackActive()) return '';
+    const cls = lastFeedback.isError
+      ? 'bg-rose-50 text-rose-800 border border-rose-200'
+      : 'bg-emerald-50 text-emerald-800 border border-emerald-200';
+    const role = lastFeedback.isError ? 'alert' : 'status';
+    return `<div role="${role}" class="px-3 py-2 rounded-xl text-xs font-bold ${cls}">${escHtml(lastFeedback.text)}</div>`;
+  }
+
+  function updateFeedbackBanners() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+    const html = getFeedbackBannerInnerHtml();
+    document.querySelectorAll('.pmg-promo-bookings-feedback').forEach(el => {
+      el.innerHTML = html;
+      if (html) el.classList.remove('hidden');
+      else el.classList.add('hidden');
+    });
+  }
+
+  function notifyFeedback(text, isError = false) {
+    lastFeedback = { text: String(text || ''), isError: Boolean(isError), atMs: Date.now() };
+    updateFeedbackBanners();
+    if (feedbackTimerId) {
+      try { clearTimeout(feedbackTimerId); } catch (_) {}
+      feedbackTimerId = null;
+    }
+    if (!isError && lastFeedback.text && typeof setTimeout === 'function') {
+      feedbackTimerId = setTimeout(() => {
+        if (!lastFeedback.isError && (Date.now() - lastFeedback.atMs) >= 4900) {
+          lastFeedback = { text: '', isError: false, atMs: 0 };
+          updateFeedbackBanners();
+        }
+      }, 5000);
+    }
+    if (typeof window !== 'undefined' && typeof window.showPromoToast === 'function' && lastFeedback.text) {
+      window.showPromoToast(lastFeedback.text);
+    }
   }
 
   function mergeBookingsList(incomingList) {
     if (!Array.isArray(incomingList)) return;
+    const map = {};
     incomingList.forEach(raw => {
       if (!raw) return;
       const rec = sanitizePromoBookingForCloud(raw);
       if (!rec.bookingId) return;
-
-      const tombMs = parseIsoMs(tombstonesMap[rec.bookingId]);
-      const recMs = Math.max(parseIsoMs(rec.updatedAt), parseIsoMs(rec.statusUpdatedAt), parseIsoMs(rec.createdAt));
-
-      if (rec.status === 'DELETED') {
-        if (recMs >= tombMs) {
-          tombstonesMap[rec.bookingId] = rec.statusUpdatedAt || rec.updatedAt || new Date().toISOString();
-          delete bookingsMap[rec.bookingId];
-        }
-        return;
-      }
-
-      if (tombMs > 0 && tombMs >= recMs) {
-        // Tombstone anti-resurrection guard
-        delete bookingsMap[rec.bookingId];
-        return;
-      }
-
-      const existing = bookingsMap[rec.bookingId];
-      if (!existing) {
-        bookingsMap[rec.bookingId] = rec;
-        return;
-      }
-      const exMs = Math.max(parseIsoMs(existing.updatedAt), parseIsoMs(existing.statusUpdatedAt), parseIsoMs(existing.createdAt));
-      if (recMs >= exMs) {
-        bookingsMap[rec.bookingId] = Object.assign({}, existing, rec, {
-          campaignName: rec.campaignName || existing.campaignName || ''
-        });
-      }
+      map[rec.bookingId] = rec;
     });
-    saveLocalCache();
+    mergeIncomingState(map, null, '');
+    saveLocalCache(true);
   }
 
   function getAllBookings() {
@@ -372,9 +509,10 @@
         if (json && json.success === true) {
           lastCloudMode = 'primary';
           const saved = json.booking ? sanitizePromoBookingForCloud(Object.assign({}, clean, json.booking)) : clean;
+          syncedFromCloudIds.add(saved.bookingId);
           mergeBookingsList([saved]);
           lastSyncIso = new Date().toISOString();
-          saveLocalCache();
+          saveLocalCache(true);
           renderAllMounted();
           updateLiveBookingBadges();
           return { ok: true, cloudSynced: true, mode: 'primary', booking: saved, response: json };
@@ -404,9 +542,10 @@
           const fbJson = await fbRes.json();
           if (fbJson && fbJson.success === true) {
             lastCloudMode = 'fallback_appointments';
+            syncedFromCloudIds.add(clean.bookingId);
             mergeBookingsList([clean]);
             lastSyncIso = new Date().toISOString();
-            saveLocalCache();
+            saveLocalCache(true);
             renderAllMounted();
             updateLiveBookingBadges();
             return { ok: true, cloudSynced: true, mode: 'fallback_appointments', booking: clean, response: fbJson };
@@ -446,6 +585,7 @@
     const apiUrl = getApiUrl();
 
     try {
+      mergeRawStorageIntoMemory();
       let pulledList = null;
       let mode = 'primary';
 
@@ -488,25 +628,51 @@
       }
 
       lastCloudMode = mode;
+
+      // Reconcile deletions omitted by legacy getAppointments (which hides Status === 'DELETED' rows)
+      if (mode === 'fallback_appointments' && Array.isArray(pulledList)) {
+        const pulledIds = new Set(pulledList.map(r => r && r.bookingId).filter(Boolean));
+        const nowMs = Date.now();
+        Object.keys(bookingsMap).forEach(id => {
+          if (pulledIds.has(id)) return;
+          const pending = pendingWrites[id];
+          if (pending && (nowMs - pending.startedAtMs) < 30000) return;
+          const localRec = bookingsMap[id];
+          const localMs = recordMaxMs(localRec);
+          const isOldEnough = (nowMs - localMs) > 10000;
+          if (syncedFromCloudIds.has(id) || isOldEnough) {
+            tombstonesMap[id] = new Date(Math.max(nowMs, localMs + 1000)).toISOString();
+            delete bookingsMap[id];
+          }
+        });
+      }
+
+      if (Array.isArray(pulledList)) {
+        pulledList.forEach(r => {
+          if (r && r.bookingId) syncedFromCloudIds.add(r.bookingId);
+        });
+      }
+
       mergeBookingsList(pulledList);
       lastSyncIso = new Date().toISOString();
       lastPullMs = Date.now();
-      saveLocalCache();
+      saveLocalCache(true);
       renderAllMounted();
       updateLiveBookingBadges();
 
-      if (!silent && typeof window !== 'undefined' && typeof window.showPromoToast === 'function') {
-        window.showPromoToast(`✅ Synced ${getAllBookings().length} live customer promo booking(s) from Google Cloud.`);
+      if (!silent) {
+        notifyFeedback(`✅ Synced ${getAllBookings().length} live customer promo booking(s) from Google Cloud.`, false);
       }
       return { ok: true, mode, count: getAllBookings().length, bookings: getAllBookings() };
     } catch (err) {
+      const errMsg = err && err.message ? err.message : String(err);
       if (typeof console !== 'undefined' && console.warn) {
-        console.warn('[PMG Promo Bookings] Cloud pull failed:', err && err.message ? err.message : err);
+        console.warn('[PMG Promo Bookings] Cloud pull failed:', errMsg);
       }
-      if (!silent && typeof window !== 'undefined' && typeof window.showPromoToast === 'function') {
-        window.showPromoToast('⚠️ Could not refresh promo bookings from cloud right now.');
+      if (!silent) {
+        notifyFeedback(`⚠️ Could not refresh promo bookings from cloud (${errMsg}).`, true);
       }
-      return { ok: false, error: err && err.message ? err.message : String(err), count: getAllBookings().length };
+      return { ok: false, error: errMsg, count: getAllBookings().length };
     } finally {
       isSyncing = false;
       renderSyncSpinners(false);
@@ -522,99 +688,170 @@
       return { ok: false, error: 'Invalid status' };
     }
 
-    const nowIso = new Date().toISOString();
+    mergeRawStorageIntoMemory();
     const staffName = getCurrentStaffName();
     const existing = bookingsMap[id];
+    const prevMs = Math.max(
+      existing ? recordMaxMs(existing) : 0,
+      parseIsoMs(tombstonesMap[id])
+    );
+    // Strictly monotonic timestamp prevents PC-vs-Google-server clock skew from reverting edits
+    const nextMs = Math.max(Date.now(), prevMs + 1000);
+    const nowIso = new Date(nextMs).toISOString();
 
-    // Update local optimistic state & tombstones immediately
+    pendingWrites[id] = { status, updatedAtMs: nextMs, startedAtMs: Date.now() };
+
+    // Update local optimistic state & tombstones immediately + broadcast to other windows in 0ms
+    const updatedRec = existing
+      ? Object.assign({}, existing, {
+          status: status,
+          statusUpdatedAt: nowIso,
+          updatedAt: nowIso,
+          updatedBy: staffName,
+          qty: extra.qty !== undefined ? Math.max(1, parseInt(extra.qty, 10) || existing.qty) : existing.qty,
+          notes: extra.notes !== undefined ? redactMalaysiaNric(String(extra.notes)) : existing.notes
+        })
+      : { bookingId: id, status, statusUpdatedAt: nowIso, updatedAt: nowIso, updatedBy: staffName };
+
     if (status === 'DELETED') {
       tombstonesMap[id] = nowIso;
       delete bookingsMap[id];
     } else if (existing) {
-      bookingsMap[id] = Object.assign({}, existing, {
-        status: status,
-        statusUpdatedAt: nowIso,
-        updatedAt: nowIso,
-        updatedBy: staffName,
-        qty: extra.qty !== undefined ? Math.max(1, parseInt(extra.qty, 10) || existing.qty) : existing.qty,
-        notes: extra.notes !== undefined ? redactMalaysiaNric(String(extra.notes)) : existing.notes
-      });
+      bookingsMap[id] = updatedRec;
     }
-    saveLocalCache();
+    saveLocalCache(true);
     renderAllMounted();
     updateLiveBookingBadges();
 
     if (typeof fetch !== 'function') {
+      if (pendingWrites[id] && pendingWrites[id].updatedAtMs === nextMs) delete pendingWrites[id];
+      const offlineMsg = `⚠️ Status saved locally as "${status}", but cloud sync is unavailable.`;
+      notifyFeedback(offlineMsg, true);
       return { ok: false, cloudSynced: false, error: 'fetch unavailable' };
     }
 
     const apiUrl = getApiUrl();
-    try {
-      const res = await fetchWithTimeout(apiUrl, {
-        method: 'POST',
-        mode: 'cors',
-        credentials: 'omit',
-        redirect: 'follow',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'updatePromoBookingStatus',
-          branch: BRANCH_CODE,
-          bookingId: id,
-          status: status,
-          qty: extra.qty,
-          notes: extra.notes !== undefined ? redactMalaysiaNric(String(extra.notes)) : undefined,
-          statusUpdatedAt: nowIso,
-          updatedBy: staffName
-        })
-      }, 15000);
+    const maxAttempts = Number(extra.maxAttempts) > 0 ? Number(extra.maxAttempts) : 3;
+    let lastError = 'Failed to sync status to cloud';
 
-      if (res && res.ok) {
-        const json = await res.json();
-        if (json && json.success === true) {
-          lastSyncIso = nowIso;
-          saveLocalCache();
-          return { ok: true, cloudSynced: true, mode: 'primary', bookingId: id, status };
-        }
-        const errStr = String((json && json.error) || '');
-        if (/No schedule or recognized action/i.test(errStr)) {
-          // Pre-redeploy fallback: upsert row into Patient_Appointments (PROMO_BOOKING_KS01)
-          const rowSource = existing
-            ? Object.assign({}, existing, {
-                status: status,
-                statusUpdatedAt: nowIso,
-                updatedAt: nowIso,
-                updatedBy: staffName,
-                qty: extra.qty !== undefined ? Math.max(1, parseInt(extra.qty, 10) || existing.qty) : existing.qty,
-                notes: extra.notes !== undefined ? redactMalaysiaNric(String(extra.notes)) : existing.notes
-              })
-            : { bookingId: id, status, statusUpdatedAt: nowIso, updatedAt: nowIso, updatedBy: staffName };
-          const legacyRow = mapBookingToLegacyAppointmentRow(rowSource);
-          const fbRes = await fetchWithTimeout(apiUrl, {
+    try {
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          const res = await fetchWithTimeout(apiUrl, {
             method: 'POST',
             mode: 'cors',
             credentials: 'omit',
             redirect: 'follow',
             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
             body: JSON.stringify({
-              action: 'saveAppointments',
-              branch: LEGACY_APPT_BRANCH,
-              updatedBy: staffName,
-              appointments: [legacyRow]
+              action: 'updatePromoBookingStatus',
+              branch: BRANCH_CODE,
+              bookingId: id,
+              status: status,
+              qty: extra.qty,
+              notes: extra.notes !== undefined ? redactMalaysiaNric(String(extra.notes)) : undefined,
+              statusUpdatedAt: nowIso,
+              updatedBy: staffName
             })
           }, 15000);
-          if (fbRes && fbRes.ok) {
+
+          if (!res || !res.ok) {
+            const code = res ? res.status : 0;
+            lastError = 'HTTP ' + code;
+            if ((code >= 500 || code === 0 || code === 429) && attempt < maxAttempts - 1) {
+              await new Promise(r => setTimeout(r, computeBackoffDelay(attempt, extra.retryDelayBaseMs)));
+              continue;
+            }
+            break;
+          }
+
+          const json = await res.json();
+          if (json && json.success === true) {
+            lastCloudMode = 'primary';
+            lastSyncIso = nowIso;
+            syncedFromCloudIds.add(id);
+            saveLocalCache(true);
+            updateLiveBookingBadges();
+            notifyFeedback(
+              status === 'DELETED'
+                ? '🗑️ Booking deleted & synced across Hub + Broadcaster.'
+                : `✅ Booking status updated to "${status}" & synced to Cloud.`,
+              false
+            );
+            return { ok: true, cloudSynced: true, mode: 'primary', bookingId: id, status };
+          }
+
+          const errStr = String((json && json.error) || 'Cloud update rejected');
+          if (/No schedule or recognized action/i.test(errStr)) {
+            // Pre-redeploy fallback: upsert row into Patient_Appointments (PROMO_BOOKING_KS01)
+            const legacyRow = mapBookingToLegacyAppointmentRow(updatedRec);
+            const fbRes = await fetchWithTimeout(apiUrl, {
+              method: 'POST',
+              mode: 'cors',
+              credentials: 'omit',
+              redirect: 'follow',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: 'saveAppointments',
+                branch: LEGACY_APPT_BRANCH,
+                updatedBy: staffName,
+                appointments: [legacyRow]
+              })
+            }, 15000);
+            if (!fbRes || !fbRes.ok) {
+              const fbCode = fbRes ? fbRes.status : 0;
+              lastError = 'Fallback HTTP ' + fbCode;
+              if ((fbCode >= 500 || fbCode === 0 || fbCode === 429) && attempt < maxAttempts - 1) {
+                await new Promise(r => setTimeout(r, computeBackoffDelay(attempt, extra.retryDelayBaseMs)));
+                continue;
+              }
+              break;
+            }
             const fbJson = await fbRes.json();
             if (fbJson && fbJson.success === true) {
+              lastCloudMode = 'fallback_appointments';
               lastSyncIso = nowIso;
-              saveLocalCache();
+              syncedFromCloudIds.add(id);
+              saveLocalCache(true);
+              updateLiveBookingBadges();
+              notifyFeedback(
+                status === 'DELETED'
+                  ? '🗑️ Booking deleted & synced across Hub + Broadcaster.'
+                  : `✅ Booking status updated to "${status}" & synced to Cloud.`,
+                false
+              );
               return { ok: true, cloudSynced: true, mode: 'fallback_appointments', bookingId: id, status };
             }
+            const fbErr = String((fbJson && fbJson.error) || 'Fallback update rejected');
+            lastError = fbErr;
+            if (/BUSY_RETRY/i.test(fbErr) && attempt < maxAttempts - 1) {
+              await new Promise(r => setTimeout(r, computeBackoffDelay(attempt, extra.retryDelayBaseMs)));
+              continue;
+            }
+            break;
+          }
+
+          lastError = errStr;
+          if (/BUSY_RETRY/i.test(errStr) && attempt < maxAttempts - 1) {
+            await new Promise(r => setTimeout(r, computeBackoffDelay(attempt, extra.retryDelayBaseMs)));
+            continue;
+          }
+          break;
+        } catch (err) {
+          lastError = err && err.message ? err.message : String(err);
+          if (attempt < maxAttempts - 1) {
+            await new Promise(r => setTimeout(r, computeBackoffDelay(attempt, extra.retryDelayBaseMs)));
+            continue;
           }
         }
       }
-      return { ok: false, cloudSynced: false, error: 'Failed to sync status to cloud' };
-    } catch (err) {
-      return { ok: false, cloudSynced: false, error: err && err.message ? err.message : String(err) };
+
+      notifyFeedback(`⚠️ Status saved locally as "${status}", but cloud sync failed (${lastError}). Click Refresh Cloud or retry.`, true);
+      return { ok: false, cloudSynced: false, error: lastError };
+    } finally {
+      if (pendingWrites[id] && pendingWrites[id].updatedAtMs === nextMs) {
+        delete pendingWrites[id];
+      }
     }
   }
 
@@ -806,6 +1043,9 @@
             </button>
           </div>
         </div>
+
+        <!-- Inline Sync & Action Feedback Banner (Visible on both Hub & Broadcaster) -->
+        <div class="pmg-promo-bookings-feedback px-4 pt-3 ${isFeedbackActive() ? '' : 'hidden'}">${getFeedbackBannerInnerHtml()}</div>
 
         <!-- KPI Strip -->
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 bg-slate-50/70 border-b border-gray-100">
@@ -1016,16 +1256,53 @@
     return updateBookingStatus(bookingId, 'DELETED');
   }
 
+  function syncFromLocalCache(shouldRender = true) {
+    const changed = mergeRawStorageIntoMemory();
+    if (changed && shouldRender) {
+      renderAllMounted();
+      updateLiveBookingBadges();
+    }
+    return changed;
+  }
+
   function bindAutoSyncListeners() {
     if (autoListenersBound || typeof window === 'undefined') return;
     autoListenersBound = true;
 
+    const refreshFromLocalImmediate = () => {
+      mergeRawStorageIntoMemory();
+      renderAllMounted();
+      updateLiveBookingBadges();
+    };
+
     const throttledPull = () => {
-      if (Date.now() - lastPullMs < 15000) return;
+      refreshFromLocalImmediate();
+      if (Date.now() - lastPullMs < 10000) return;
       pullBookingsFromCloud(true).catch(() => {});
     };
 
     try {
+      if (typeof BroadcastChannel === 'function' && !broadcastChannel) {
+        broadcastChannel = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+        broadcastChannel.onmessage = (ev) => {
+          const msg = ev && ev.data;
+          if (!msg || msg.type !== 'bookings_sync' || msg.senderId === INSTANCE_ID) return;
+          const changed = mergeIncomingState(msg.bookingsMap, msg.tombstonesMap, msg.lastSyncIso);
+          if (changed) {
+            saveLocalCache(false);
+            renderAllMounted();
+            updateLiveBookingBadges();
+          }
+        };
+      }
+    } catch (_) {}
+
+    try {
+      window.addEventListener('storage', (ev) => {
+        if (!ev || ev.key === null || ev.key === STORAGE_BOOKINGS_KEY || ev.key === STORAGE_TOMBSTONES_KEY || ev.key === STORAGE_LAST_SYNC_KEY) {
+          refreshFromLocalImmediate();
+        }
+      });
       window.addEventListener('focus', throttledPull);
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', () => {
@@ -1098,6 +1375,7 @@
     renderBookingsInto,
     renderAllMounted,
     updateLiveBookingBadges,
+    syncFromLocalCache,
     initHubBookings,
     onHubTabActivated,
     setFilter,
@@ -1109,13 +1387,30 @@
     copyQuickBookingLink,
     formatDisplayPhone,
     getLastCloudMode: () => lastCloudMode,
+    getLastFeedback: () => Object.assign({}, lastFeedback),
     _resetForTest: () => {
       bookingsMap = {};
       tombstonesMap = {};
+      pendingWrites = {};
+      syncedFromCloudIds.clear();
       lastSyncIso = '';
       lastPullMs = 0;
       lastCloudMode = '';
       isSyncing = false;
+      autoListenersBound = false;
+      lastFeedback = { text: '', isError: false, atMs: 0 };
+      if (feedbackTimerId) {
+        try { clearTimeout(feedbackTimerId); } catch (_) {}
+        feedbackTimerId = null;
+      }
+      if (pollTimerId) {
+        try { clearInterval(pollTimerId); } catch (_) {}
+        pollTimerId = null;
+      }
+      if (broadcastChannel) {
+        try { if (typeof broadcastChannel.close === 'function') broadcastChannel.close(); } catch (_) {}
+        broadcastChannel = null;
+      }
       mountedContainers.clear();
       uiState.search = '';
       uiState.campaignId = 'all';
