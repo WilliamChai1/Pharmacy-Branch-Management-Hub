@@ -1,4 +1,4 @@
-PMG WhatsApp Promo Auto-Pilot — Chrome Helper Extension (v1.0.0)
+PMG WhatsApp Promo Auto-Pilot — Chrome Helper Extension (v1.0.3)
 ================================================================
 
 Install once on each Chrome computer (your laptop AND/OR the outlet counter PC).
@@ -9,7 +9,13 @@ No Git, Node.js, or command line required.
 2. Open Google Chrome and go to:  chrome://extensions
 3. Turn ON "Developer mode" (toggle switch in the top-right corner).
 4. Click "Load unpacked" (top-left) and select the extracted folder that contains manifest.json.
-5. Refresh the PMG Promo Broadcaster tab — the badge will turn GREEN: "Chrome Helper Connected".
+5. Refresh the PMG Promo Broadcaster tab — the badge will turn GREEN: "Chrome Helper Connected (v1.0.3)".
+
+Updating an Existing Install:
+- Overwrite the files INSIDE the exact folder Chrome originally loaded (do NOT leave a nested
+  pmg-wa-autopilot-extension\pmg-wa-autopilot-extension subfolder!).
+- Open chrome://extensions and click the Reload (↻) button on "PMG WhatsApp Promo Auto-Pilot".
+- Confirm the card says Version 1.0.3, then refresh the Promo Broadcaster tab.
 
 Usage Notes:
 - Make sure WhatsApp Web (https://web.whatsapp.com) is signed in on that Chrome browser.

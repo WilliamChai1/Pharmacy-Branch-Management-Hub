@@ -8987,7 +8987,7 @@ function createBrowserSandbox(fetchImpl) {
     const promoV = Number(((promoHtml.match(/id="promoAppVersionBadge"[^>]*>v(\d+)</) || [])[1]) || 0);
     assert(promoV >= 121, 'promo/index.html version badge must be >= v121');
     assert(promoHtml.includes('../js/promo-bookings.js?v=20261225_promo_sync_v121'), 'promo/index.html must load v121 promo-bookings.js');
-    assert(promoHtml.includes('promo.js?v=20261225_autopilot_v121'), 'promo/index.html must load v121 promo.js');
+    assert(promoHtml.includes('promo.js?v=') && /promo\.js\?v=2026\d+_autopilot_v12[1-9]/.test(promoHtml), 'promo/index.html must load >= v121 autopilot promo.js');
     const swV = Number(((swSrc.match(/pmg-hub-cache-v(\d+)/) || [])[1]) || 0);
     assert(swV >= 121, 'sw.js must be bumped to >= pmg-hub-cache-v121');
 
@@ -9276,18 +9276,22 @@ function createBrowserSandbox(fetchImpl) {
     const zipList = execFileSync('python3', ['-c', `import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print('\\n'.join(z.namelist()))`, zipPath], { encoding: 'utf8' });
     assert(zipList.includes('pmg-wa-autopilot-extension/manifest.json'), 'zip must contain pmg-wa-autopilot-extension/manifest.json');
 
-    // v123 / Extension v1.0.2 checks: no blob: false positive, #main footer isolation, top-most hit-test, captionHadText guard & tab reuse fallback
-    assert.strictEqual(manifest.version, '1.0.2', 'Chrome Extension manifest version must be 1.0.2');
+    // v124 / Extension v1.0.3 checks: outgoing message counter confirmation, strict caption/toolbar guards, outdated helper warning & tab reuse fallback
+    assert.strictEqual(manifest.version, '1.0.3', 'Chrome Extension manifest version must be 1.0.3');
     const zipManifestRaw = execFileSync('python3', ['-c', `import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print(z.read('pmg-wa-autopilot-extension/manifest.json').decode('utf-8'))`, zipPath], { encoding: 'utf8' });
     assert.strictEqual(JSON.parse(zipManifestRaw).version, manifest.version, 'ZIP manifest version must match disk manifest.json');
 
     const waWorkerSrc = fs.readFileSync(path.join(extDir, 'content-whatsapp.js'), 'utf8');
-    assert(waWorkerSrc.includes('function isMediaPreviewOpen()'), 'content-whatsapp.js must detect open Media Preview overlay');
+    assert(waWorkerSrc.includes('function isMediaPreviewOpen('), 'content-whatsapp.js must detect open Media Preview overlay');
     assert(!/querySelectorAll\s*\(\s*['"]img\[src\^="blob:"\]['"]\s*\)/.test(waWorkerSrc), 'content-whatsapp.js must NOT query img[src^="blob:"] in isMediaPreviewOpen() (sent chat bubbles use blob: URLs)');
+    assert(!waWorkerSrc.includes('[data-icon*="draw" i]') && !waWorkerSrc.includes('[data-icon*="hd" i]'), 'content-whatsapp.js must NOT include broad [data-icon*="draw" i] or [data-icon*="hd" i] selectors');
+    assert(waWorkerSrc.includes('function countOutgoingMessages()'), 'content-whatsapp.js must define countOutgoingMessages()');
+    assert(waWorkerSrc.includes('function isSendConfirmed('), 'content-whatsapp.js must define isSendConfirmed()');
+    assert(waWorkerSrc.includes('type a message'), 'findMediaPreviewCaptionBox must exclude main chat composer via type a message');
     assert(waWorkerSrc.includes('function isTopMostAtCenter('), 'content-whatsapp.js must verify top-most element via elementFromPoint');
     assert(waWorkerSrc.includes('function isExcludedControl('), 'content-whatsapp.js must exclude Schedule/clock/close controls');
     assert(waWorkerSrc.includes("btn.closest('#side') || btn.closest('#main footer')"), 'findMediaPreviewSendButton must always exclude #main footer');
-    assert(waWorkerSrc.includes("node.closest('#side') || node.closest('#main footer') || node.closest('header')"), 'findMediaPreviewCaptionBox must exclude #main footer and header');
+    assert(waWorkerSrc.includes("node.closest('#side') || node.closest('footer') || node.closest('header')"), 'isMainComposerOrSearch must exclude #side, footer, and header');
     assert(waWorkerSrc.includes('if (!captionHadText)'), 'attachAndSendPoster must guard #main footer fallback behind !captionHadText to prevent double-sends');
     assert(waWorkerSrc.includes('[data-icon*="send" i]'), 'content-whatsapp.js must match resilient [data-icon*="send" i] selector');
     assert(waWorkerSrc.includes('geoMatches.sort((a, b) => b.rect.right - a.rect.right)'), 'content-whatsapp.js must include bottom-right geometric fallback');
@@ -9296,8 +9300,15 @@ function createBrowserSandbox(fetchImpl) {
     const bgWorkerSrc = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8');
     assert(bgWorkerSrc.includes('chrome.tabs.onUpdated.addListener'), 'background.js must register chrome.tabs.onUpdated fallback for reused tabs');
 
-    assert(promoHtml.includes('pmg-wa-autopilot-extension.zip?v=102'), 'promo/index.html must cache-bust extension zip link to ?v=102');
-    assert(swSrc.includes('pmg-hub-cache-v123'), 'sw.js must be bumped to pmg-hub-cache-v123');
+    // Outdated helper version check in promo/promo.js
+    apSb.win.pmgPromoAutoPilot.setExtensionConnectedForTest(true, '1.0.1');
+    assert.strictEqual(apSb.win.pmgPromoAutoPilot.isExtensionOutdated(), true, 'isExtensionOutdated() must return true for v1.0.1');
+    apSb.win.pmgPromoAutoPilot.setExtensionConnectedForTest(true, '1.0.3');
+    assert.strictEqual(apSb.win.pmgPromoAutoPilot.isExtensionOutdated(), false, 'isExtensionOutdated() must return false for v1.0.3');
+    apSb.win.pmgPromoAutoPilot._resetForTest();
+
+    assert(promoHtml.includes('pmg-wa-autopilot-extension.zip?v=103'), 'promo/index.html must cache-bust extension zip link to ?v=103');
+    assert(swSrc.includes('pmg-hub-cache-v124'), 'sw.js must be bumped to pmg-hub-cache-v124');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

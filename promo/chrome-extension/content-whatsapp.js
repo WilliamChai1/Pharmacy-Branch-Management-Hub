@@ -143,34 +143,53 @@
     return /schedule|clock|timer|cancel|close|delete|remove|emoji|sticker|attach|plus|add|view.?once|hd|crop|undo|redo|rotate|mic|voice|ptt|audio/i.test(hay);
   }
 
-  function isMediaPreviewOpen() {
-    // 1. Visible Media Preview toolbar controls (ONLY exist in the editor overlay, never in sent chat bubbles!)
-    //    NOTE: Never detect img[src^="blob:"] — sent chat bubbles also render blob: image URLs!
+  function countOutgoingMessages() {
+    const root = document.getElementById('main') || document;
+    const rows = root.querySelectorAll('[data-id^="true_"]');
+    if (rows.length > 0) return rows.length;
+    return root.querySelectorAll('.message-out').length;
+  }
+
+  function isMainComposerOrSearch(node, initialComposer = null) {
+    if (!node) return true;
+    if (initialComposer && (node === initialComposer || initialComposer.contains(node))) return true;
+    if (node.closest('#side') || node.closest('footer') || node.closest('header')) return true;
+    const meta = [
+      node.getAttribute('aria-placeholder') || '',
+      node.getAttribute('aria-label') || '',
+      node.getAttribute('title') || ''
+    ].join(' ');
+    return /type a message|taip mesej|输入消息|輸入訊息|search|cari|搜索/i.test(meta);
+  }
+
+  function isMediaPreviewOpen(initialComposer = null) {
+    // 1. Unambiguous Media Preview toolbar controls ONLY (outside #side & footer, top-most)
+    //    NOTE: Never match img[src^="blob:"] or broad substrings like draw/hd!
     const toolbarSelectors = [
-      '[aria-label*="HD" i]',
+      '[aria-label="Crop and rotate" i]',
       '[aria-label*="Crop" i]',
+      '[aria-label="Photo quality" i]',
+      '[aria-label="HD quality" i]',
       '[aria-label*="View once" i]',
       '[aria-label*="Add file" i]',
       '[aria-label*="Add more" i]',
       '[data-icon*="crop" i]',
       '[data-icon*="view-once" i]',
       '[data-icon*="media-editor" i]',
-      '[data-icon*="draw" i]',
-      '[data-icon*="rotate" i]',
-      '[data-icon*="hd" i]'
+      '[data-icon="x-viewer"]'
     ];
     for (const sel of toolbarSelectors) {
       const nodes = document.querySelectorAll(sel);
       for (const node of nodes) {
-        if (node.closest('#side') || node.closest('#main footer')) continue;
-        if (isElementVisible(node)) return true;
+        if (node.closest('#side') || node.closest('footer')) continue;
+        if (isElementVisible(node) && isTopMostAtCenter(node)) return true;
       }
     }
-    // 2. Visible Media Preview caption box (outside #side, #main footer, and header)
-    return findMediaPreviewCaptionBox() !== null;
+    // 2. Visible Media Preview caption box (strictly excluding main chat composer, footer, header & search)
+    return findMediaPreviewCaptionBox(initialComposer) !== null;
   }
 
-  function findMediaPreviewCaptionBox() {
+  function findMediaPreviewCaptionBox(initialComposer = null) {
     const captionSelectors = [
       'div[contenteditable="true"][aria-placeholder*="caption" i]',
       'div[contenteditable="true"][aria-label*="caption" i]',
@@ -184,19 +203,24 @@
     for (const sel of captionSelectors) {
       const nodes = document.querySelectorAll(sel);
       for (const node of nodes) {
-        if (node.closest('#side') || node.closest('#main footer') || node.closest('header')) continue;
+        if (isMainComposerOrSearch(node, initialComposer)) continue;
         if (isElementVisible(node)) return node;
       }
     }
     const allEditable = document.querySelectorAll('div[contenteditable="true"]');
     const minLeft = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth * 0.25 : 200;
     for (const node of allEditable) {
-      if (node.closest('#side') || node.closest('#main footer') || node.closest('header')) continue;
+      if (isMainComposerOrSearch(node, initialComposer)) continue;
       if (!isElementVisible(node)) continue;
       const rect = node.getBoundingClientRect();
       if (rect.left > minLeft && isTopMostAtCenter(node)) return node;
     }
     return null;
+  }
+
+  function isSendConfirmed(beforeOutCount, initialComposer) {
+    if (countOutgoingMessages() > beforeOutCount) return true;
+    return !isMediaPreviewOpen(initialComposer);
   }
 
   function findMediaPreviewSendButton(previewConfirmed = false) {
@@ -394,7 +418,7 @@
     } catch (_) {}
 
     let previewWait = await waitFor(
-      () => isMediaPreviewOpen() || Boolean(findMediaPreviewSendButton(false)),
+      () => isMediaPreviewOpen(composer) || Boolean(findMediaPreviewSendButton(false)),
       4500,
       300,
       job.jobId
@@ -404,7 +428,7 @@
     }
 
     // Fallback method: ONLY open Attach (+) menu if Media Preview did NOT open from paste
-    if (!isMediaPreviewOpen() && !findMediaPreviewSendButton(false)) {
+    if (!isMediaPreviewOpen(composer) && !findMediaPreviewSendButton(false)) {
       showHud(`🤖 PMG Auto-Pilot: Attaching poster via upload menu for ${job.customerName}...`);
       const attachBtn = findAttachButton();
       if (attachBtn) {
@@ -421,7 +445,7 @@
           inputWait.value.dispatchEvent(new Event('change', { bubbles: true }));
         } catch (_) {}
         previewWait = await waitFor(
-          () => isMediaPreviewOpen() || Boolean(findMediaPreviewSendButton(false)),
+          () => isMediaPreviewOpen(composer) || Boolean(findMediaPreviewSendButton(false)),
           5000,
           300,
           job.jobId
@@ -432,7 +456,7 @@
       }
     }
 
-    if (!isMediaPreviewOpen() && !findMediaPreviewSendButton(false)) {
+    if (!isMediaPreviewOpen(composer) && !findMediaPreviewSendButton(false)) {
       return {
         ok: false,
         code: 'POSTER_ATTACH_FAILED',
@@ -446,7 +470,8 @@
       return { ok: false, code: 'ABORTED', error: 'Stopped by user.' };
     }
 
-    const captionBoxBefore = findMediaPreviewCaptionBox();
+    const beforeOutCount = countOutgoingMessages();
+    const captionBoxBefore = findMediaPreviewCaptionBox(composer);
     const captionHadText = Boolean(captionBoxBefore && String(captionBoxBefore.textContent || '').trim().length > 0);
 
     showHud(`🤖 PMG Auto-Pilot: Sending poster to ${job.customerName}...`);
@@ -455,24 +480,24 @@
     let sendBtn = findMediaPreviewSendButton(true);
     if (sendBtn) {
       sendBtn.click();
-      await waitFor(() => !isMediaPreviewOpen(), 2500, 250, job.jobId);
+      await waitFor(() => isSendConfirmed(beforeOutCount, composer), 2500, 250, job.jobId);
     }
 
-    // Attempt 2: Full pointer/mouse click sequence if preview is still open
-    if (isMediaPreviewOpen() && !isJobAborted(job.jobId)) {
+    // Attempt 2: Full pointer/mouse click sequence if send is not yet confirmed
+    if (!isSendConfirmed(beforeOutCount, composer) && !isJobAborted(job.jobId)) {
       sendBtn = findMediaPreviewSendButton(true);
       if (sendBtn) {
         dispatchReliableClick(sendBtn);
-        await waitFor(() => !isMediaPreviewOpen(), 2500, 250, job.jobId);
+        await waitFor(() => isSendConfirmed(beforeOutCount, composer), 2500, 250, job.jobId);
       }
     }
 
-    // Attempt 3: Press Enter on caption box (or active element) if preview is still open
-    if (isMediaPreviewOpen() && !isJobAborted(job.jobId)) {
-      const captionBox = findMediaPreviewCaptionBox() || document.activeElement;
+    // Attempt 3: Press Enter on caption box (or active element) if send is not yet confirmed
+    if (!isSendConfirmed(beforeOutCount, composer) && !isJobAborted(job.jobId)) {
+      const captionBox = findMediaPreviewCaptionBox(composer) || document.activeElement;
       if (captionBox) {
         pressEnterOnElement(captionBox);
-        await waitFor(() => !isMediaPreviewOpen(), 3000, 250, job.jobId);
+        await waitFor(() => isSendConfirmed(beforeOutCount, composer), 3000, 250, job.jobId);
       }
     }
 
@@ -480,7 +505,7 @@
       return { ok: false, code: 'ABORTED', error: 'Stopped by user.' };
     }
 
-    if (isMediaPreviewOpen()) {
+    if (!isSendConfirmed(beforeOutCount, composer)) {
       try {
         const vw = window.innerWidth || 1280;
         const vh = window.innerHeight || 720;

@@ -6290,6 +6290,22 @@ if (typeof window !== 'undefined') {
 const STORAGE_PROMO_AUTOPILOT = 'pmg_promo_autopilot_cfg_v1';
 const PROMO_AP_PAGE_SOURCE = 'PMG_PROMO_PAGE';
 const PROMO_AP_EXT_SOURCE = 'PMG_PROMO_EXT';
+const PROMO_AUTOPILOT_RECOMMENDED_EXT_VERSION = '1.0.3';
+
+function compareAutoPilotSemver(a, b) {
+  const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function isPromoAutoPilotExtOutdated() {
+  if (!promoAutoPilotState.extensionConnected) return false;
+  return compareAutoPilotSemver(promoAutoPilotState.extensionVersion, PROMO_AUTOPILOT_RECOMMENDED_EXT_VERSION) < 0;
+}
 
 let promoAutoPilotConfig = {
   minSec: 30,
@@ -6448,8 +6464,13 @@ function renderPromoAutoPilotUI() {
 
   if (badge) {
     if (promoAutoPilotState.extensionConnected) {
-      badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300';
-      badge.textContent = `🟢 Chrome Helper Connected${promoAutoPilotState.extensionVersion ? ' (v' + promoAutoPilotState.extensionVersion + ')' : ''}`;
+      if (isPromoAutoPilotExtOutdated()) {
+        badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300';
+        badge.textContent = `🟡 Helper v${promoAutoPilotState.extensionVersion || 'old'} → Update to v${PROMO_AUTOPILOT_RECOMMENDED_EXT_VERSION}`;
+      } else {
+        badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300';
+        badge.textContent = `🟢 Chrome Helper Connected${promoAutoPilotState.extensionVersion ? ' (v' + promoAutoPilotState.extensionVersion + ')' : ''}`;
+      }
     } else {
       badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200';
       badge.textContent = '⚪ Chrome Helper Not Installed';
@@ -6490,6 +6511,9 @@ function renderPromoAutoPilotUI() {
     } else if (promoAutoPilotState.lastStatusText) {
       banner.className = 'text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2';
       banner.textContent = promoAutoPilotState.lastStatusText;
+    } else if (isPromoAutoPilotExtOutdated()) {
+      banner.className = 'text-[11px] font-bold text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2';
+      banner.textContent = `🟡 Outdated Chrome Helper detected (v${promoAutoPilotState.extensionVersion}). Download v${PROMO_AUTOPILOT_RECOMMENDED_EXT_VERSION}, overwrite the loaded folder (do not nest a subfolder), click Reload (↻) in chrome://extensions, then refresh this page.`;
     } else {
       banner.className = 'text-[11px] font-semibold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2';
       banner.textContent = promoAutoPilotState.extensionConnected
@@ -6918,6 +6942,8 @@ if (typeof window !== 'undefined') {
     startPromoAutoPilot,
     pausePromoAutoPilot,
     stopPromoAutoPilot,
+    isExtensionOutdated: isPromoAutoPilotExtOutdated,
+    recommendedExtVersion: PROMO_AUTOPILOT_RECOMMENDED_EXT_VERSION,
     _resetForTest: () => {
       clearAutoPilotTimers();
       promoAutoPilotConfig = { minSec: 30, maxSec: 65, attachPoster: true };
