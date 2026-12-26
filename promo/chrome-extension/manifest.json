@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PMG WhatsApp Promo Auto-Pilot",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Automates PMG Pharmacy Promo Broadcaster sends in Chrome with language-matched poster paste and 30-65s anti-ban pacing.",
   "permissions": [
     "tabs",

@@ -55,16 +55,31 @@
     return rect.width > 0 && rect.height > 0;
   }
 
+  function isTopMostAtCenter(el) {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+    if (typeof document.elementFromPoint !== 'function') return true;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const vw = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth : 1280;
+    const vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 720;
+    if (cx < 0 || cy < 0 || cx > vw || cy > vh) return false;
+    const topEl = document.elementFromPoint(cx, cy);
+    return Boolean(topEl && (el === topEl || el.contains(topEl) || topEl.contains(el)));
+  }
+
   function findComposer() {
     const selectors = [
-      'footer div[contenteditable="true"][data-tab="10"]',
-      'footer div[contenteditable="true"][role="textbox"]',
+      '#main footer div[contenteditable="true"][data-tab="10"]',
+      '#main footer div[contenteditable="true"][role="textbox"]',
       '#main footer [contenteditable="true"]',
       'footer [contenteditable="true"]'
     ];
     for (const sel of selectors) {
       const nodes = document.querySelectorAll(sel);
       for (const node of nodes) {
+        if (node.closest('#side')) continue;
         if (isElementVisible(node)) return node;
       }
     }
@@ -129,70 +144,63 @@
   }
 
   function isMediaPreviewOpen() {
-    // 1. Large visible blob: preview image outside the left #side chat list
-    const imgs = document.querySelectorAll('img[src^="blob:"]');
-    for (const img of imgs) {
-      if (img.closest('#side')) continue;
-      const rect = img.getBoundingClientRect();
-      if (rect.width >= 80 && rect.height >= 80) return true;
-    }
-    // 2. Visible Media Preview toolbar controls
+    // 1. Visible Media Preview toolbar controls (ONLY exist in the editor overlay, never in sent chat bubbles!)
+    //    NOTE: Never detect img[src^="blob:"] — sent chat bubbles also render blob: image URLs!
     const toolbarSelectors = [
       '[aria-label*="HD" i]',
       '[aria-label*="Crop" i]',
       '[aria-label*="View once" i]',
       '[aria-label*="Add file" i]',
+      '[aria-label*="Add more" i]',
       '[data-icon*="crop" i]',
       '[data-icon*="view-once" i]',
-      '[data-icon*="media-editor" i]'
+      '[data-icon*="media-editor" i]',
+      '[data-icon*="draw" i]',
+      '[data-icon*="rotate" i]',
+      '[data-icon*="hd" i]'
     ];
     for (const sel of toolbarSelectors) {
       const nodes = document.querySelectorAll(sel);
       for (const node of nodes) {
-        if (node.closest('#side')) continue;
+        if (node.closest('#side') || node.closest('#main footer')) continue;
         if (isElementVisible(node)) return true;
       }
     }
-    // 3. Visible Media Preview caption box
-    const captionSelectors = [
-      'div[contenteditable="true"][aria-placeholder*="caption" i]',
-      'div[contenteditable="true"][aria-label*="caption" i]'
-    ];
-    for (const sel of captionSelectors) {
-      const nodes = document.querySelectorAll(sel);
-      for (const node of nodes) {
-        if (node.closest('#side')) continue;
-        if (isElementVisible(node)) return true;
-      }
-    }
-    return false;
+    // 2. Visible Media Preview caption box (outside #side, #main footer, and header)
+    return findMediaPreviewCaptionBox() !== null;
   }
 
   function findMediaPreviewCaptionBox() {
     const captionSelectors = [
       'div[contenteditable="true"][aria-placeholder*="caption" i]',
-      'div[contenteditable="true"][aria-label*="caption" i]'
+      'div[contenteditable="true"][aria-label*="caption" i]',
+      'div[contenteditable="true"][aria-placeholder*="kapsyen" i]',
+      'div[contenteditable="true"][aria-label*="kapsyen" i]',
+      'div[contenteditable="true"][aria-placeholder*="说明"]',
+      'div[contenteditable="true"][aria-label*="说明"]',
+      'div[contenteditable="true"][aria-placeholder*="說明"]',
+      'div[contenteditable="true"][aria-label*="說明"]'
     ];
     for (const sel of captionSelectors) {
       const nodes = document.querySelectorAll(sel);
       for (const node of nodes) {
-        if (node.closest('#side')) continue;
+        if (node.closest('#side') || node.closest('#main footer') || node.closest('header')) continue;
         if (isElementVisible(node)) return node;
       }
     }
     const allEditable = document.querySelectorAll('div[contenteditable="true"]');
     const minLeft = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth * 0.25 : 200;
     for (const node of allEditable) {
-      if (node.closest('#side')) continue;
+      if (node.closest('#side') || node.closest('#main footer') || node.closest('header')) continue;
       if (!isElementVisible(node)) continue;
       const rect = node.getBoundingClientRect();
-      if (rect.left > minLeft) return node;
+      if (rect.left > minLeft && isTopMostAtCenter(node)) return node;
     }
     return null;
   }
 
   function findMediaPreviewSendButton(previewConfirmed = false) {
-    const allowFooter = Boolean(previewConfirmed || isMediaPreviewOpen());
+    const allowGeoFallback = Boolean(previewConfirmed || isMediaPreviewOpen());
     const semanticSelectors = [
       '[aria-label="Send" i]',
       '[aria-label="Send message" i]',
@@ -207,17 +215,18 @@
     const semanticMatches = [];
     const seen = new Set();
 
-    // Pass 1: Resilient semantic selectors (any element tag)
+    // Pass 1: Resilient semantic selectors (ALWAYS exclude #main footer & obscured elements!)
     for (const sel of semanticSelectors) {
       const nodes = document.querySelectorAll(sel);
       for (const node of nodes) {
-        if (node.closest('#side')) continue;
+        if (node.closest('#side') || node.closest('#main footer')) continue;
         const btn = findClickableButton(node);
         if (!btn || seen.has(btn)) continue;
         seen.add(btn);
+        if (btn.closest('#side') || btn.closest('#main footer')) continue;
         if (!isElementVisible(btn)) continue;
         if (isExcludedControl(btn)) continue;
-        if (!allowFooter && btn.closest('footer')) continue;
+        if (!isTopMostAtCenter(btn)) continue;
         const rect = btn.getBoundingClientRect();
         semanticMatches.push({ btn, rect });
       }
@@ -228,15 +237,16 @@
     }
 
     // Pass 2: Geometric bottom-right circular SVG button fallback (ONLY when Media Preview is confirmed open)
-    if (allowFooter) {
+    if (allowGeoFallback) {
       const vw = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth : 1280;
       const vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 720;
       const geoMatches = [];
       const buttons = document.querySelectorAll('button, [role="button"]');
       for (const el of buttons) {
-        if (el.closest('#side')) continue;
+        if (el.closest('#side') || el.closest('#main footer')) continue;
         if (!isElementVisible(el)) continue;
         if (isExcludedControl(el)) continue;
+        if (!isTopMostAtCenter(el)) continue;
         if (!el.querySelector('svg')) continue;
         const rect = el.getBoundingClientRect();
         const goodSize = rect.width >= 36 && rect.width <= 96 && rect.height >= 36 && rect.height <= 96;
@@ -436,9 +446,12 @@
       return { ok: false, code: 'ABORTED', error: 'Stopped by user.' };
     }
 
+    const captionBoxBefore = findMediaPreviewCaptionBox();
+    const captionHadText = Boolean(captionBoxBefore && String(captionBoxBefore.textContent || '').trim().length > 0);
+
     showHud(`🤖 PMG Auto-Pilot: Sending poster to ${job.customerName}...`);
 
-    // Attempt 1: Standard click on detected Media Preview Send button
+    // Attempt 1: Standard click on detected top-most Media Preview Send button
     let sendBtn = findMediaPreviewSendButton(true);
     if (sendBtn) {
       sendBtn.click();
@@ -495,17 +508,20 @@
       };
     }
 
-    // Short pause after preview closes, then send remaining text ONLY if WhatsApp Web kept unsent draft in main composer
-    await sleep(600);
-    const composerAfter = findComposer();
-    const remainingText = composerAfter ? String(composerAfter.textContent || '').trim() : '';
-    if (remainingText.length > 0 && !isJobAborted(job.jobId)) {
-      showHud(`🤖 PMG Auto-Pilot: Sending message text to ${job.customerName}...`);
-      const footerSendWait = await waitFor(findFooterSendButton, 3000, 250, job.jobId);
-      if (footerSendWait.value) {
-        footerSendWait.value.click();
-      } else {
-        pressEnterOnElement(composerAfter);
+    // Only check #main footer for unmerged draft text if the Media Preview caption was EMPTY
+    // (Prevents duplicate text-only messages when WhatsApp Web already sent caption with poster)
+    if (!captionHadText) {
+      await sleep(600);
+      const composerAfter = findComposer();
+      const remainingText = composerAfter ? String(composerAfter.textContent || '').trim() : '';
+      if (remainingText.length > 0 && !isJobAborted(job.jobId)) {
+        showHud(`🤖 PMG Auto-Pilot: Sending message text to ${job.customerName}...`);
+        const footerSendWait = await waitFor(findFooterSendButton, 3000, 250, job.jobId);
+        if (footerSendWait.value) {
+          footerSendWait.value.click();
+        } else {
+          pressEnterOnElement(composerAfter);
+        }
       }
     }
 
