@@ -8981,12 +8981,15 @@ function createBrowserSandbox(fetchImpl) {
     // 1. Parity, stray \n fix, version badges & cache tags
     assert.strictEqual(promoSrc, mirrorSrc, 'promo/promo.js and js/promo-broadcast.js must remain byte-for-byte identical');
     assert(!idxHtml.includes('</div>\\n'), 'index.html must not contain stray literal \\n text');
-    assert(idxHtml.includes('id="pmgAppVersionBadge"') && idxHtml.includes('>v121<'), 'index.html version badge must be v121');
+    const idxV = Number(((idxHtml.match(/id="pmgAppVersionBadge"[^>]*>v(\d+)</) || [])[1]) || 0);
+    assert(idxV >= 121, 'index.html version badge must be >= v121');
     assert(idxHtml.includes('js/promo-bookings.js?v=20261225_promo_sync_v121'), 'index.html must load v121 promo-bookings.js');
-    assert(promoHtml.includes('id="promoAppVersionBadge"') && promoHtml.includes('>v121<'), 'promo/index.html version badge must be v121');
+    const promoV = Number(((promoHtml.match(/id="promoAppVersionBadge"[^>]*>v(\d+)</) || [])[1]) || 0);
+    assert(promoV >= 121, 'promo/index.html version badge must be >= v121');
     assert(promoHtml.includes('../js/promo-bookings.js?v=20261225_promo_sync_v121'), 'promo/index.html must load v121 promo-bookings.js');
     assert(promoHtml.includes('promo.js?v=20261225_autopilot_v121'), 'promo/index.html must load v121 promo.js');
-    assert(swSrc.includes('pmg-hub-cache-v121'), 'sw.js must be bumped to pmg-hub-cache-v121');
+    const swV = Number(((swSrc.match(/pmg-hub-cache-v(\d+)/) || [])[1]) || 0);
+    assert(swV >= 121, 'sw.js must be bumped to >= pmg-hub-cache-v121');
 
     // 2. Shared BroadcastChannel + shared localStorage cross-tab sync test (Hub <-> Broadcaster)
     const sharedStorage = new Map();
@@ -9267,11 +9270,29 @@ function createBrowserSandbox(fetchImpl) {
       execFileSync(process.execPath, ['-c', path.join(extDir, jsFile)], { stdio: 'pipe' });
     }
 
-    // Verify zip package exists and contains pmg-wa-autopilot-extension/manifest.json
+    // Verify zip package exists and contains pmg-wa-autopilot-extension/manifest.json matching disk version
     const zipPath = path.join(ROOT, 'promo', 'pmg-wa-autopilot-extension.zip');
     assert(fs.existsSync(zipPath), 'promo/pmg-wa-autopilot-extension.zip must exist');
     const zipList = execFileSync('python3', ['-c', `import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print('\\n'.join(z.namelist()))`, zipPath], { encoding: 'utf8' });
     assert(zipList.includes('pmg-wa-autopilot-extension/manifest.json'), 'zip must contain pmg-wa-autopilot-extension/manifest.json');
+
+    // v122 / Extension v1.0.1 checks: WhatsApp Web 2026 Media Preview Send button resilience & tab reuse fallback
+    assert.strictEqual(manifest.version, '1.0.1', 'Chrome Extension manifest version must be 1.0.1');
+    const zipManifestRaw = execFileSync('python3', ['-c', `import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); print(z.read('pmg-wa-autopilot-extension/manifest.json').decode('utf-8'))`, zipPath], { encoding: 'utf8' });
+    assert.strictEqual(JSON.parse(zipManifestRaw).version, manifest.version, 'ZIP manifest version must match disk manifest.json');
+
+    const waWorkerSrc = fs.readFileSync(path.join(extDir, 'content-whatsapp.js'), 'utf8');
+    assert(waWorkerSrc.includes('function isMediaPreviewOpen()'), 'content-whatsapp.js must detect open Media Preview overlay');
+    assert(waWorkerSrc.includes('function isExcludedControl('), 'content-whatsapp.js must exclude Schedule/clock/close controls');
+    assert(waWorkerSrc.includes('[data-icon*="send" i]'), 'content-whatsapp.js must match resilient [data-icon*="send" i] selector');
+    assert(waWorkerSrc.includes('geoMatches.sort((a, b) => b.rect.right - a.rect.right)'), 'content-whatsapp.js must include bottom-right geometric fallback');
+    assert(waWorkerSrc.includes('function pressEnterOnElement('), 'content-whatsapp.js must include Enter key fallback');
+
+    const bgWorkerSrc = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8');
+    assert(bgWorkerSrc.includes('chrome.tabs.onUpdated.addListener'), 'background.js must register chrome.tabs.onUpdated fallback for reused tabs');
+
+    assert(promoHtml.includes('pmg-wa-autopilot-extension.zip?v=101'), 'promo/index.html must cache-bust extension zip link to ?v=101');
+    assert(swSrc.includes('pmg-hub-cache-v122'), 'sw.js must be bumped to pmg-hub-cache-v122');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

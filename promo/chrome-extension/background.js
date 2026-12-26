@@ -249,6 +249,20 @@ chrome.runtime.onInstalled.addListener(async () => {
   await setBadge('', '#059669');
 });
 
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+  if (!changeInfo || changeInfo.status !== 'complete') return;
+  const stored = await chrome.storage.session.get(SESSION_JOB_KEY);
+  const activeJob = stored && stored[SESSION_JOB_KEY];
+  if (!activeJob || activeJob.dispatched || activeJob.waTabId !== tabId) return;
+
+  activeJob.dispatched = true;
+  await chrome.storage.session.set({ [SESSION_JOB_KEY]: activeJob });
+  await sendTabMessageSafe(tabId, {
+    type: 'PMG_WA_EXECUTE_JOB',
+    job: activeJob
+  });
+});
+
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   const stored = await chrome.storage.session.get(SESSION_JOB_KEY);
   const activeJob = stored && stored[SESSION_JOB_KEY];

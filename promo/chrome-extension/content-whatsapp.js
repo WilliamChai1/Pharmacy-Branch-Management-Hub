@@ -110,40 +110,204 @@
     return closest || el;
   }
 
-  function findMediaPreviewSendButton() {
-    const selectors = [
-      '[aria-label="Send"]',
-      '[data-testid="send"]',
-      'span[data-icon="send"]',
-      'span[data-icon="wds-ic-send-filled"]'
+  function isExcludedControl(el) {
+    if (!el) return true;
+    const parts = [
+      el.getAttribute('aria-label') || '',
+      el.getAttribute('title') || '',
+      el.getAttribute('data-testid') || '',
+      el.getAttribute('data-icon') || ''
     ];
-    for (const sel of selectors) {
-      const nodes = document.querySelectorAll(sel);
-      for (const node of nodes) {
-        if (node.closest('footer')) continue;
-        const btn = findClickableButton(node);
-        if (btn && isElementVisible(btn)) return btn;
+    if (typeof el.querySelectorAll === 'function') {
+      const icons = el.querySelectorAll('[data-icon]');
+      for (const ic of icons) {
+        parts.push(ic.getAttribute('data-icon') || '');
       }
     }
+    const hay = parts.join(' ');
+    return /schedule|clock|timer|cancel|close|delete|remove|emoji|sticker|attach|plus|add|view.?once|hd|crop|undo|redo|rotate|mic|voice|ptt|audio/i.test(hay);
+  }
+
+  function isMediaPreviewOpen() {
+    // 1. Large visible blob: preview image outside the left #side chat list
+    const imgs = document.querySelectorAll('img[src^="blob:"]');
+    for (const img of imgs) {
+      if (img.closest('#side')) continue;
+      const rect = img.getBoundingClientRect();
+      if (rect.width >= 80 && rect.height >= 80) return true;
+    }
+    // 2. Visible Media Preview toolbar controls
+    const toolbarSelectors = [
+      '[aria-label*="HD" i]',
+      '[aria-label*="Crop" i]',
+      '[aria-label*="View once" i]',
+      '[aria-label*="Add file" i]',
+      '[data-icon*="crop" i]',
+      '[data-icon*="view-once" i]',
+      '[data-icon*="media-editor" i]'
+    ];
+    for (const sel of toolbarSelectors) {
+      const nodes = document.querySelectorAll(sel);
+      for (const node of nodes) {
+        if (node.closest('#side')) continue;
+        if (isElementVisible(node)) return true;
+      }
+    }
+    // 3. Visible Media Preview caption box
+    const captionSelectors = [
+      'div[contenteditable="true"][aria-placeholder*="caption" i]',
+      'div[contenteditable="true"][aria-label*="caption" i]'
+    ];
+    for (const sel of captionSelectors) {
+      const nodes = document.querySelectorAll(sel);
+      for (const node of nodes) {
+        if (node.closest('#side')) continue;
+        if (isElementVisible(node)) return true;
+      }
+    }
+    return false;
+  }
+
+  function findMediaPreviewCaptionBox() {
+    const captionSelectors = [
+      'div[contenteditable="true"][aria-placeholder*="caption" i]',
+      'div[contenteditable="true"][aria-label*="caption" i]'
+    ];
+    for (const sel of captionSelectors) {
+      const nodes = document.querySelectorAll(sel);
+      for (const node of nodes) {
+        if (node.closest('#side')) continue;
+        if (isElementVisible(node)) return node;
+      }
+    }
+    const allEditable = document.querySelectorAll('div[contenteditable="true"]');
+    const minLeft = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth * 0.25 : 200;
+    for (const node of allEditable) {
+      if (node.closest('#side')) continue;
+      if (!isElementVisible(node)) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.left > minLeft) return node;
+    }
+    return null;
+  }
+
+  function findMediaPreviewSendButton(previewConfirmed = false) {
+    const allowFooter = Boolean(previewConfirmed || isMediaPreviewOpen());
+    const semanticSelectors = [
+      '[aria-label="Send" i]',
+      '[aria-label="Send message" i]',
+      '[aria-label="Hantar" i]',
+      '[aria-label="发送"]',
+      '[title="Send" i]',
+      '[data-testid="send"]',
+      '[data-testid="media-send-btn"]',
+      '[data-testid*="send" i]',
+      '[data-icon*="send" i]'
+    ];
+    const semanticMatches = [];
+    const seen = new Set();
+
+    // Pass 1: Resilient semantic selectors (any element tag)
+    for (const sel of semanticSelectors) {
+      const nodes = document.querySelectorAll(sel);
+      for (const node of nodes) {
+        if (node.closest('#side')) continue;
+        const btn = findClickableButton(node);
+        if (!btn || seen.has(btn)) continue;
+        seen.add(btn);
+        if (!isElementVisible(btn)) continue;
+        if (isExcludedControl(btn)) continue;
+        if (!allowFooter && btn.closest('footer')) continue;
+        const rect = btn.getBoundingClientRect();
+        semanticMatches.push({ btn, rect });
+      }
+    }
+    if (semanticMatches.length > 0) {
+      semanticMatches.sort((a, b) => (b.rect.right + b.rect.bottom) - (a.rect.right + a.rect.bottom));
+      return semanticMatches[0].btn;
+    }
+
+    // Pass 2: Geometric bottom-right circular SVG button fallback (ONLY when Media Preview is confirmed open)
+    if (allowFooter) {
+      const vw = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth : 1280;
+      const vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 720;
+      const geoMatches = [];
+      const buttons = document.querySelectorAll('button, [role="button"]');
+      for (const el of buttons) {
+        if (el.closest('#side')) continue;
+        if (!isElementVisible(el)) continue;
+        if (isExcludedControl(el)) continue;
+        if (!el.querySelector('svg')) continue;
+        const rect = el.getBoundingClientRect();
+        const goodSize = rect.width >= 36 && rect.width <= 96 && rect.height >= 36 && rect.height <= 96;
+        const inBottomRight = rect.left >= vw * 0.65 && rect.top >= vh * 0.65;
+        if (goodSize && inBottomRight) {
+          geoMatches.push({ btn: el, rect });
+        }
+      }
+      if (geoMatches.length > 0) {
+        // Rightmost circular button is always Send (Schedule clock icon sits to its left)
+        geoMatches.sort((a, b) => b.rect.right - a.rect.right);
+        return geoMatches[0].btn;
+      }
+    }
+
     return null;
   }
 
   function findFooterSendButton() {
     const selectors = [
-      'footer button[aria-label="Send"]',
+      'footer button[aria-label="Send" i]',
+      'footer button[aria-label="Send message" i]',
+      'footer button[aria-label="Hantar" i]',
+      'footer button[aria-label="发送"]',
       'footer [data-testid="compose-btn-send"]',
-      'footer span[data-icon="send"]',
-      'footer span[data-icon="wds-ic-send-filled"]',
-      '#main footer button[aria-label="Send"]'
+      'footer [data-testid*="send" i]',
+      'footer [data-icon*="send" i]',
+      '#main footer [aria-label="Send" i]'
     ];
     for (const sel of selectors) {
       const nodes = document.querySelectorAll(sel);
       for (const node of nodes) {
+        if (node.closest('#side')) continue;
         const btn = findClickableButton(node);
-        if (btn && isElementVisible(btn)) return btn;
+        if (!btn || !isElementVisible(btn)) continue;
+        if (isExcludedControl(btn)) continue;
+        return btn;
       }
     }
     return null;
+  }
+
+  function dispatchReliableClick(btn) {
+    if (!btn) return;
+    const opts = { bubbles: true, cancelable: true, view: typeof window !== 'undefined' ? window : null };
+    try {
+      btn.dispatchEvent(new PointerEvent('pointerdown', opts));
+    } catch (_) {}
+    try {
+      btn.dispatchEvent(new MouseEvent('mousedown', opts));
+    } catch (_) {}
+    try {
+      btn.dispatchEvent(new PointerEvent('pointerup', opts));
+    } catch (_) {}
+    try {
+      btn.dispatchEvent(new MouseEvent('mouseup', opts));
+    } catch (_) {}
+    try {
+      btn.click();
+    } catch (_) {}
+  }
+
+  function pressEnterOnElement(el) {
+    if (!el) return;
+    try {
+      if (typeof el.focus === 'function') el.focus();
+    } catch (_) {}
+    const eventOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+    try { el.dispatchEvent(new KeyboardEvent('keydown', eventOpts)); } catch (_) {}
+    try { el.dispatchEvent(new KeyboardEvent('keypress', eventOpts)); } catch (_) {}
+    try { el.dispatchEvent(new KeyboardEvent('keyup', eventOpts)); } catch (_) {}
   }
 
   function findAttachButton() {
@@ -219,13 +383,18 @@
       composer.dispatchEvent(pasteEvent);
     } catch (_) {}
 
-    let previewWait = await waitFor(findMediaPreviewSendButton, 4500, 300, job.jobId);
+    let previewWait = await waitFor(
+      () => isMediaPreviewOpen() || Boolean(findMediaPreviewSendButton(false)),
+      4500,
+      300,
+      job.jobId
+    );
     if (previewWait.aborted) {
       return { ok: false, code: 'ABORTED', error: 'Stopped by user.' };
     }
 
-    // Fallback method: Click Attach button and inject File into image file input
-    if (!previewWait.value) {
+    // Fallback method: ONLY open Attach (+) menu if Media Preview did NOT open from paste
+    if (!isMediaPreviewOpen() && !findMediaPreviewSendButton(false)) {
       showHud(`🤖 PMG Auto-Pilot: Attaching poster via upload menu for ${job.customerName}...`);
       const attachBtn = findAttachButton();
       if (attachBtn) {
@@ -241,14 +410,19 @@
           inputWait.value.files = dt.files;
           inputWait.value.dispatchEvent(new Event('change', { bubbles: true }));
         } catch (_) {}
-        previewWait = await waitFor(findMediaPreviewSendButton, 5000, 300, job.jobId);
+        previewWait = await waitFor(
+          () => isMediaPreviewOpen() || Boolean(findMediaPreviewSendButton(false)),
+          5000,
+          300,
+          job.jobId
+        );
         if (previewWait.aborted) {
           return { ok: false, code: 'ABORTED', error: 'Stopped by user.' };
         }
       }
     }
 
-    if (!previewWait.value) {
+    if (!isMediaPreviewOpen() && !findMediaPreviewSendButton(false)) {
       return {
         ok: false,
         code: 'POSTER_ATTACH_FAILED',
@@ -256,28 +430,82 @@
       };
     }
 
-    // Allow media preview thumbnail to render cleanly before clicking Send
-    await sleep(800);
+    // Allow media preview thumbnail & caption hydration before sending
+    await sleep(900);
     if (isJobAborted(job.jobId)) {
       return { ok: false, code: 'ABORTED', error: 'Stopped by user.' };
     }
 
     showHud(`🤖 PMG Auto-Pilot: Sending poster to ${job.customerName}...`);
-    previewWait.value.click();
 
-    // Wait for media preview overlay to dismiss
-    await waitFor(() => !findMediaPreviewSendButton(), 5000, 300, job.jobId);
+    // Attempt 1: Standard click on detected Media Preview Send button
+    let sendBtn = findMediaPreviewSendButton(true);
+    if (sendBtn) {
+      sendBtn.click();
+      await waitFor(() => !isMediaPreviewOpen(), 2500, 250, job.jobId);
+    }
 
-    // If WhatsApp Web did NOT merge the pre-filled ?text= draft into the poster caption,
-    // send the remaining personalized text right underneath the poster (no double-send!).
+    // Attempt 2: Full pointer/mouse click sequence if preview is still open
+    if (isMediaPreviewOpen() && !isJobAborted(job.jobId)) {
+      sendBtn = findMediaPreviewSendButton(true);
+      if (sendBtn) {
+        dispatchReliableClick(sendBtn);
+        await waitFor(() => !isMediaPreviewOpen(), 2500, 250, job.jobId);
+      }
+    }
+
+    // Attempt 3: Press Enter on caption box (or active element) if preview is still open
+    if (isMediaPreviewOpen() && !isJobAborted(job.jobId)) {
+      const captionBox = findMediaPreviewCaptionBox() || document.activeElement;
+      if (captionBox) {
+        pressEnterOnElement(captionBox);
+        await waitFor(() => !isMediaPreviewOpen(), 3000, 250, job.jobId);
+      }
+    }
+
+    if (isJobAborted(job.jobId)) {
+      return { ok: false, code: 'ABORTED', error: 'Stopped by user.' };
+    }
+
+    if (isMediaPreviewOpen()) {
+      try {
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 720;
+        const debugBtns = Array.from(document.querySelectorAll('button, [role="button"]'))
+          .filter(el => {
+            if (!isElementVisible(el)) return false;
+            const r = el.getBoundingClientRect();
+            return r.left >= vw * 0.6 && r.top >= vh * 0.6;
+          })
+          .map(el => ({
+            tag: el.tagName,
+            aria: el.getAttribute('aria-label'),
+            title: el.getAttribute('title'),
+            testId: el.getAttribute('data-testid'),
+            icon: el.querySelector('[data-icon]')?.getAttribute('data-icon') || null,
+            w: Math.round(el.getBoundingClientRect().width),
+            h: Math.round(el.getBoundingClientRect().height)
+          }));
+        console.warn('[PMG Auto-Pilot] Media preview still open after 3 send attempts. Bottom-right buttons:', debugBtns);
+      } catch (_) {}
+      return {
+        ok: false,
+        code: 'MEDIA_SEND_FAILED',
+        error: 'Poster pasted in WhatsApp Web, but Send button could not be clicked automatically.'
+      };
+    }
+
+    // Short pause after preview closes, then send remaining text ONLY if WhatsApp Web kept unsent draft in main composer
+    await sleep(600);
     const composerAfter = findComposer();
     const remainingText = composerAfter ? String(composerAfter.textContent || '').trim() : '';
     if (remainingText.length > 0 && !isJobAborted(job.jobId)) {
       showHud(`🤖 PMG Auto-Pilot: Sending message text to ${job.customerName}...`);
-      await sleep(1000);
       const footerSendWait = await waitFor(findFooterSendButton, 3000, 250, job.jobId);
       if (footerSendWait.value) {
         footerSendWait.value.click();
+      } else {
+        pressEnterOnElement(composerAfter);
       }
     }
 
@@ -386,12 +614,19 @@
           return;
         }
         if (!footerSendWait.value) {
-          sendOutcome = {
-            ok: false,
-            code: 'SEND_BTN_NOT_FOUND',
-            error: 'Could not find Send button in WhatsApp Web chat.',
-            posterAttached: false
-          };
+          pressEnterOnElement(composer);
+          await sleep(500);
+          const remaining = String(composer.textContent || '').trim();
+          if (remaining.length > 0) {
+            sendOutcome = {
+              ok: false,
+              code: 'SEND_BTN_NOT_FOUND',
+              error: 'Could not find Send button in WhatsApp Web chat.',
+              posterAttached: false
+            };
+          } else {
+            sendOutcome = { ok: true, posterAttached: false };
+          }
         } else {
           footerSendWait.value.click();
           sendOutcome = { ok: true, posterAttached: false };
