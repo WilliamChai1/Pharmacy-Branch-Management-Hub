@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Redirecting to PMG Appointment Booking…</title>
+  <script>
+    // Change this URL if your Vercel Main Hub project uses a different name.
+    const NEW_HUB_ORIGIN = 'https://pmg-hub-ks01.vercel.app';
+    (function () {
+      var p = window.location.pathname || '/patient/';
+      p = p.replace(/^\/Pharmacy-Branch-Management-Hub(?=\/|$)/i, '');
+      if (!p.startsWith('/')) p = '/' + p;
+      var target = NEW_HUB_ORIGIN.replace(/\/+$/, '') + p + (window.location.search || '') + (window.location.hash || '');
+      window.__pmgRedirectTarget = target;
+      window.location.replace(target);
+    })();
+  </script>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 28px; max-width: 420px; width: 100%; text-align: center; box-shadow: 0 10px 25px rgba(15,23,42,0.06); }
+    .btn { display: inline-block; margin-top: 14px; background: #0f766e; color: #fff; text-decoration: none; font-weight: 700; padding: 11px 18px; border-radius: 10px; font-size: 14px; }
+    p { font-size: 14px; color: #475569; line-height: 1.5; margin: 8px 0; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1 style="font-size:18px;margin:0 0 8px;">PMG Pharmacy Appointment Booking</h1>
+    <p>Taking you to our appointment page…</p>
+    <a id="fallbackLink" class="btn" href="https://pmg-hub-ks01.vercel.app/patient/">Continue to Booking</a>
+  </div>
+  <script>
+    if (window.__pmgRedirectTarget) {
+      var a = document.getElementById('fallbackLink');
+      if (a) a.href = window.__pmgRedirectTarget;
+    }
+  </script>
+</body>
+</html>
